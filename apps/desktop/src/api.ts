@@ -254,6 +254,20 @@ export interface AiAuthorization {
   /** 第 73 批：给了 matter_id 时按事项范围（只有我 / 和同事一起办）回次处理者清单与数据去向。 */
   scope?: "personal" | "team";
   data_flows?: DataFlowEntry[];
+  /** 第 74 批（D-324）：团队共享事项的共享依据（没有记录为 null；只有我的事项没有这一项）。 */
+  share_basis?: ShareBasisView | null;
+}
+/** 第 74 批（D-324）：共享依据的三项（内核 services/share-basis.ts）。 */
+export type ShareBasisKind = "engagement_team" | "client_consent" | "other";
+/** 团队共享事项的共享依据一条（内核 matters.get / ai_authorization.get；记录人是设置它的负责人）。 */
+export interface ShareBasisView {
+  basis: ShareBasisKind;
+  label: string;
+  note: string | null;
+  ref: string | null;
+  recorded_by: string;
+  recorded_by_name: string | null;
+  recorded_at: string;
 }
 /** 数据去向的一条（第 73 批，内核 dataFlowsFor）：只有我 = 案卷只存这台电脑；和同事一起办 = 同事电脑、中软加密副本。 */
 export interface DataFlowEntry {
@@ -335,9 +349,16 @@ export interface Matter {
   can_write?: boolean;
   /** 第 73 批：负责人已把我移出这个事项（本机如实得知；已有内容只能查看）。 */
   removed_me?: boolean;
+  /** 第 74 批（D-320）：负责人已删除这个团队共享事项（删除声明核验通过；本机转只读，可删本机副本）；旧内核没有。 */
+  deleted_by_owner?: boolean;
+  /** 第 74 批（D-330）：中软上的副本被异常删除（原因未确认：没有负责人签名的删除声明）——照常可写、不转只读，同步自动重试；旧内核没有。 */
+  relay_copy_missing?: boolean;
   /** 第 73 批：按事项范围的次处理者清单与数据去向（matters.get）。 */
   subprocessors?: AiSubprocessors;
   data_flows?: DataFlowEntry[];
+  /** 第 74 批（D-324，matters.get）：团队共享事项的共享依据（没有记录为 null；旧内核与只有我的事项没有这一项）与历史。 */
+  share_basis?: ShareBasisView | null;
+  share_basis_history?: ShareBasisView[];
   /** 这台电脑上关联的案卷文件夹（第 48 批，matters.get）；没关联为 null。 */
   folder?: MatterFolder | null;
   created_at: string;
@@ -402,8 +423,20 @@ export interface TodoRow extends TodoInput {
   created_at: string;
   done_at: string | null;
 }
+/** 第 74 批 FX9（A·P3-2）：我提交、被同事退回的成果。 */
+export interface ReturnedItem {
+  artifact_version_id: string;
+  matter_id: string;
+  filename: string;
+  kind: string;
+  returned_at: string | null;
+  returned_by_name: string | null;
+  note: string | null;
+}
+
 export interface DerivedTodo {
-  kind: "run_waiting" | "drafts_to_review" | "to_sign";
+  /** returned：第 74 批 FX9 我提交、被同事退回的成果。 */
+  kind: "run_waiting" | "drafts_to_review" | "to_sign" | "returned";
   goal: string;
   scenario: string | null;
   filename: string | null;
@@ -414,6 +447,10 @@ export interface DerivedTodo {
   artifact_version_id: string | null;
   count: number;
   at: string;
+  /** 第 74 批（D-327）：团队共享事项里交给我复核的同事姓名（本人提交的、个人事项没有；取不到名字为 null）。returned：谁退回的。 */
+  from_name?: string | null;
+  /** 第 74 批 FX9：退回时写的一句意见。 */
+  note?: string | null;
 }
 export interface TodoList {
   open: TodoRow[];
@@ -483,6 +520,13 @@ export interface EgressRecord {
   note: string | null;
   outcome?: string;
   created_at: string;
+  run_id?: string | null;
+  /** 1 = 已补全；0 = 预写（发出前写下、还没补全）。 */
+  completed?: number;
+  /** 第 74 批：同事电脑上发起的任务留下的记录（团队共享事项经同步收到）——只读，不要求在这台电脑上核对。 */
+  foreign?: boolean;
+  /** 发起那个任务的同事（foreign 时）。 */
+  by_name?: string | null;
 }
 
 /** 跨边界确认卡（第 03 篇 §8.2；内容由内核按待决审批重算，不采信 Agent 宿主的展示）。 */
@@ -528,6 +572,8 @@ export interface EgressSummary {
   fetch: { pages: number; domains: string[]; blocked: number };
   exec: { runs: number };
   blocked: { purpose: string; reason: string; at: string }[];
+  /** 第 74 批：同事电脑上发起的任务（记录只读）。 */
+  foreign?: boolean;
   sentence: string;
 }
 
@@ -867,6 +913,8 @@ export interface QuotaStatus {
     /** 暂停原因：律所设的上限已到 / 本期额度用完 / 5 小时内用得太快。 */
     paused: "cap" | "allowance" | "burst" | null;
     cap_pct: number | null;
+    /** 第 74 批 FX2（D-329）：本期没有任何 AI 额度（离所工作室的“无 AI 额度”套餐；旧云端没有）。 */
+    no_allowance?: boolean;
     cap_set_at?: string | null;
     boost_pct: number;
     /** 本期从旧计量口径带过来的比例（迁移前的用量）；null = 没有。 */
@@ -1056,7 +1104,10 @@ export const api = {
   matterTemplates: () => invoke<{ templates: MatterTemplate[] }>("matters.templates"),
   getMatter: (id: string) => invoke<{ matter: Matter; documents: any[]; run_policy?: RunPolicyView; runs?: any[] }>("matters.get", { matter_id: id }),
   /** 字段一律放在 patch 里（放顶层内核回 422 patch_missing）；个人 → 团队成功时带 lawyer_note。 */
-  updateMatter: (id: string, patch: Record<string, unknown>) => invoke<{ matter: Matter; lawyer_note?: string }>("matters.update", { matter_id: id, patch }),
+  updateMatter: (id: string, patch: Record<string, unknown>) => invoke<{ matter: Matter; lawyer_note?: string; share_basis?: ShareBasisView | null }>("matters.update", { matter_id: id, patch }),
+  /** 第 74 批（D-324）：补记或更正团队共享事项的共享依据（负责人）。 */
+  setShareBasis: (id: string, shareBasis: { basis: ShareBasisKind; note?: string | null; ref?: string | null }) =>
+    invoke<{ matter: Matter; share_basis: ShareBasisView | null; lawyer_note?: string }>("matters.share_basis.set", { matter_id: id, share_basis: shareBasis }),
   // 数据生命周期（结案 → 保留期 → 删除；法律保全）
   matterLifecycle: (id: string) => invoke<{ lifecycle: MatterLifecycle; retention_years: { min: number; max: number; default: number }; receipt: DeletionReceiptView | null }>("matters.lifecycle", { matter_id: id }),
   closeMatter: (id: string, retentionYears: number) => invoke<{ lifecycle: MatterLifecycle; agent_data_purged: boolean }>("matters.close", { matter_id: id, retention_years: retentionYears }),
@@ -1429,12 +1480,21 @@ export const api = {
   listArtifacts: (matterId: string) => invoke<{ artifacts: any[] }>("artifacts.list", { matter_id: matterId }),
 
   // 复核与签发
-  submitReview: (artifactVersionId: string) => invoke("review.submit", { artifact_version_id: artifactVersionId }),
+  /** 提交复核；团队共享事项可带“交给谁复核”（第 74 批 D-327：本事项负责人或可签发成员；不带即第一位负责人）。 */
+  submitReview: (artifactVersionId: string, assignee?: string | null) => invoke<{ status: string; assignee?: string; assignee_name?: string | null; lawyer_note?: string }>("review.submit", { artifact_version_id: artifactVersionId, ...(assignee ? { assignee } : {}) }),
+  /** 第 74 批（D-327）：团队共享事项里待复核的改交给别人 / 撤回复核。 */
+  reassignReview: (artifactVersionId: string, assignee: string) => invoke<{ status: string; assignee: string; assignee_name: string | null }>("review.assign", { artifact_version_id: artifactVersionId, assignee }),
+  withdrawReview: (artifactVersionId: string) => invoke<{ status: string }>("review.withdraw", { artifact_version_id: artifactVersionId }),
   completeness: (artifactVersionId: string) => invoke<any>("review.completeness", { artifact_version_id: artifactVersionId }),
-  approve: (artifactVersionId: string, body: { decision: "approved" | "rejected"; expected_sha256: string; checklist?: Record<string, unknown> }) =>
+  /** note：团队共享事项退回时可写一句意见（≤200 字，随退回同步给提交人）。 */
+  approve: (artifactVersionId: string, body: { decision: "approved" | "rejected"; expected_sha256: string; checklist?: Record<string, unknown>; note?: string }) =>
     invoke<any>("review.approve", { artifact_version_id: artifactVersionId, ...body }),
   deliver: (body: { artifact_version_id: string; action: "download" | "external_send" | "archive"; audience?: string }) => invoke<any>("deliveries.create", body),
-  pending: () => invoke<{ pending: any[]; count: number }>("pending.list"),
+  /** returned：第 74 批 FX9（A·P3-2）我提交、被同事退回的成果（首页“某某退回了 1 份”）。 */
+  pending: () => invoke<{ pending: any[]; count: number; returned?: ReturnedItem[] }>("pending.list"),
+  /** 第 74 批 FX9（M6）：“同事交给你复核、退回你提交的成果时发系统通知”（只在本机；缺省开）。 */
+  notifyPrefs: () => invoke<{ review: boolean }>("notify_prefs.get"),
+  setNotifyPrefs: (body: { review: boolean }) => invoke<{ review: boolean }>("notify_prefs.set", body),
   /** 全局搜索（余项续复核 RC-A-05、RC-B-06/07）：内核里按标题找，只返回命中的几条。 */
   searchTitles: (q: string, labels: Record<string, string>) =>
     invoke<{
@@ -1681,6 +1741,10 @@ export interface RelayStatus {
   matters?: number;
   /** 策略回退（过期、认不出、没收到），不是律所关闭。 */
   policy_fallback?: boolean;
+  /** 第 74 批（D-319）：回退的原因（expired 本所规则已过期 / none_received / signers_insufficient / unrecognized_newer；没回退为 null；旧内核没有）。 */
+  policy_fallback_reason?: string | null;
+  /** 第 74 批（D-319）：同事之间同步的到期提醒（生效中 7 天内 { days_left }；已过期 { days_left: 0, state: "expired" }；其余 null；旧内核没有）。 */
+  share_relay_expiring?: ShareRelayReminder | null;
   /** 申领同事之间同步凭据最近一次失败的原因（第 73 批，如 credential_no_seat）。 */
   credential_error?: string | null;
   /** 这台电脑被负责人移出的事项数（第 73 批）。 */
@@ -1769,6 +1833,7 @@ export const recovery = {
   pickPackageSave: () => window.zrKernel?.pickSave?.({ name: "Kimi Work 恢复包.kwlr" }) ?? Promise.resolve(null),
   createPackage: (o: { save_handle?: string; path?: string }) => invoke<any>("recovery.create_package", o),
   verifyPackage: (o: { file_handle?: string; file?: string; code: string }) => invoke<any>("recovery.verify_package", o),
+  /** firm_root（第 74 批 FX9，M2）：这台电脑是否持有律所根、最近一次导出进恢复包的时刻（本机记录）。 */
   backupStatus: () => invoke<any>("backup.status"),
   configureBackup: (o: { folder_handle?: string; dir?: string }) => invoke<any>("backup.configure", o),
   runBackup: () => invoke<any>("backup.run"),
@@ -1792,7 +1857,9 @@ export const members = {
     const r = await invoke<{ note: string; lawyer_note?: string }>("devices.revoke", { device_id: deviceId, reason: "管理员停用这台电脑" });
     return { note: r.lawyer_note ?? r.note };
   },
-  departedInMatters: () => invoke<{ items: { matter_id: string; title: string; user_id: string; name: string | null; removed_from_firm: boolean }[] }>("members.departed_in_matters"),
+  /** 第 74 批（D-313）：另列团队体系里已离开团队的人——reason（removed / left / disabled；旧律所体系电脑都已停用为 devices_stopped）、confirmed、matter_role；旧内核没有这三项。 */
+  departedInMatters: () =>
+    invoke<{ items: { matter_id: string; title: string; user_id: string; name: string | null; removed_from_firm: boolean; reason?: "removed" | "left" | "disabled" | "devices_stopped"; confirmed?: boolean; matter_role?: string | null }[] }>("members.departed_in_matters"),
   removeDepartedFromMatter: (matterId: string, userId: string) => invoke<{ note: string }>("matters.members.remove", { matter_id: matterId, user_id: userId, confirm_departed: true }),
   // 本人离所交接：清单与“交给同事”
   offboarding: () => invoke<{ matters: OffboardingItem[]; pending: number; personal?: { writing_prefs: boolean; qa_conversations: number } }>("members.offboarding"),
@@ -1800,7 +1867,8 @@ export const members = {
   // 被停用的电脑启动时提示清除本人个人数据（D-144，10-23 拍板：只提示）
   personalStatus: () => invoke<{ device_revoked: boolean; writing_prefs: boolean; qa_conversations: number; prompt_clear: boolean }>("members.personal_status"),
   offboardClearPersonal: () => invoke<{ cleared: { writing_prefs: number; qa_conversations: number }; note: string }>("members.offboard_clear_personal"),
-  offboardHandoff: (matterId: string, toUser: string) => invoke<{ relay: "done" | "not_needed" | "pending"; owner_set: boolean; note: string; item: OffboardingItem }>("members.offboard_handoff", { matter_id: matterId, to_user: toUser }),
+  // 第 74 批（D-314）：内核改为调用负责人转让——state = done（本人已降为一起办）/ waiting_sync（等对方同步一次，本人仍是负责人）；旧内核没有 state
+  offboardHandoff: (matterId: string, toUser: string) => invoke<{ relay: "done" | "not_needed" | "pending"; owner_set: boolean; note: string; item: OffboardingItem; state?: "done" | "waiting_sync"; my_role?: string }>("members.offboard_handoff", { matter_id: matterId, to_user: toUser }),
 };
 
 export interface FirmTemplate {
@@ -1951,7 +2019,10 @@ export interface WorkspaceItem {
 export interface WorkspaceList {
   supported: boolean;
   reason?: string;
-  person?: { aid: string; name: string; phone_masked: string | null };
+  /** 第 74 批（D-317）：云端会为离开团队时没有别的工作空间的人开个人工作室（旧云端没有 / false：只在这个团队的人不能自己退出）。 */
+  exit_studio?: boolean;
+  /** exit_studio_trial：第 74 批 FX2（D-329）若离开团队，云端开的个人工作室带不带试用额度（旧云端没有）。 */
+  person?: { aid: string; name: string; phone_masked: string | null; exit_studio_trial?: boolean };
   current?: WorkspaceItem;
   workspaces: WorkspaceItem[];
 }
@@ -1968,8 +2039,9 @@ export const team = {
   invite: (name: string, role: string) => invoke<{ supported: boolean; ok?: boolean; code?: string; invite?: import("./lib/team-admin.ts").TeamInviteRow }>("team.invites.create", { name, role }),
   revokeInvite: (id: string) => invoke<{ supported: boolean; ok?: boolean }>("team.invites.revoke", { id }),
   members: () =>
-    invoke<{ supported: boolean; members?: import("./lib/team-admin.ts").TeamMemberRow[]; seats?: { total: number; used: number }; pending_joins?: { id: string; member_name: string | null; aid: string | null; device_id: string; created_at: string }[] }>("team.members.list"),
-  remove: (aid: string) => invoke<{ supported: boolean; ok?: boolean; seat_released?: number }>("team.members.remove", { aid }),
+    invoke<{ supported: boolean; handover_supported?: boolean; exit_studio_supported?: boolean; members?: import("./lib/team-admin.ts").TeamMemberRow[]; seats?: { total: number; used: number }; pending_joins?: { id: string; member_name: string | null; aid: string | null; device_id: string; created_at: string }[] }>("team.members.list"),
+  // 第 74 批（D-316）：waive = 管理员勾选了“放弃交接”（他的电脑上报过还有没交接的事项时云端要求）
+  remove: (aid: string, waive = false) => invoke<{ supported: boolean; ok?: boolean; seat_released?: number; handover?: { sole_owner_matters: number; controller_matters: number; reported_at: string } | null }>("team.members.remove", { aid, ...(waive ? { waive_handover: true } : {}) }),
   disable: (aid: string) => invoke<{ supported: boolean; ok?: boolean }>("team.members.disable", { aid }),
   enable: (aid: string) => invoke<{ supported: boolean; ok?: boolean; seat_reassigned?: boolean }>("team.members.enable", { aid }),
   role: (aid: string, role: string) => invoke<{ supported: boolean; ok?: boolean }>("team.members.role", { aid, role }),
@@ -2009,15 +2081,32 @@ export interface TeamRoster {
 }
 /** 事项角色（内核五种；律师端只露负责人 / 一起办 / 只看，D-308）。 */
 export type MatterRole = "owner" | "editor" | "reviewer" | "issuer" | "viewer";
-/** 事项的同事之间同步状态（契约 02 §2.3；not_allowed 不再映射成 unknown）。 */
-export type MatterSync = "ok" | "not_configured" | "not_allowed" | "unreachable" | "pending" | "unknown" | "no_seat" | "removed";
+/** 事项的同事之间同步状态（契约 02 §2.3；not_allowed 不再映射成 unknown）。第 74 批：expired = 本所规则已过期（要管理员续期）；deleted = 负责人已删除这个事项。 */
+export type MatterSync = "ok" | "not_configured" | "not_allowed" | "unreachable" | "pending" | "unknown" | "no_seat" | "removed" | "expired" | "deleted" | "copy_missing";
+/** 第 74 批（D-319）：kernel.status / relay.status 的 share_relay_expiring。 */
+export interface ShareRelayReminder {
+  days_left: number;
+  state?: "expired";
+  expired_at?: string | null;
+}
+/** 第 74 批（D-319）：kernel.status.share_relay_pending_signature（只给管理员电脑；律所版另一位管理员已发起、等本人确认）。 */
+export interface ShareRelayPendingSignature {
+  kind: "enable" | "renew";
+  draft_id: string;
+  signatures: number;
+  threshold: number;
+}
 export interface MatterMemberRow {
   user_id: string;
   name: string | null;
   matter_role: MatterRole;
   can_receive: boolean;
-  /** 名单里 status 非 active（已离开 / 被移出团队、停用）。 */
+  /** 名单里 status 非 active（已离开 / 被移出团队、停用）；第 74 批起也看中软签名的离开名单。 */
   departed: boolean;
+  /** 第 74 批（D-313）：离开的方式（被移出 / 本人退出 / 停用）；旧内核没有。 */
+  departed_reason?: "removed" | "left" | "disabled" | null;
+  /** 第 74 批（K-3）：中软已签名确认他离开（这台电脑的记录未过期）——负责人行据此给“从事项移出…”；旧内核没有。 */
+  departed_confirmed?: boolean;
   is_me: boolean;
   added_at?: string;
   /** 是否占有 AI 使用名额（第 73 批；旧云端 null）。 */
@@ -2034,6 +2123,21 @@ export interface MatterMembersView {
   relay_controller?: string | null;
   /** 负责人已把我移出这个事项（本机如实得知；sync 为 removed）。 */
   removed_me?: boolean;
+  /** 第 74 批（D-320）：负责人已删除这个团队共享事项（删除声明核验通过；本机转只读，可删本机副本）；旧内核没有。 */
+  deleted_by_owner?: boolean;
+  /** 第 74 批（D-330）：中软上的副本被异常删除（原因未确认；sync 为 copy_missing）；旧内核没有。 */
+  relay_copy_missing?: boolean;
+  /**
+   * 第 74 批（D-315）：同步管理由一位已离开团队的同事负责、我是负责人——可以由我接手（confirmed：中软已确认他离开，可直接接手；
+   * 否则接手时内核先同步一次再看）。不能接手时为 null；旧内核没有。
+   */
+  takeover?: { available: boolean; controller_user_id: string; controller_name: string | null; confirmed: boolean } | null;
+  /**
+   * 第 74 批（修复 FX5，A·P2-4）：这台电脑发起的负责人转让停在“等对方同步一次”、还没交完（本人仍是负责人）。
+   * peer_synced = 这台电脑已收到过对方在这个事项里的改动（只作提示；交不交得完以点“继续交接”时为准）。没有时为 null；旧内核没有。
+   */
+  /** departed：第 74 批 FX9（P3-1）交接对象已离开团队——这次交接作废（不能“继续交接”，只能撤销或改交给别人）。 */
+  transfer_pending?: { to_user: string; name: string | null; my_role_after: "editor" | "viewer"; at: string; peer_synced: boolean; departed?: boolean } | null;
   members: MatterMemberRow[];
   sync: MatterSync;
 }
@@ -2047,7 +2151,19 @@ export interface ShareRelayStatus {
   threshold: number;
   signatures: number;
   /** 等签名的开通 / 续期草稿：第二位管理员在自己的电脑上点“开通”或“续期”即签这一份（内核找一致的待签草稿）。 */
-  pending?: { draft_id: string; kind: "enable" | "renew"; digest: string | null; signatures: number; signed_by_me: boolean } | null;
+  pending?: {
+    draft_id: string;
+    kind: "enable" | "renew";
+    digest: string | null;
+    signatures: number;
+    signed_by_me: boolean;
+    /** 第 74 批（10a F-4）：这一份起草时定的到期时刻（不一定是 30 天）；旧内核没有。 */
+    expires_at?: string | null;
+    /** 第 74 批（10a F-4）：确认这一份会把现行规则的到期日提前时，现行的到期时刻；不提前为 null。 */
+    shortens_from?: string | null;
+  } | null;
+  /** 第 74 批（10a F-2）：不能在这台电脑上管理的原因（not_admin / device_not_confirmed 这台管理员电脑还没经团队确认）；旧内核没有。 */
+  manage_blocked?: "not_admin" | "device_not_confirmed" | null;
   /** 开通 / 续期时随这次确认一并带上的其它放宽项（放宽项代码，不含同事之间同步本身）。 */
   carry_relaxations?: { enable: string[]; renew: string[] | null };
   expiring?: { days_left: number } | null;
@@ -2079,9 +2195,32 @@ export interface MatterMemberAddResult {
 export const matterMembers = {
   list: (matterId: string) => invoke<MatterMembersView>("matters.members.list", { matter_id: matterId }),
   add: (matterId: string, userId: string, role: "editor" | "viewer") => invoke<MatterMemberAddResult>("matters.members.add", { matter_id: matterId, user_id: userId, matter_role: role }),
-  setRole: (matterId: string, userId: string, role: "editor" | "viewer") => invoke<MatterMemberAddResult>("matters.members.add", { matter_id: matterId, user_id: userId, matter_role: role }),
+  /** 改角色：一起办 / 一起办 · 可签发（第 74 批 D-327）/ 只看。 */
+  setRole: (matterId: string, userId: string, role: "editor" | "issuer" | "viewer") => invoke<MatterMemberAddResult>("matters.members.add", { matter_id: matterId, user_id: userId, matter_role: role }),
   remove: (matterId: string, userId: string) => invoke<{ matter_id: string; removed: string; name?: string | null; lawyer_note?: string; note?: string }>("matters.members.remove", { matter_id: matterId, user_id: userId }),
+  /**
+   * 第 74 批（D-314）：把负责人交给同事（内核 matters.owner_transfer）：设对方为负责人 → 交出同步管理 → 本人降为一起办 / 只看。
+   * state = waiting_sync：对方还没在这个事项里同步过自己的改动，停在这一步（本人仍是负责人）；再调一次即续做。
+   */
+  transferOwner: (matterId: string, toUser: string, myRoleAfter: "editor" | "viewer") => invoke<OwnerTransferResult>("matters.owner_transfer", { matter_id: matterId, to_user: toUser, my_role_after: myRoleAfter }),
+  /** 第 74 批 FX9（P3-2）：撤销停在“等对方同步一次”的负责人交接（不改同事名单）。 */
+  cancelTransfer: (matterId: string) => invoke<{ matter_id: string; cancelled: true; to_user: string; name: string | null; departed: boolean; to_still_owner: boolean }>("matters.owner_transfer_cancel", { matter_id: matterId }),
+  /** 第 74 批（K-3）：把已离开团队的负责人从事项移出（内核要求中软已确认他离开、本机另有在用负责人；移出即换新密钥）。 */
+  removeDeparted: (matterId: string, userId: string) => invoke<{ matter_id: string; removed: string; name?: string | null; lawyer_note?: string; note?: string }>("matters.members.remove", { matter_id: matterId, user_id: userId, confirm_departed: true }),
+  /** 第 74 批（D-315）：由我接手同步管理（负责同步的同事已离开团队）。 */
+  takeover: (matterId: string) => invoke<{ matter_id: string; controller: string; previous: string | null; already: boolean; lawyer_note?: string }>("matters.relay_takeover", { matter_id: matterId }),
 };
+/** matters.owner_transfer 的应答（第 74 批）。 */
+export interface OwnerTransferResult {
+  matter_id: string;
+  to_user: string;
+  name?: string | null;
+  state: "done" | "waiting_sync";
+  owner_set: boolean;
+  control: "done" | "not_needed" | "waiting_sync";
+  my_role: "owner" | "editor" | "viewer";
+  lawyer_note?: string;
+}
 /**
  * 团队共享事项的错误原因（内核终版，03 第 W2 行 ⑥）：error.code 是下面四个契约码之一（字符串，不在 domain FaultCode 里）或 validation，
  * detail.reason 细分；界面按 code + reason 分支（lib/team-matters.ts teamFaultText）。
@@ -2103,10 +2242,14 @@ export const teamMatters = {
    * 第 73 批（实拍补）：让内核看一眼所内规则是不是刚放开（只在 sync 为 not_allowed / unknown 时才可能同步，距上次控制面同步不足 60 秒不同步；
    * 已开通、没配中继一律不同步）。给 matter_id 时 sync 按事项算。界面在提示可见时调一次，不轮询；旧内核没有这个方法时为 null。
    */
-  refreshShareState: (matterId?: string) => invoke<{ refreshed: boolean; sync: MatterSync }>("team.refresh_share_state", matterId ? { matter_id: matterId } : {}).catch(() => null),
-  /** 第二位管理员在自己电脑上调同一个方法即签同一份待签草稿；ttl_days 1～30，缺省 30。 */
-  shareRelayEnable: (ttlDays?: number) => invoke<ShareRelayActionResult>("firm_policy.share_relay_enable", ttlDays ? { ttl_days: ttlDays } : {}),
-  shareRelayRenew: (ttlDays?: number) => invoke<ShareRelayActionResult>("firm_policy.share_relay_renew", ttlDays ? { ttl_days: ttlDays } : {}),
+  refreshShareState: (matterId?: string, o?: { policy?: boolean }) =>
+    invoke<{ refreshed: boolean; sync: MatterSync }>("team.refresh_share_state", { ...(matterId ? { matter_id: matterId } : {}), ...(o?.policy ? { policy: true } : {}) }).catch(() => null),
+  /**
+   * 第二位管理员在自己电脑上调同一个方法即签同一份待签草稿；ttl_days 1～30，缺省 30。
+   * 第 74 批（10a F-4）：确认别人发起的那一份时带上 draft_id——内核只签界面上看到的那一份（含它的有效期），变了即拒（draft_changed）。
+   */
+  shareRelayEnable: (ttlDays?: number, draftId?: string) => invoke<ShareRelayActionResult>("firm_policy.share_relay_enable", { ...(ttlDays ? { ttl_days: ttlDays } : {}), ...(draftId ? { draft_id: draftId } : {}) }),
+  shareRelayRenew: (ttlDays?: number, draftId?: string) => invoke<ShareRelayActionResult>("firm_policy.share_relay_renew", { ...(ttlDays ? { ttl_days: ttlDays } : {}), ...(draftId ? { draft_id: draftId } : {}) }),
 };
 /** 第 72 批（U-2）：confirmed = 已可接收；pending 带 12 位核对码；restart = 刚换上新证书、客户端即将重新载入。 */
 export interface DeviceShareStatus {

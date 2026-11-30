@@ -128,6 +128,8 @@ export function ownDenominatorText(own: NonNullable<QuotaStatus["own"]>): string
 /** 暂停原因 → 横幅文字。 */
 export function pausedText(q: QuotaStatus): string | null {
   const f = q.firm;
+  // 第 74 批 FX2（D-329）：没有任何额度不是“用完”，也不会“重置后恢复”
+  if (f?.no_allowance) return "这个工作空间没有 AI 额度：要用 AI 请购买套餐或联系中软（本机的事项和文件照常可用）。";
   if (!f?.paused) return null;
   const when = bj(q.period?.resets_at) ? `，或等 ${atLabel(q.period!.resets_at)} 重置` : "";
   if (f.paused === "allowance") return `本所${periodLabel(q.period)}的 AI 额度已用完（100%）：AI 处理暂停，请联系律所管理员加量${when}。`;
@@ -180,6 +182,7 @@ const ACTIONS: Readonly<Record<string, string>> = {
   "activation.issue": "发出开通码",
   "activation.revoke": "作废开通码",
   "activation.redeem": "使用开通码",
+  "tenant.activation_reset": "重置开通",
   "invitation.create": "发出邀请",
   "join.request": "申请加入本所",
   "join.withdraw": "撤回入组申请",
@@ -362,6 +365,8 @@ export function auditSentence(r: AuditRowLike): { who: string; what: string; imp
     "activation.issue": () => "发出开通码",
     "activation.revoke": () => "作废了一个开通码",
     "activation.redeem": () => "用开通码激活了本所",
+    // 第 74 批（QB-7）：中软重置了开通（之前的律所根与电脑登记作废，本所重新开通）
+    "tenant.activation_reset": () => (d.devices ? `重置了本所的开通（作废了之前登记的 ${d.devices} 台电脑）` : "重置了本所的开通"),
     "device.register": () => (sameAsActor || !name ? (r.target_ordinal && r.target_ordinal.of > 1 ? `登记了第 ${r.target_ordinal.n} 台电脑` : "登记了一台电脑") : `登记了${device()}`),
     "device.revoke": () => `停用了${device()}`,
     "account.device_unbind": () => `解绑了${device()}`,
@@ -423,6 +428,8 @@ export function auditSentence(r: AuditRowLike): { who: string; what: string; imp
     "device.upgrade_reject": () => `拒绝了${device()}接收团队共享事项的申请`,
     "device.upgrade_withdraw": () => "撤回了接收团队共享事项的申请",
     "team.member_remove": () => `把${person}移出了团队`,
+    // 第 74 批（D-316）：移出时他的电脑上报还有没交接的事项、管理员勾选了“放弃交接”（只有两个计数）
+    "team.handover_waived": () => `移出${person}时放弃了交接${d.sole_owner_matters !== undefined ? `（他还是 ${d.sole_owner_matters} 个团队共享事项的唯一负责人${d.controller_matters ? `、管着 ${d.controller_matters} 个事项的同事之间同步` : ""}）` : ""}`,
     "team.leave": () => "退出了团队",
     "team.invite_create": () => "发出了一份团队邀请",
     "team.invite_revoke": () => "撤回了一份团队邀请",

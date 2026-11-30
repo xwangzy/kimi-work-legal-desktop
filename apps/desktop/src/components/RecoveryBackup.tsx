@@ -16,6 +16,7 @@ import { backupPlan, type StepState } from "../lib/device-status.ts";
 import { WaitBlock } from "./Loading.tsx";
 import { Icon } from "./Icons.tsx";
 import { countProgress } from "../lib/waiting.ts";
+import { RECOVERY_CHANGED, RECOVERY_CREATE } from "../lib/firm-root.ts";
 
 interface Created {
   code: string;
@@ -69,6 +70,8 @@ function useRecoveryBackup(onChanged?: () => void) {
       setBusy(false);
       void load();
       onChanged?.();
+      // 第 74 批 FX9（M2）：设置 → 团队里“律所根未备份 / 已于 x 备份”与开通后的提示卡重读
+      window.dispatchEvent(new Event(RECOVERY_CHANGED));
     }
   };
 
@@ -140,7 +143,8 @@ function CreatedCard({ rb }: { rb: Rb }) {
       </ol>
       {created.founder && (
         <p className="banner banner-orange">
-          这台是开通律所的电脑：这份恢复包里还有律所的管理钥匙（能以管理员身份加人、解开全所托管的事项），丢失的后果不止这台电脑——请按律所公章同等保管。
+          {/* 第 74 批（D-318）：恢复包不再带恢复托管份额（解不开全所托管的事项）；同事离开时的交接不走恢复托管 */}
+          这台是开通律所的电脑：这份恢复包里还有律所的管理钥匙（能以管理员身份确认同事的电脑），丢失的后果不止这台电脑——请按律所公章同等保管。同事离开时的交接不走恢复托管，由事项负责人在事项里交给同事。
         </p>
       )}
       {placeNote === "local" && <p className="muted no-print">恢复包如果存在这台电脑上（例如“文档”），电脑坏了它也会一起丢：请把它复制到 U 盘，或交给律所负责人保管。</p>}
@@ -301,6 +305,16 @@ export function BackupTrack({ safe, onChanged }: { safe: { tone: "ok" | "warn" |
     if (kind === "folder") return needPath("auto") || void chooseFolder();
     return void runNow();
   };
+  // 第 74 批 FX9（M2）：律所根提示卡与设置 → 团队的“导出整机恢复包…”带过来时直接开始生成恢复包（同一条导出流程）
+  const doActionRef = useRef(doAction);
+  doActionRef.current = doAction;
+  useEffect(() => {
+    const on = () => {
+      if (!revoked) doActionRef.current("create");
+    };
+    window.addEventListener(RECOVERY_CREATE, on);
+    return () => window.removeEventListener(RECOVERY_CREATE, on);
+  }, [revoked]);
   const isOpen = (key: "create" | "verify" | "auto", state: StepState) => state === "now" || open === key;
   const pathField = (hint: string) =>
     dialogs ? null : (

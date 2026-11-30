@@ -16,6 +16,7 @@ import type { KernelDb } from "./db.ts";
 import type { KernelKeyContext } from "./devices.ts";
 import { DomainError } from "@zr-legal/domain";
 import { deviceTombstoned, verifyCertSignature } from "./ledger-signer.ts";
+import { departedMembers } from "./services/departed.ts";
 
 export interface ChainDeps {
   db: KernelDb;
@@ -33,7 +34,12 @@ const MAX_PREV = 64;
 /** 一个事件最多声明的包裹个数（设备 + 恢复托管）。 */
 const MAX_WRAPS = 512;
 
-export type EventKind = "genesis" | "anchor" | "member" | "rekey" | "wrap" | "mark" | "control";
+/**
+ * 第 74 批（D-330 第 2 条）：deleted = 负责人删除事项的声明（作者须是因果过去里的在册负责人，同其他非起点事件；body 为空对象；不改成员与纪元）。
+ * 它不写进本机成员链、不随同步段发出（事项随即被擦除）：只作删除声明交给中继、由同事电脑核验（deleteStatementOf / verifyDeleteStatement）。
+ * 0.12.0 内核不认这一种类：段里真出现时按核验不通过计数、告警（member_event_rejected），不崩、不影响同一段的其他事件——见 impl-FX1 进度。
+ */
+export type EventKind = "genesis" | "anchor" | "member" | "rekey" | "wrap" | "mark" | "control" | "deleted";
 
 /** 新纪元声明：纪元号、密钥指纹、各包裹密文的摘要（设备编号或 recovery → 摘要）。 */
 export interface KeyDecl {
@@ -200,6 +206,8 @@ function bodyShapeOk(p: MemberEventPayload): boolean {
       return NAME_RE.test(String(b.device));
     case "control":
       return NAME_RE.test(String(b.to));
+    case "deleted":
+      return Object.keys(b).length === 0;
     default:
       return false;
   }
@@ -222,13 +230,13 @@ export function verifyEventRow(deps: ChainDeps, matterId: string, raw: unknown):
     return null;
   }
   if (!p || p.v !== MEMBER_EVENT_V || p.tenant !== deps.tenantId || p.matter_id !== matterId) return null;
-  if (!["genesis", "anchor", "member", "rekey", "wrap", "mark", "control"].includes(p.kind)) return null;
+  if (!["genesis", "anchor", "member", "rekey", "wrap", "mark", "control", "deleted"].includes(p.kind)) return null;
   if (!Array.isArray(p.prev) || p.prev.length > MAX_PREV || p.prev.some((x) => typeof x !== "string" || !ID_RE.test(x))) return null;
   if (new Set(p.prev).size !== p.prev.length || [...p.prev].sort().join() !== p.prev.join()) return null;
   if (!Number.isSafeInteger(p.lamport) || p.lamport < 1 || typeof p.at !== "string" || typeof p.author_device !== "string") return null;
   if (!bodyShapeOk(p)) return null;
   // 按种类收紧单条体积（复核 S12B-25/38）：按解析后的规范形态量，成员、包裹追加、标记与移交事件不超过 64 KiB（起点与轮换另按 256 KiB）
-  if (["member", "wrap", "mark", "control"].includes(p.kind) && canonicalJson(p).length > 64 * 1024) return null;
+  if (["member", "wrap", "mark", "control", "deleted"].includes(p.kind) && canonicalJson(p).length > 64 * 1024) return null;
   if (eventIdOf(p) !== r.event_id) return null;
   if (!cert || cert.deviceId !== p.author_device || !verifyCertSignature(cert, deps.keyctx.firm.rootPublicKeyPem)) return null;
   if (!verifyBytes(cert.signPublicKeyPem, sigBytes(r.event_id), r.sig)) return null;
@@ -855,8 +863,16 @@ export function chainEpoch(view: ChainView): number {
   return view.maxEpoch;
 }
 
-/** 在用、未吊销的设备（成员 → 设备编号与加密公钥）。 */
-function liveDevicesOf(db: KernelDb, tenantId: string, users: string[]): { device_id: string; enc_pub_pem: string; member_id: string }[] {
+/**
+ * 在用、未吊销的设备（成员 → 设备编号与加密公钥）。
+ * 第 74 批（D-313）：已离开团队的成员（签名的离开名单或同事名单，见 services/departed.ts；本机用户自己除外）不算——
+ * 轮换、加人改角色、补包裹都不再包给他的电脑，自动处置者也不选他（defaultRotator）。只收紧、可逆：重新启用后补包裹恢复。
+ */
+function liveDevicesOf(deps: ChainDeps, users: string[]): { device_id: string; enc_pub_pem: string; member_id: string }[] {
+  const { db, tenantId } = deps;
+  if (users.length === 0) return [];
+  const gone = departedMembers(db, deps.keyctx?.keysDir, tenantId, { self: deps.keyctx?.device.cert.memberId ?? null });
+  if (gone.size > 0) users = users.filter((u) => !gone.has(u));
   if (users.length === 0) return [];
   return db
     .all<{ device_id: string; enc_pub_pem: string; member_id: string }>(
@@ -884,7 +900,7 @@ export function rotateChainKey(
   if (o.memberChange) members.set(o.memberChange.user, o.memberChange.role);
   const users = [...members].filter(([, r]) => r !== null).map(([u]) => u);
   const everExcluded = excludedDevices(view);
-  const devices = liveDevicesOf(db, tenantId, users).filter((d) => !o.exclude?.has(d.device_id) && !everExcluded.has(d.device_id));
+  const devices = liveDevicesOf(deps, users).filter((d) => !o.exclude?.has(d.device_id) && !everExcluded.has(d.device_id));
   const key = generateMatterKey();
   for (const d of devices) db.run(`INSERT OR REPLACE INTO matter_keys (matter_id, epoch, wrapped_for, wrapped_key) VALUES (?,?,?,?)`, [matterId, epoch, d.device_id, wrapMatterKey(key, d.enc_pub_pem)]);
   db.run(`INSERT OR REPLACE INTO matter_keys (matter_id, epoch, wrapped_for, wrapped_key) VALUES (?,?,'recovery',?)`, [matterId, epoch, wrapMatterKey(key, keyctx.firm.recoveryPublicKeyPem)]);
@@ -912,7 +928,7 @@ export function addOrUpdateMember(deps: ChainDeps, matterId: string, user: strin
   // 本机这把落选（等胜者的包裹期间）：不用它包给新设备、也不在链上声明（复核 S12B-11）
   const key = enc !== null && ownKeyIsWinner(deps, matterId, view, epoch) ? ownKey(deps, matterId, epoch) : null;
   const excluded = excludedDevices(view);
-  const devs = [...new Map([...liveDevicesOf(db, tenantId, [user]), ...extraDevices].map((d) => [d.device_id, d])).values()].filter((d) => !excluded.has(d.device_id));
+  const devs = [...new Map([...liveDevicesOf(deps, [user]), ...extraDevices].map((d) => [d.device_id, d])).values()].filter((d) => !excluded.has(d.device_id));
   const wraps: Record<string, string> = {};
   if (key) {
     for (const d of devs) {
@@ -1296,7 +1312,7 @@ export function maintainChain(
       if (top && key && ownKeyIsWinner(deps, matterId, view, view.maxEpoch)) {
         const excluded = excludedDevices(view);
         const users = [...view.members].filter(([, s]) => s.role !== null).map(([u]) => u);
-        const missing = liveDevicesOf(db, tenantId, users).filter((d) => !top.wraps.has(d.device_id) && !excluded.has(d.device_id));
+        const missing = liveDevicesOf(deps, users).filter((d) => !top.wraps.has(d.device_id) && !excluded.has(d.device_id));
         if (missing.length > 0) {
           db.tx(() => {
             const wraps: Record<string, string> = {};
@@ -1324,9 +1340,12 @@ export function maintainChain(
   return { wrote, rotated, rewindSince, failed };
 }
 
-/** 缺省的自动处置者：当前纪元胜出声明的作者（仍是负责人、且还有在用设备时），否则有在用设备的负责人里成员编号最小者（复核 S12B-10）。 */
+/**
+ * 缺省的自动处置者：当前纪元胜出声明的作者（仍是负责人、且还有在用设备时），否则有在用设备的负责人里成员编号最小者（复核 S12B-10）。
+ * 第 74 批（D-313）：已离开团队的负责人没有“在用设备”（liveDevicesOf 不算他），不会被选为处置者。
+ */
 function defaultRotator(deps: ChainDeps, view: ChainView): string | null {
-  const hasLive = (u: string) => liveDevicesOf(deps.db, deps.tenantId, [u]).length > 0;
+  const hasLive = (u: string) => liveDevicesOf(deps, [u]).length > 0;
   const top = view.epochs.get(view.maxEpoch);
   if (top && view.members.get(top.winner.member)?.role === "owner" && hasLive(top.winner.member)) return top.winner.member;
   return [...view.members].filter(([u, s]) => s.role === "owner" && hasLive(u)).map(([u]) => u).sort()[0] ?? null;
@@ -1372,4 +1391,85 @@ export function chainSummary(
     encrypt_epoch: chainEncryptEpoch(deps, matterId, v),
     control_to: v.controlTo,
   };
+}
+
+/**
+ * 第 74 批（V48，D-327）：某人在给定链头的因果过去里的角色——复核签发事件（提交、退回、签发）写下作者当时本机的链头，
+ * 接收方按它判断“签的时候是不是负责人 / 可签发”（与到达顺序无关）。链头本机还没有、或不是有效事件 → known = false（先不算）。
+ */
+export function roleAtHeads(view: ChainView, heads: readonly string[], user: string): { known: boolean; role: string | null } {
+  if (!view.root || heads.length === 0) return { known: false, role: null };
+  const past = new Set<string>();
+  for (const h of heads) {
+    if (view.status.get(h)?.s !== "valid") return { known: false, role: null };
+    past.add(h);
+    for (const a of view.anc.get(h) ?? []) past.add(a);
+  }
+  return { known: true, role: project(view.valid.filter((e) => past.has(e.id)), view.anc).get(user)?.role ?? null };
+}
+
+// ─── 第 74 批（D-330 第 2 条）：负责人删除团队共享事项的删除声明 ───
+
+/** 删除声明的上限（与中继 RELAY_STATEMENT_MAX、出站闸门一致）。 */
+export const DELETE_STATEMENT_MAX = 4096;
+
+/**
+ * 负责人删除团队共享事项时的删除声明：一条成员链 deleted 事件（引用本机链头、作者是本机设备、与其他成员事件同一签名域），
+ * 序列化为 `{"p":载荷,"sig":签名,"cert":作者证书}`。不写进本机成员链（事项随即被擦除，链一并删除；写进去还可能被导出给同事）——
+ * 随删除请求交给中继，中继随墓碑保存、410 时原样返回，同事电脑据此核验（verifyDeleteStatement）。
+ * 链头很多、声明超过上限时只引用最新的一个链头（因果过去照样含本人成为负责人的那条事件）。
+ * 没有成员链的事项（旧开发形态）prev 为空：同事电脑核验不通过，按“原因未确认”处理。
+ */
+export function deleteStatementOf(deps: ChainDeps, matterId: string, at = nowIso()): string {
+  const { keyctx, tenantId } = deps;
+  const v = hasChain(deps.db, matterId) ? chainView(deps, matterId) : null;
+  const build = (prev: string[]) => {
+    const lamport = prev.length > 0 && v ? Math.max(...prev.map((id) => v.events.get(id)!.p.lamport)) + 1 : 1;
+    const p: MemberEventPayload = { v: MEMBER_EVENT_V, tenant: tenantId, matter_id: matterId, kind: "deleted", prev, lamport, author_device: keyctx.device.deviceId, at, body: {} };
+    return JSON.stringify({ p, sig: signSyncWith(keyctx.device.signer, sigBytes(eventIdOf(p))), cert: keyctx.device.cert });
+  };
+  const heads = v ? [...v.heads].sort() : [];
+  const full = build(heads.slice(0, MAX_PREV));
+  if (Buffer.byteLength(full, "utf8") <= DELETE_STATEMENT_MAX || heads.length <= 1 || !v) return full;
+  const latest = [...heads].sort((a, b) => order(v.events.get(b)!, v.events.get(a)!))[0]!;
+  return build([latest]);
+}
+
+export type DeleteStatementCheck = { ok: true; member: string; device: string; at: string } | { ok: false; why: string };
+
+/**
+ * 同事电脑核验中继 410 带回的删除声明（D-330 第 2 条）：形状与大小、租户与事项编号一致、事件编号 = 载荷摘要、作者证书由本所律所根签发且设备对得上、
+ * 设备签名可验（verifyEventRow，与段里的成员事件同一套）；链头本机都有且有效、lamport 接得上；作者在声明的因果过去里是在册负责人；作者设备本机未吊销。
+ * 任何一项不成立 → ok = false（界面写“中软上的副本被异常删除（原因未确认）”，不转只读、不引导删本机副本）。只读本机库。
+ */
+export function verifyDeleteStatement(deps: ChainDeps, matterId: string, statement: unknown): DeleteStatementCheck {
+  const bad = (why: string): DeleteStatementCheck => ({ ok: false, why });
+  if (typeof statement !== "string" || statement.length === 0) return bad("missing");
+  if (Buffer.byteLength(statement, "utf8") > DELETE_STATEMENT_MAX) return bad("too_large");
+  let x: { p?: unknown; sig?: unknown; cert?: unknown };
+  try {
+    x = JSON.parse(statement) as typeof x;
+  } catch {
+    return bad("malformed");
+  }
+  if (!x || typeof x !== "object" || Array.isArray(x) || Object.keys(x).sort().join(",") !== "cert,p,sig") return bad("malformed");
+  const p = x.p as MemberEventPayload;
+  if (!p || typeof p !== "object" || Array.isArray(p) || !x.cert || typeof x.cert !== "object") return bad("malformed");
+  if (p.kind !== "deleted") return bad("wrong_kind");
+  if (p.matter_id !== matterId) return bad("wrong_matter");
+  let e: StoredEvent | null;
+  try {
+    e = verifyEventRow(deps, matterId, { event_id: eventIdOf(p), payload: canonicalJson(p), sig: x.sig as string, author_cert: JSON.stringify(x.cert) });
+  } catch {
+    e = null;
+  }
+  if (!e) return bad("signature");
+  if (!hasChain(deps.db, matterId)) return bad("no_chain");
+  const v = chainView(deps, matterId);
+  if (!v.root || e.p.prev.length === 0) return bad("no_chain");
+  if (e.p.prev.some((id) => v.status.get(id)?.s !== "valid")) return bad("parents_unknown");
+  if (e.p.lamport !== Math.max(...e.p.prev.map((id) => v.events.get(id)!.p.lamport)) + 1) return bad("bad_lamport");
+  if (roleAtHeads(v, e.p.prev, e.member).role !== "owner") return bad("author_not_owner");
+  if (deviceRevoked(deps.db, e.p.author_device)) return bad("author_revoked");
+  return { ok: true, member: e.member, device: e.p.author_device, at: e.p.at };
 }

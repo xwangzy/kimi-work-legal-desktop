@@ -10,7 +10,8 @@
 /** 用到的用量视图字段（control-plane/client.ts QuotaView 的子集）。 */
 export interface LaunchQuotaView {
   period: { kind: "month" | "week"; resets_at: string };
-  firm: { paused: "cap" | "allowance" | "burst" | null; cap_pct: number | null };
+  /** no_allowance：第 74 批 FX2（D-329）本期没有任何 AI 额度（旧控制面没有这一项）。 */
+  firm: { paused: "cap" | "allowance" | "burst" | null; cap_pct: number | null; no_allowance?: boolean };
   burst: { hours: number; resets_at: string | null } | null;
   own: { used_ratio: number; enforced: boolean; denominator: "account_limit" | "seat_quota" } | null;
 }
@@ -41,12 +42,18 @@ function passed(iso: string | null | undefined, now: number): boolean {
   return Number.isFinite(t) && now >= t;
 }
 
+/** 第 74 批（SR3-P1-1）：“团队共享需要 x.y.z 或更新的客户端”（控制面没给版本号时不编造）。纯函数。 */
+export function teamUpgradeLead(minVersion: string | null | undefined): string {
+  const v = typeof minVersion === "string" && /^\d{1,4}\.\d{1,4}\.\d{1,6}$/.test(minVersion) ? minVersion : null;
+  return v ? `团队共享需要 ${v} 或更新的客户端` : "团队共享需要更新版本的客户端";
+}
+
 export function launchCheck(i: {
   /** 这个任务会不会经中软转发调用 AI（本机流程、律所自己的 AI 为 false）。 */
   viaGateway: boolean;
   /** 内核记下的“要重新登录”原因（null = 没有）。 */
   accountProblem: string | null;
-  clientOutdated: { min_version: string | null } | null;
+  clientOutdated: { min_version: string | null; team?: boolean } | null;
   quota: { view: LaunchQuotaView; at: number } | null;
   now: number;
 }): LaunchHint | null {
@@ -58,6 +65,8 @@ export function launchCheck(i: {
   }
   if (i.clientOutdated) {
     const v = i.clientOutdated.min_version;
+    // 第 74 批（SR3-P1-1）：团队工作空间要求更新的客户端（云端不签发席位令牌与中继凭据）
+    if (i.clientOutdated.team) return { kind: "outdated", code: "client_upgrade_required", message: `${teamUpgradeLead(v)}，AI 任务与同事之间同步暂时不能用：请升级（本机的事项和文件照常可用）`, action: null };
     return { kind: "outdated", code: "client_outdated", message: `客户端版本过旧，AI 任务暂时不能开始：请升级到 ${v ? `${v} 或以上` : "最新版本"}（本机的事项和文件照常可用）`, action: null };
   }
   const q = i.quota;
@@ -67,6 +76,8 @@ export function launchCheck(i: {
   if (passed(v.period?.resets_at, i.now)) return null;
   const term = v.period?.kind === "week" ? "本周" : "本月";
   const paused = v.firm?.paused ?? null;
+  // 第 74 批 FX2（D-329）：没有任何 AI 额度（离所工作室的“无 AI 额度”套餐）——不是“用完”，也不会“下期重置”
+  if (v.firm?.no_allowance === true) return { kind: "quota", code: "quota_none", message: "这个工作空间没有 AI 额度，AI 任务不能开始：要用 AI 请购买套餐或联系中软（本机的事项和文件照常可用）", action: "usage" };
   if (paused === "allowance") return { kind: "quota", code: "quota_exhausted", message: `本所${term} AI 额度已用完：请联系律所管理员加量；下期自动重置`, action: "usage" };
   if (paused === "cap") {
     const cap = typeof v.firm.cap_pct === "number" ? `（本期额度的 ${v.firm.cap_pct}%）` : "";

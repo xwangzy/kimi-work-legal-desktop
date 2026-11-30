@@ -11,16 +11,18 @@
  * 同事之间同步到期前 7 天在用户卡状态行提醒管理员续期（D-309）。
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { modKeyLabel } from "../lib/platform.ts";
 import { newTaskHref } from "../lib/nav-target.ts";
-import { account, api, members, onKernelEvent, workspaces, type Matter, type QuotaStatus } from "../api.ts";
-import { nav, OPEN_GUIDE, requestNewMatter, type Route } from "../App.tsx";
+import { account, api, members, onKernelEvent, recovery, workspaces, type Matter, type QuotaStatus } from "../api.ts";
+import { firmRootOf, firmRootPromptDue, RECOVERY_CHANGED } from "../lib/firm-root.ts";
+import { nav, OPEN_GUIDE, requestNewMatter, SHELL_NOTICE_SLOT, type Route } from "../App.tsx";
 import { Icon } from "./Icons.tsx";
 import { BrandLockup, KimiMark } from "./Brand.tsx";
 import { notifyAccountChanged } from "./AccountPanel.tsx";
 import { onDataChanged } from "../lib/events.ts";
 import { sidebarFoot, userCardText } from "../lib/user-card.ts";
-import { KIND_LABEL, leftNoticeText, parseLeftNotice, workspaceLabel, workspaceMenuMeta, workspaceRoleTag } from "../lib/workspace.ts";
+import { KIND_LABEL, leftNoticeShort, leftNoticeText, parseLeftNotice, workspaceLabel, workspaceMenuMeta, workspaceRoleTag } from "../lib/workspace.ts";
 import { useSwitchFlow, useWorkspace, type WorkspaceState } from "./WorkspaceSwitch.tsx";
 import { openJoinTeam } from "./TeamSpace.tsx";
 import { planBadge, quotaMenuLine } from "../lib/quota-notice.ts";
@@ -128,8 +130,20 @@ export function Sidebar({ route }: { route: Route }) {
   const [me, setMe] = useState<{ name: string | null; firm: string | null; admin: boolean; email: string | null; edition?: "trial" | "release" | "dev" | null } | null>(null);
   // 有入组申请等这台电脑批准（B-3 余项）：只问管理员电脑；内核 60 秒内复用上次结果
   const [joins, setJoins] = useState(0);
-  // 第 73 批（D-309）：同事之间同步还有几天到期（内核在到期前 7 天给出；只提醒团队管理员）
-  const [relayExpiring, setRelayExpiring] = useState<number | null>(null);
+  // 第 73 批（D-309）：同事之间同步还有几天到期（内核在到期前 7 天给出）。第 74 批（D-319）：过期后不消失；成员一侧也提示（请提醒管理员续期）；
+  // 律所版另一位管理员已发起、等这台管理员电脑确认（内核 share_relay_pending_signature，只给管理员电脑）
+  const [relayRemind, setRelayRemind] = useState<{ days: number; expired: boolean; member: boolean; pending: "enable" | "renew" | null } | null>(null);
+  // 第 74 批 FX9（M2）：律所根未备份的侧栏提醒（导出恢复包后重读）
+  const [firmRootRaw, setFirmRootRaw] = useState<ReturnType<typeof firmRootOf>>(null);
+  useEffect(() => {
+    const on = () =>
+      void recovery
+        .backupStatus()
+        .then((b: unknown) => setFirmRootRaw(firmRootOf(b)))
+        .catch(() => undefined);
+    window.addEventListener(RECOVERY_CHANGED, on);
+    return () => window.removeEventListener(RECOVERY_CHANGED, on);
+  }, []);
   // 额度（用户卡上的套餐标识、菜单里的额度一行）：要经控制面取，开机取一次，之后每 5 分钟、打开菜单时再取
   const [quota, setQuota] = useState<QuotaStatus | null>(null);
   const loadQuota = () => void api.quotaStatus().then(setQuota).catch(() => {});
@@ -198,8 +212,21 @@ export function Sidebar({ route }: { route: Route }) {
         });
         // 只有管理员能批准入组（控制面只认管理员证书；复核 RB16B-18：合伙人不问）；没有控制面或本机没有有效邀请时内核直接报 0，不联网。
         // 第 72 批：个人空间没有入组（个人账号的证书角色也是管理员）
-        const exp = (s as { share_relay_expiring?: { days_left?: unknown } | null }).share_relay_expiring?.days_left;
-        setRelayExpiring(s.member_role === "firm_admin" && s.workspace_kind === "team" && typeof exp === "number" ? exp : null);
+        const rem = (s as { share_relay_expiring?: { days_left?: unknown; state?: unknown } | null }).share_relay_expiring;
+        const pend = (s as { share_relay_pending_signature?: { kind?: unknown } | null }).share_relay_pending_signature;
+        const relayAdmin = s.member_role === "firm_admin";
+        const pendKind = relayAdmin && (pend?.kind === "renew" || pend?.kind === "enable") ? pend.kind : null;
+        // 个人空间没有同事之间同步（内核也不会给）；旧律所体系的 workspace_kind 为空，照常提示
+        // 第 74 批 FX9（M2）：持有律所根、还没导出过整机恢复包（个人工作室不提示；工作空间种类以 useWorkspace 为准——刚切到离所工作室时内核状态的种类还是空的）
+        void recovery
+          .backupStatus()
+          .then((b: unknown) => setFirmRootRaw(firmRootOf(b)))
+          .catch(() => setFirmRootRaw(null));
+        setRelayRemind(
+          s.workspace_kind !== "personal" && (pendKind || typeof rem?.days_left === "number")
+            ? { days: typeof rem?.days_left === "number" ? rem.days_left : 99, expired: rem?.state === "expired", member: !relayAdmin, pending: pendKind }
+            : null,
+        );
         if (s.member_role === "firm_admin" && s.workspace_kind !== "personal")
           members
             .attention()
@@ -219,7 +246,19 @@ export function Sidebar({ route }: { route: Route }) {
     api.chatList().then((r) => setChats(r.conversations)).catch(() => setChats([]));
   }, [mode, tick, route.page === "chat" ? route.conversationId : null]);
   // 底部状态：正常时不占位（Kimi 用户卡只有头像、姓名、套餐）；出问题时变色并说明（技术细节在“设置 · 备份与安全”）
-  const foot = sidebarFoot({ gate: status.gate, unresolved: status.unresolved, execOk, pendingJoins: joins, relayExpiring });
+  const ws = useWorkspace();
+  const firmRootUnbacked = ws.ready && firmRootPromptDue(ws.kind, firmRootRaw);
+  const foot = sidebarFoot({
+    gate: status.gate,
+    unresolved: status.unresolved,
+    execOk,
+    pendingJoins: joins,
+    relayExpiring: relayRemind && !relayRemind.expired ? relayRemind.days : null,
+    relayExpired: !!relayRemind?.expired,
+    relayMember: !!relayRemind?.member,
+    relayPending: relayRemind?.pending ?? null,
+    firmRootUnbacked,
+  });
   const { title: footTitle, note: footNote, tone: footTone } = foot;
   const card = userCardText(me, { title: footTitle, note: footNote });
   const activeMatter = route.page === "matter" || route.page === "run" ? route.matterId : null;
@@ -234,7 +273,6 @@ export function Sidebar({ route }: { route: Route }) {
   const { compact, auto } = sidebarState({ collapsedPref: collapsed, forced, narrow, peek });
   const toggle = () => (auto ? setPeek((p) => !p) : toggleCollapsed());
   const badge = planBadge(quota);
-  const ws = useWorkspace();
   return (
     <aside className={`sidebar${compact ? " compact" : ""}`} data-tour="sidebar">
       <div className="brand">
@@ -474,6 +512,10 @@ function UserCard(props: {
     }
   });
   const showLeft = !!leftNote && !!wsCur && wsCur.name !== leftNote.team;
+  const [noticeSlot, setNoticeSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    if (showLeft) setNoticeSlot(document.getElementById(SHELL_NOTICE_SLOT));
+  }, [showLeft]);
   useEffect(() => {
     if (!showLeft) return;
     try {
@@ -521,14 +563,26 @@ function UserCard(props: {
   const warn = footTone !== "dot-ok";
   return (
     <div className="user-wrap" ref={ref}>
+      {/* 第 74 批 FX9（设计评分 P22）：侧栏只留一行；完整说明（去处、团队资料锁定与清除）在主区顶部横幅（App 外壳的提示位） */}
       {showLeft && !open && (
-        <div className="ws-left-note" role="status">
-          <span>{leftNoticeText(leftNote!, wsCur!.name)}</span>
+        <div className="ws-left-note ws-left-note-short" role="status">
+          <span>{leftNoticeShort(leftNote!)}</span>
           <button className="btn-link" onClick={() => setLeftNote(null)}>
             知道了
           </button>
         </div>
       )}
+      {showLeft &&
+        noticeSlot &&
+        createPortal(
+          <div className="banner banner-orange ws-left-banner" role="status">
+            <span>{leftNoticeText(leftNote!, wsCur!.name)}</span>
+            <button className="btn-link banner-later" onClick={() => setLeftNote(null)}>
+              知道了
+            </button>
+          </div>,
+          noticeSlot,
+        )}
       {open && (
         <div className="popover user-menu" role="menu" aria-label="账号菜单">
           <div className="user-menu-head">

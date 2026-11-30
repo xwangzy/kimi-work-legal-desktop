@@ -11,12 +11,15 @@ import {
   adminErrorText,
   devicesCell,
   disableLines,
+  handoverLines,
   INVITE_STATUS,
   MEMBER_DEVICE_POLICY,
   memberActions,
   memberMenu,
   memberStatus,
+  noSeatBanner,
   releaseSeatLine,
+  removeDetails,
   removeLines,
   ROLE_HINT,
   ROLE_ORDER,
@@ -94,6 +97,8 @@ export function TeamAdmin({ canEdit, myAid }: { canEdit: boolean; myAid: string 
   const active = list.filter((m) => m.status === "active");
   const off = list.filter((m) => m.status !== "active");
   const seats = seatSummary(data?.seats ?? null);
+  // 第 74 批（D-321）：成员表顶部“n 位成员没有名额…[去分配]”（零新数据）
+  const noSeat = noSeatBanner(active, data?.seats ?? null, canEdit);
   const { open, done } = splitInvites(invites);
   const row = (m: TeamMemberRow) => {
     const a = memberActions(m, myAid);
@@ -101,7 +106,7 @@ export function TeamAdmin({ canEdit, myAid }: { canEdit: boolean; myAid: string 
     const who = nameOf(m);
     const me = m.aid === myAid;
     return (
-      <tr key={m.aid} className={m.status === "active" ? undefined : "is-off"}>
+      <tr key={m.aid} className={m.status === "active" ? undefined : "is-off"} data-aid={m.aid}>
         <td>
           <div className="tm-who">
             <span className="tm-avatar" aria-hidden="true">
@@ -153,6 +158,7 @@ export function TeamAdmin({ canEdit, myAid }: { canEdit: boolean; myAid: string 
             />
           )}
           {m.disabled_by === "platform" && <span className="muted">请联系中软客服</span>}
+          {m.disabled_by !== "platform" && m.disabled_kind === "left" && <span className="muted">要回来请重新邀请</span>}
         </td>
       </tr>
     );
@@ -177,6 +183,27 @@ export function TeamAdmin({ canEdit, myAid }: { canEdit: boolean; myAid: string 
         <span>事项内容只在成员自己的电脑上，这里只管谁能用、能用几台。</span>
       </p>
       {err && !data && <p className="activate-error">{err}</p>}
+      {noSeat && (
+        <div className="banner banner-orange banner-inline tm-noseat" role="status">
+          <span>{noSeat.text}</span>
+          {noSeat.assign && noSeat.first && (
+            <button
+              type="button"
+              className="btn-link"
+              onClick={() => {
+                // 定位到第一位没有名额的成员（分配在那一行的行尾菜单里）；短暂高亮
+                const tr = document.querySelector<HTMLElement>(`tr[data-aid="${CSS.escape(noSeat.first!)}"]`);
+                tr?.scrollIntoView({ behavior: "smooth", block: "center" });
+                tr?.classList.add("tm-flash");
+                setTimeout(() => tr?.classList.remove("tm-flash"), 2400);
+                tr?.querySelector<HTMLElement>(".tm-acts button")?.focus({ preventScroll: true });
+              }}
+            >
+              去分配
+            </button>
+          )}
+        </div>
+      )}
       {msg && (
         <p className={msg.tone === "bad" ? "activate-error" : "team-ok"} role="status">
           {msg.text}
@@ -304,26 +331,45 @@ export function TeamAdmin({ canEdit, myAid }: { canEdit: boolean; myAid: string 
           </div>
         </Modal>
       )}
-      {ask?.kind === "remove" && (
-        <Modal title={`把${nameOf(ask.m)}移出团队？`} onClose={() => setAsk(null)}>
-          <ul className="team-lines">
-            {removeLines(nameOf(ask.m)).map((l, i) => (
-              <li key={i}>{l}</li>
-            ))}
-          </ul>
-          <label className="team-ack">
-            <input type="checkbox" checked={ask.ack} onChange={(e) => setAsk({ ...ask, ack: e.target.checked })} /> {nameOf(ask.m)}已交接完，或团队决定不再等
-          </label>
-          <div className="modal-actions">
-            <button className="btn-ghost btn-sm" autoFocus onClick={() => setAsk(null)}>
-              取消
-            </button>
-            <button className="btn-danger-solid btn-sm" disabled={!ask.ack || busy !== null} onClick={() => void run(`rm-${ask.m.aid}`, () => team.remove(ask.m.aid), `已把${nameOf(ask.m)}移出团队`)}>
-              {busy ? "正在移出…" : "移出团队"}
-            </button>
-          </div>
-        </Modal>
-      )}
+      {ask?.kind === "remove" &&
+        (() => {
+          // 第 74 批（D-316）：他的电脑上报的交接状态（旧云端不写）；还有没交接的 → 勾选的是“放弃交接”，云端记审计
+          // 第 74 批 FX9（M7、设计评分 P6）：计数为 0 且 24 小时内上报的不要求勾选；后果压成三条短句，细节折叠；工作室带不带试用按这个人写
+          const ho = handoverLines(ask.m, nameOf(ask.m), data?.handover_supported);
+          const needAck = ho.ack !== "none";
+          return (
+            <Modal title={`把${nameOf(ask.m)}移出团队？`} onClose={() => setAsk(null)}>
+              {ho.lines.length > 0 && (
+                <p className={ho.waive ? "team-handover is-warn" : "team-handover"} role="note">
+                  {ho.lines[0]}
+                </p>
+              )}
+              <ul className="team-lines">
+                {removeLines(nameOf(ask.m), data?.exit_studio_supported, { trial: ask.m.exit_studio_trial ?? null, handoverKnown: data?.handover_supported === true }).map((l, i) => (
+                  <li key={i}>{l}</li>
+                ))}
+              </ul>
+              <details className="quiet-details team-remove-more">
+                <summary>更多说明</summary>
+                {removeDetails().join("")}
+              </details>
+              {needAck && (
+                <label className="team-ack">
+                  <input type="checkbox" checked={ask.ack} onChange={(e) => setAsk({ ...ask, ack: e.target.checked })} />{" "}
+                  {ho.waive ? "放弃交接：不等他交接就移出（记入本所操作记录）" : `${nameOf(ask.m)}已交接完，或团队决定不再等`}
+                </label>
+              )}
+              <div className="modal-actions">
+                <button className="btn-ghost btn-sm" autoFocus onClick={() => setAsk(null)}>
+                  取消
+                </button>
+                <button className="btn-danger-solid btn-sm" disabled={(needAck && !ask.ack) || busy !== null} onClick={() => void run(`rm-${ask.m.aid}`, () => team.remove(ask.m.aid, ho.waive), `已把${nameOf(ask.m)}移出团队`)}>
+                  {busy ? "正在移出…" : "移出团队"}
+                </button>
+              </div>
+            </Modal>
+          );
+        })()}
     </section>
   );
 }

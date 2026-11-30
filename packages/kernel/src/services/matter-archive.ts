@@ -15,6 +15,7 @@
  * 归档含案卷原文：只由事项负责人发起，记审计（只记文件数与总 hash），界面提示保存位置由律师决定。已删除的事项不能导出。
  */
 import { createHash } from "node:crypto";
+import { shareBasisHistory, shareBasisViewOf } from "./share-basis.ts";
 import { readFileSync } from "node:fs";
 import { DomainError } from "@zr-legal/domain";
 import { writeZip } from "@zr-legal/docx-engine";
@@ -40,6 +41,8 @@ export interface ArchiveDeps {
   signer: DeviceSyncSigner;
   deviceCert: DeviceCertificate;
   firmRootPublicKeyPem: string;
+  /** 第 74 批（D9）：记录人姓名（同事名单优先、其次本机已知姓名、最后编号片段；不给时按本机用户行）。 */
+  nameOf?: (userId: string) => string | null;
 }
 
 export interface ArchiveManifest {
@@ -55,6 +58,8 @@ export interface ArchiveManifest {
     basis_notice_version: string | null;
     history: { basis_source: string; basis_ref: string; basis_notice_version: string; basis: unknown; recorded_by: string; recorded_by_name: string | null; recorded_at: string }[];
   };
+  /** 第 74 批（D-324）：团队共享事项的共享依据（新的在前；只有我的事项没有这一项）。不是客户授权，是本所内部扩大知悉范围的依据。 */
+  share_basis?: { basis: string; label: string; note: string | null; ref: string | null; recorded_by: string; recorded_by_name: string | null; recorded_at: string }[];
   exported_at: string;
   exported_by: string;
   device_id: string;
@@ -295,6 +300,7 @@ export function buildMatterArchive(d: ArchiveDeps, matterId: string, opts: { by:
   add("signer-cert.json", Buffer.from(JSON.stringify(d.deviceCert, null, 2), "utf8"));
   add("firm-root.pem", Buffer.from(d.firmRootPublicKeyPem, "utf8"));
 
+  const nameOf = (u: string): string | null => d.nameOf?.(u) ?? d.db.get<{ display_name: string }>(`SELECT display_name FROM users WHERE user_id = ?`, [u])?.display_name ?? null;
   const manifest: ArchiveManifest = {
     format: ARCHIVE_FORMAT,
     matter: {
@@ -327,10 +333,13 @@ export function buildMatterArchive(d: ArchiveDeps, matterId: string, opts: { by:
         basis_notice_version: h.basis_notice_version,
         basis: h.basis,
         recorded_by: h.recorded_by_id,
-        recorded_by_name: d.db.get<{ display_name: string }>(`SELECT display_name FROM users WHERE user_id = ?`, [h.recorded_by_id])?.display_name ?? null,
+        recorded_by_name: nameOf(h.recorded_by_id),
         recorded_at: h.recorded_at,
       })),
     },
+    ...(m.collab_scope === "team"
+      ? { share_basis: shareBasisHistory(d.db, matterId).map((r) => shareBasisViewOf(r, nameOf)) }
+      : {}),
     exported_at: new Date().toISOString(),
     exported_by: opts.by,
     device_id: d.deviceId,

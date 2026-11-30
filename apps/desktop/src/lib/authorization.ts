@@ -49,8 +49,8 @@ export function authorizationLine(m: { consent_status?: string; basis_complete?:
 /** 授权依据的类型（内核 basis_source）。 */
 export type BasisKind = "engagement_terms" | "separate_consent";
 export const BASIS_KIND_LABELS: Record<BasisKind, { label: string; hint: string; placeholder: string }> = {
-  engagement_terms: { label: "委托合同中的 AI 条款", hint: "合同里写明使用 AI 辅助及次处理者", placeholder: "合同名称或编号、条款号，如：委托代理合同（2026）沪律字第 123 号 第 9 条" },
-  separate_consent: { label: "客户单独书面同意", hint: "补充协议、确认函、邮件等", placeholder: "日期与方式，如：2026-11-18 客户邮件书面同意" },
+  engagement_terms: { label: "委托合同中的 AI 条款", hint: "合同里写明使用 AI 辅助及次处理者", placeholder: "如：委托代理合同第 9 条" },
+  separate_consent: { label: "客户单独书面同意", hint: "补充协议、确认函、邮件等", placeholder: "如：11 月 18 日客户邮件同意" },
 };
 /** 出处最长 200 字（与内核同一上限）。 */
 export const BASIS_REF_MAX = 200;
@@ -79,9 +79,16 @@ export function recordReady(r: AuthRecord, needSensitive: boolean): boolean {
   return !!r.kind && ref.length > 0 && ref.length <= BASIS_REF_MAX && (!needSensitive || r.sensitive);
 }
 
-/** 本事项的授权是否因次处理者清单更新而须重新确认（旧记录没有版本的不算）。纯函数。 */
+/**
+ * 当前清单覆盖得了的旧版本（第 74 批 D-323）：团队共享事项曾另记一份 sp-2026-11-team（多写了同事之间同步的加密副本），
+ * 范围比现在的 sp-2026-11 宽——按它记的授权视为已覆盖，不要求重新确认（与内核 noticeCovered 同一口径）。
+ */
+const NOTICE_COVERS: Readonly<Record<string, readonly string[]>> = { "sp-2026-11": ["sp-2026-11-team"] };
+
+/** 本事项的授权是否因次处理者清单更新而须重新确认（旧记录没有版本的不算；当前清单覆盖得了的旧版本不算）。纯函数。 */
 export function needsReconfirm(m: { basis_notice_version?: string | null }, current: string | null | undefined): boolean {
-  return !!m.basis_notice_version && !!current && m.basis_notice_version !== current;
+  if (!m.basis_notice_version || !current || m.basis_notice_version === current) return false;
+  return !(NOTICE_COVERS[current] ?? []).includes(m.basis_notice_version);
 }
 
 /* ── D-225：逐项记录同样要出处；授权记录可回溯（事项页、签发页一行只读 + 历史；设置里各事项总览） ── */
@@ -109,12 +116,36 @@ export function monthDay(iso: string | null | undefined): string {
 }
 
 /** 事项页与签发页的一行只读：“客户授权：委托合同第 12 条 · 11 月 22 日 王主任记录”。没有记录时给状态说法。纯函数。 */
-export function authorizationRecordLine(m: { consent_status?: string; basis_complete?: boolean; basis_state?: string; basis_ref?: string | null; basis_recorded_at?: string | null; basis_recorded_by?: string | null; data_level?: string }): string {
+export function authorizationRecordLine(m: { consent_status?: string; basis_complete?: boolean; basis_state?: string; basis_ref?: string | null; basis_recorded_at?: string | null; basis_recorded_by?: string | null; data_level?: string; authorization_history?: readonly { basis_ref?: string | null; scope?: string }[] | null }): string {
   const st = authorizationStatus(m);
   if (st.key !== "valid") return `客户授权：${st.label}`;
   const when = monthDay(m.basis_recorded_at);
   const who = m.basis_recorded_by ? `${m.basis_recorded_by}记录` : when ? "记录" : "";
-  return `客户授权：${m.basis_ref ?? ""}${when || who ? ` · ${[when, who].filter(Boolean).join(" ")}` : ""}`;
+  // 第 74 批（D9 走查）：日期与记录人取自最近一次授权记录，出处同样以它为准（同事记录的授权，事项行在别的电脑上可能还是负责人那一版，原来写成“客户授权： · 某某记录”）
+  const ref = m.basis_ref || m.authorization_history?.[0]?.basis_ref || "";
+  // 早期事项“不需要单独授权”、没有出处也没有记录时原来只剩“客户授权：”——写状态，不留空
+  if (!ref && !when && !who) return `客户授权：${st.label}`;
+  return `客户授权：${ref}${when || who ? ` · ${[when, who].filter(Boolean).join(" ")}` : ""}`;
+}
+
+/**
+ * 第 74 批（修复 FX5，A·P2-1）：团队共享事项的事项头“客户授权”一行另写记录人——同事记录的授权在本机同样有效，看得出是谁记的。
+ * 个人事项、未记录、待补记 / 待重新确认时与 authorizationLine 相同。纯函数。
+ */
+export function authorizationLineWithRecorder(m: Parameters<typeof authorizationLine>[0] & { collab_scope?: string; basis_recorded_by?: string | null }): string {
+  const line = authorizationLine(m);
+  return m.collab_scope === "team" && /^已取得/.test(line) && m.basis_recorded_by ? `${line} · ${m.basis_recorded_by}记录` : line;
+}
+
+/**
+ * 第 74 批（修复 FX5，A·P2-1）：还没有客户授权时事项头的说法。团队共享事项的客户授权按事项记录、随同步——
+ * 事项里能写的成员（负责人、一起办、可签发）任一人记录，同事电脑即按它显示与判定；只看成员不能记。纯函数。
+ */
+export function authorizationPendingText(o: { viewer: boolean; team: boolean }): { pill: string; line: string } {
+  if (o.viewer) return o.team ? { pill: "由负责人或同事记录客户授权", line: "尚未记录：由负责人或一起办的同事记录客户授权，记录后你这里同步显示" } : { pill: "由负责人记录客户授权", line: "尚未记录：由负责人记录客户授权" };
+  return o.team
+    ? { pill: "客户授权待记录 · 第一次用 AI 时记录", line: "尚未记录：第一次用 AI 时记录授权依据（事项成员记录一次即可，同事电脑同步生效）；在此之前只能用不联网的本机功能" }
+    : { pill: "客户授权待记录 · 第一次用 AI 时记录", line: "尚未记录：第一次用 AI 时记录授权依据；在此之前只能用不联网的本机功能" };
 }
 
 /** 授权状态（总览表与一行只读共用）：有效 / 待补记 / 次处理者清单已更新待重新确认 / 尚未记录 / 客户要求不上云。纯函数。 */

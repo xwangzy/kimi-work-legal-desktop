@@ -16,11 +16,41 @@ export function offboardingRow(it: OffboardingItem): { state: string; action: "a
   return { state: "已有别的负责人，不用再做什么", action: "none", candidates: [] };
 }
 
-/** 清单顶上的一句话。 */
-export function offboardingSummary(r: { matters: OffboardingItem[]; pending: number } | null): string {
+/** 第 74 批（D-314）：本次交接完的一件（本人已不是负责人，不在清单里了）：“✓「标题」：内核的结果原句”。纯函数。 */
+export function handedLine(title: string, note: string): string {
+  return `✓「${title}」：${note || "已交给同事"}`;
+}
+
+/**
+ * 第 74 批（D-317，U-5）：交接完以后怎么离开——back = 还有别的可用工作空间；studio = 云端会为没有别的工作空间的人开个人工作室；
+ * 不知道（旧内核、取不到）时照原来的说法。第 74 批 FX2（D-329）：trial = 工作室带不带试用额度（云端 person.exit_studio_trial；不知道为 null，不提额度）。纯函数。
+ */
+export interface LeaveHow {
+  back?: boolean | null;
+  studio?: boolean | null;
+  trial?: boolean | null;
+}
+export function leaveHow(o: LeaveHow = {}): string {
+  if (o.back === false && o.studio === true) {
+    const q = o.trial === true ? "，带试用额度" : o.trial === false ? "；工作室没有 AI 额度，要用 AI 请购买套餐或联系中软" : "";
+    return `可以直接退出团队（退出后会为你开一个个人工作室，与团队完全隔离${q}），或请管理员在“设置 · 团队”里把你移出。`;
+  }
+  if (o.back === false && o.studio === false) return "这是你唯一的工作空间，不能自己退出：请管理员在“设置 · 团队”里把你移出（移出后登录不了，要回来需管理员重新启用）。";
+  return "可以直接退出团队，或请管理员在“设置 · 团队”里把你移出。";
+}
+
+/** 清单顶上的一句话。how = 交接完以后怎么离开（leaveHow 的上下文；缺省按原来的说法）。 */
+export function offboardingSummary(r: { matters: OffboardingItem[]; pending: number } | null, how: LeaveHow = {}): string {
   if (!r) return "";
-  if (r.matters.length === 0) return "你没有负责的事项，不用交接。可以直接退出团队，或请管理员在“设置 · 团队”里把你移出。";
-  if (r.pending === 0) return "都交接好了。请把导出的归档交给律所，再退出团队，或请管理员在“设置 · 团队”里把你移出。";
+  if (r.matters.length === 0) return `你没有负责的事项，不用交接。${leaveHow(how)}`;
+  if (r.pending === 0) {
+    // 第 74 批 FX9（设计评分 P21）：导出过归档才提“归档”；交给“团队负责人”（团队空间不说“律所”）
+    const archived = r.matters.some((m) => !!m.archived_at);
+    const hand = archived ? "请把导出的归档交给团队负责人，再" : "";
+    if (how.back === false && how.studio === false) return `都交接好了。${hand}请管理员在“设置 · 团队”里把你移出（这是你唯一的工作空间，不能自己退出；移出后登录不了，要回来需管理员重新启用）。`;
+    const next = leaveHow(how).replace(/^可以直接/, "");
+    return archived ? `都交接好了。${hand}${next}` : `都交接好了。可以${next}`;
+  }
   return `你负责的 ${r.matters.length} 个事项里，还有 ${r.pending} 个没有交接好。`;
 }
 

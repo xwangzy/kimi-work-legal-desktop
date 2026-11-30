@@ -76,6 +76,8 @@ export function usageTone(v: Pick<PersonalView, "used" | "left" | "paused" | "ca
 export function usageStatus(q: QuotaStatus, v: PersonalView, resetText: string, burstBack: string): { tone: "stop" | "warn"; text: string } | null {
   const per = q.period?.kind === "week" ? "本周" : "本月";
   const after = resetText ? `${resetText} 重置后恢复` : "下期重置后恢复";
+  // 第 74 批 FX2（D-329）：没有任何 AI 额度（离所工作室的“无 AI 额度”套餐）——不写“用完”“重置后恢复”
+  if (q.firm?.no_allowance) return { tone: "stop", text: "这个工作空间没有 AI 额度，新任务暂不能发起：要用 AI 请购买套餐或联系中软（本机的事项和文件照常可用）。" };
   if (v.paused === "allowance" || (v.paused === null && v.capped && v.used >= 1)) return { tone: "stop", text: `${per}额度已用完，新任务暂不能发起；${after}。需要更多额度，请联系客户经理或客服。` };
   if (v.paused === "cap") return { tone: "stop", text: `已到管理员设定的${per}上限，新任务暂不能发起；${after}。` };
   if (v.paused === "seat") return { tone: "stop", text: `你的个人额度已用完，新任务暂不能发起；${after}。` };
@@ -123,17 +125,36 @@ export function rowCharge(r: UsageRow, scale: number): { counted: boolean; text:
   const zero = ratio !== null ? ratio <= 0 : r.charge === 0;
   if (r.outcome !== "ok" && zero) return { counted: false, text: "未计入 · 未成功" };
   if (ratio === null) return { counted: true, text: "已计入" };
+  // 第 74 批修复 FX5（真实端到端验收 B·QB-2）：成功且有用量（有 token）、比例小到云端舍成 0 的一行写“<0.1%”，不写“0%”（易被读成不计费）
+  if (ratio <= 0 && r.outcome === "ok" && (r.tokens_in ?? 0) + (r.tokens_out ?? 0) > 0) return { counted: true, text: `<0.1%${r.estimated ? "（估算）" : ""}` };
   return { counted: true, text: `${fmtPct(ratio)}${r.estimated ? "（估算）" : ""}` };
 }
 
-/** 套餐说明给律师看的版本：去掉金额与原始计数（“84 元额度（按价目计）”“2,000 万 token”），只留时长与“约 N 单”这类说法。 */
+/**
+ * 套餐说明给律师看的版本：去掉金额与原始计数（“84 元额度（按价目计）”“2,000 万 token”），只留时长与“审合同约 N 单、问答可用数百次”这类说法。
+ * 第 74 批（D-322）：缺省说明改为按“审合同（含修订稿）”实测的口径（修复 FX5 起按两次实测写区间，如“约 2～3 单”）；线上已存的旧说明（“约 10 单常规任务”）由运维在控制台改，这里不替它改写。
+ */
 export function planNoteText(note: string | null | undefined): string {
   return String(note ?? "")
     .replace(/[\d,.]+\s*元额度（按价目计）/g, "")
     .replace(/[\d,.]+\s*[万亿]?\s*tokens?/gi, "")
     .replace(/[，,]\s*(?=[，,]|$)/g, "")
     .replace(/^[，,\s]+/, "")
+    // 去掉计数后留在逗号前的空格（“每席位每月 ，审合同…” → “每席位每月，审合同…”）
+    .replace(/\s+([，,])/g, "$1")
     .trim();
+}
+
+/**
+ * 第 74 批 FX9（产品评分 M5，D-322）：试用期“套餐与用量”页写试用额度大约够做多少（律师原来看不到这句）。
+ * 云端下发的套餐说明里有这一段（“审合同（含修订稿）约 2～3 单，问答可用数百次”）时以云端为准；没有时用与控制面缺省目录同一句。纯函数。
+ */
+export const TRIAL_CAPACITY_DEFAULT = "约 2～3 单审合同（含修订稿），问答可用数百次";
+export function trialCapacityText(note: string | null | undefined): string {
+  const n = planNoteText(note)
+    .replace(/^自助注册试用\s*\d+\s*天[，,]?\s*/, "")
+    .trim();
+  return n && /审合同|问答/.test(n) && /单|次/.test(n) ? n : TRIAL_CAPACITY_DEFAULT;
 }
 
 const DAY = 86_400_000;

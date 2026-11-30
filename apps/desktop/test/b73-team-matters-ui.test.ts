@@ -206,7 +206,8 @@ test("事项成员（D-308）：角色只露负责人 / 一起办 / 只看；负
   assert.equal(matterRoleLabel("editor"), "一起办");
   assert.equal(matterRoleLabel("viewer"), "只看");
   assert.equal(matterRoleLabel(null), "成员");
-  assert.deepEqual(MATTER_ROLE_OPTIONS.map((o) => [o.value, o.label]), [["editor", "一起办"], ["viewer", "只看"]], "选择只给两种；负责人转让本批不做");
+  // 第 74 批（D-327）：露出第三种“一起办 · 可签发”（issuer）；复核（reviewer）不露
+  assert.deepEqual(MATTER_ROLE_OPTIONS.map((o) => [o.value, o.label]), [["editor", "一起办"], ["issuer", "一起办 · 可签发"], ["viewer", "只看"]], "选择给三种；负责人转让另有入口");
   const rows = sortMembers([row({ user_id: "x", name: "周律师", departed: true }), row({ user_id: "b", name: "李助理" }), row({ user_id: "me", name: "王律师", is_me: true }), row({ user_id: "o", name: "陈律师", matter_role: "owner" })]);
   assert.deepEqual(rows.map((r) => r.user_id), ["o", "me", "b", "x"]);
   assert.equal(memberName(row({ name: "usr_t_zhou", user_id: "usr_t_zhou" })), "一位同事");
@@ -260,11 +261,13 @@ test("个人事项改为一起办（D-307）：负责人、团队空间、进行
   assert.equal(canOfferShare("team", { ...m, collab_scope: "team" }), false, "已是团队共享");
   assert.equal(canOfferShare("team", { ...m, lifecycle: "closed" }), false);
   assert.equal(canOfferShare("team", { ...m, is_sample: true }), false);
+  // 第 74 批（D-323、D-324）改：先写共享的边界四句；AI 处理没有变，客户授权不用重新记录（原“要按新范围重新记录、AI 暂停”不实）
   const lines = shareMatterLines();
-  assert.equal(lines.length, 3);
-  assert.match(lines[1]!, /正在等你确认的任务也要重新确认一次/, "matters.update 是策略变更");
-  assert.match(lines[1]!, /^客户授权要按新范围（同事电脑、中软保存加密副本）重新记录，记录前这个事项的 AI 暂停/, "产品评分 G3：不可逆之前说清授权要重新记录");
-  assert.equal(lines[2], "之后不能改回“只有我”：要结束共享，把同事逐个移出，或结案。");
+  assert.equal(lines.length, 6);
+  assert.match(lines[4]!, /正在等你确认的任务要重新确认一次/, "matters.update 是策略变更");
+  assert.match(lines[4]!, /^AI 怎么处理没有变，客户授权不用重新记录/);
+  assert.ok(!lines.some((l) => /AI 暂停|按新范围.*重新记录/.test(l)));
+  assert.equal(lines[5], "之后不能改回“只有我”：要结束共享，把同事逐个移出，或结案。");
   assert.equal(levelOfMatter({ data_level: "L3b" }), "strict");
   assert.equal(levelOfMatter({ data_level: "L3a" }), "high");
   assert.equal(levelOfMatter({ data_level: "L2" }), "normal");
@@ -472,7 +475,8 @@ test("本批文案门禁：律师层不讲密钥、纪元、包裹、中继、�
   const visible = (s: string) =>
     [...s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1").matchAll(/"(?:[^"\\\n]|\\.)*"|`(?:[^`\\\n]|\\.)*`|>([^<>{}]*[一-鿿][^<>{}]*)</g)].map((m) => m[0]).filter((t) => /[一-鿿]/.test(t));
   for (const f of ["components/TeamMatter.tsx", "components/ShareRelayRow.tsx", "lib/team-matters.ts"]) {
-    const hits = visible(src(f)).filter((t) => /密钥|纪元|包裹|中继|证书|控制成员|律所根|签发钥|account_ca|firm_root|席位|私有|仅本人可见|已共享|权限|编辑者|查看者|协作：/.test(t) && !/^"(firm_root|account_ca)"$/.test(t));
+    // 第 74 批：“换新密钥 / 换了新密钥”是产品定的律师层说法（D-313 移出已离开的负责人、D-315 接手同步管理的确认与结果），不算研发词
+    const hits = visible(src(f)).filter((t) => /密钥|纪元|包裹|中继|证书|控制成员|律所根|签发钥|account_ca|firm_root|席位|私有|仅本人可见|已共享|权限|编辑者|查看者|协作：/.test(t.replace(/换了?新密钥/g, "")) && !/^"(firm_root|account_ca)"$/.test(t));
     assert.deepEqual(hits, [], f);
   }
   // 反向对照：门禁本身会拦
@@ -488,10 +492,10 @@ test("接线：两处新建表单都有“谁能看到”（完整弹窗在“�
   assert.match(nm, /\.\.\.sc\.submit,/, "一个事务里建事项、加人（matters.create 带 collab_scope 与 members）");
   assert.match(nm, /<div className="modal-actions modal-actions-sticky nm-actions">\s*\{err && <div className="banner banner-red" role="alert">\{err\}<\/div>\}/);
   assert.match(css0(), /\.modal:has\(\.nm-actions\) > \.modal-head \{ position: sticky; top: 0;/, "实拍：滚动时标题栏留在顶上");
-  assert.match(nm, /initial\?: \{ title\?: string; stance\?: string; confidentiality\?: string; scope\?: CollabScope; members\?: string\[\] \}/);
+  assert.match(nm, /initial\?: \{ title\?: string; stance\?: string; confidentiality\?: string; scope\?: CollabScope; members\?: string\[\]; basis\?: ShareBasisDraft \}/, "第 74 批：连同共享依据");
   const mp = code("components/MatterPlace.tsx");
   assert.match(mp, /<ScopeField variant="place" scope=\{sc\.scope\}/);
-  assert.match(mp, /onMore\(\{ title, stance, confidentiality: level, scope: sc\.scope, members: sc\.picked \}\)/);
+  assert.match(mp, /onMore\(\{ title, stance, confidentiality: level, scope: sc\.scope, members: sc\.picked, basis: sc\.basis \}\)/);
   assert.match(mp, /markPrefix\(\[m\.client_name, m\.counterparty\]\.filter\(Boolean\)\.join\(" \/ "\) \|\| `我方：\$\{stanceLabel\(m\.stance\)\}`, matterMark\(m, kind\)\)/);
   assert.match(mp, /\{m\.title\}<MatterMarkBadge mark=\{matterMark\(m, kind\)\} \/><\/span>/);
   // 个人空间：ScopeField 不渲染（show = false 时返回 null）
@@ -526,9 +530,11 @@ test("接线：事项页胶囊、常驻“事项成员”标签、“⋯ → 和
   assert.match(tm, /const editable = manage && !m\.is_me && !m\.departed && /, "实拍：已离开团队的人不给改角色，只留移出");
   assert.match(tm, /\{note && asking !== m\.user_id && \(\s*<p className="mm-sub">\s*\{note\.text\}/, "实拍：长句放在名字下面整行；就地确认条出现时收起（11c T10）");
   // 设计评分第一轮 T10：人数只数在团队里的；已离开的角色列写“已离开团队”、按钮写“从事项移出”；浮层角色列写“已离开”并另计人数
-  assert.match(tm, /事项成员 <span className="team-count">\{counts\.active\}<\/span>/);
-  assert.match(tm, /\{m\.departed \? "已离开团队" : matterRoleLabel\(m\.matter_role\)\}/);
-  assert.match(tm, /\{m\.departed \? "从事项移出" : "移出"\}/);
+  assert.match(tm, /事项成员\{" "\}[\s\S]{0,200}counts\.departed > 0 \? <span className="mm-count-off">\{`\$\{counts\.active\} 人在用 · \$\{counts\.departed\} 人已离开`\}<\/span> : <span className="team-count">\{counts\.active\}<\/span>/);
+  // 第 74 批 FX9（P3-3、P4-1）：角色字经 memberRoleText（已离开写“已离开团队”/“负责人 · 已离开团队”，交入方“负责人 · 交接中”）
+  assert.match(tm, /\{memberRoleText\(m, view\.transfer_pending\?\.to_user \?\? null\)\}/);
+  // 第 74 批（U-2）：已离开团队、中软已确认的负责人行写“从事项移出…”（带确认）；其余照旧
+  assert.match(tm, /\{departedOwner \? "从事项移出…" : m\.departed \? "从事项移出" : "移出"\}/);
   assert.match(tm, /const t = teamPillText\(view \? counts\.active : null\);/);
   assert.match(tm, /\{m\.departed \? "已离开" : matterRoleLabel\(m\.matter_role\)\}/);
   assert.doesNotMatch(tm, /另有 \{counts\.departed\} 人已离开团队/, "11c T10：已离开的人已列出，底部不再另说");
@@ -536,13 +542,15 @@ test("接线：事项页胶囊、常驻“事项成员”标签、“⋯ → 和
   assert.match(tm, /<button type="button" className="mm-remove"/);
   assert.match(css0(), /\.mm-remove:hover:not\(:disabled\) \{ color: var\(--status-danger-text\); background: var\(--status-danger-bg\); \}/);
   assert.match(tm, /\{manage && \(\s*<button type="button" className="btn-ghost btn-sm mm-add"/);
-  assert.match(tm, /const removable = manage && !m\.is_me && m\.matter_role !== "owner";/, "负责人行不给移出");
+  // 第 74 批（U-2，K-3）：在用的负责人行照旧不给移出；已离开团队、中软已确认的负责人行例外（departedOwnerRemovable）
+  assert.match(tm, /const removable = \(manage && !m\.is_me && m\.matter_role !== "owner"\) \|\| departedOwner;/, "负责人行不给移出（已离开的除外）");
   assert.match(tm, /role="alertdialog"[\s\S]{0,200}removeQuestion\(name\)/, "原位两步：后果写在行内");
   assert.match(tm, /className="btn-danger-solid btn-sm"/);
   assert.match(tm, /\{!owner && <p className="mm-foot">\{ownerHint\(rows\)\}<\/p>\}/);
   assert.match(tm, /notice\.enable && canEnable/, "只有管理员有“去开通 →”");
   assert.match(tm, /matterMembers\.setRole\(/);
-  assert.match(tm, /if \(mode === "share"\) await api\.updateMatter\(matter\.matter_id, \{ collab_scope: "team" \}\);/);
+  // 第 74 批（D-324）：转团队共享时带上共享依据
+  assert.match(tm, /if \(mode === "share"\) \{[\s\S]{0,200}await api\.updateMatter\(matter\.matter_id, \{ collab_scope: "team", share_basis: sb \}\);/);
   // “加入（n）”在 n = 0 时禁用（深色禁用主按钮用全局同一修法）
   assert.match(tm, /disabled=\{busy \|\| \(mode === "add" && n === 0\)/);
   // 设计评分第一轮 T2：没人可加时整块换成一句话 +“知道了”；三个入口同一个选同事组件、都不再单独选角色（加进来一律一起办）
@@ -570,7 +578,8 @@ test("接线：侧栏事项行改 flex、长标题不挤掉尾部记号；事项
   const sb = code("components/Sidebar.tsx");
   assert.match(sb, /className=\{`sidebar-link sidebar-link-row\$\{activeMatter === m\.matter_id \? " active" : ""\}`\}/);
   assert.match(sb, /<span className="sidebar-link-text">\{m\.title\}<\/span>\s*<MatterMarkBadge mark=\{matterMark\(m, ws\.kind\)\} \/>/);
-  assert.match(sb, /relayExpiring \}\);/);
+  // 第 74 批（D-319）：到期提醒改为同时给成员、过期不消失（接线细节见 b74-relay-reminders）
+  assert.match(sb, /relayExpiring: relayRemind && !relayRemind\.expired \? relayRemind\.days : null,/);
   const css = src("styles-team-matters.css");
   assert.match(css, /\.sidebar-link\.sidebar-link-row \{ display: flex; align-items: center; \}/);
   assert.match(css, /\.sidebar-link-row \.sidebar-link-text \{ flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/);
@@ -599,8 +608,9 @@ test("接线：设置 → 团队 → 团队策略首行“同事之间同步”�
   assert.match(c, /useState<string>\(base\?\.max_mode \?\? "default"\)/);
   assert.match(c, /useState\(base\?\.share_relay === "allow"\)/);
   const rr = code("components/ShareRelayRow.tsx");
-  assert.match(rr, /teamMatters\.shareRelayEnable\(\)/);
-  assert.match(rr, /teamMatters\.shareRelayRenew\(\)/);
+  // 第 74 批（10a F-4）：确认别人发起的那一份时带上它的编号（自己发起时为 undefined）
+  assert.match(rr, /teamMatters\.shareRelayEnable\(undefined, draftId\)/);
+  assert.match(rr, /teamMatters\.shareRelayRenew\(undefined, draftId\)/);
   assert.match(rr, /if \(s === null && roster\?\.reason !== "not_supported"\) return null;/, "旧内核没有这个方法时整行不出现（云端要升级时仍如实说）");
   const ts = code("components/TeamShare.tsx");
   assert.match(ts, /canEnable && st\?\.blocked === "not_allowed" && !st\.policy_fallback/);
@@ -612,7 +622,8 @@ test("实拍补（内核 team.refresh_share_state）：提示可见时各问一�
   for (const s of ["ok", "pending", "unreachable", "not_configured", null, undefined] as const) assert.equal(needsShareRefresh(s), false, String(s));
   // 团队页：挂载时一次（在 15 秒轮询之外），放开了就立即重读
   const ts = code("components/TeamShare.tsx");
-  assert.match(ts, /const t = setInterval\(load, 15_000\);\s*void teamMatters\.refreshShareState\(\)\.then\(\(r\) => \{\s*if \(!r\) return;\s*setShareSync\(r\.sync\);\s*if \(r\.refreshed\) load\(\);\s*\}\);/);
+  // 第 74 批（10a F-6）：团队页带 policy = true（已开通时也同步一次本所规则）
+  assert.match(ts, /const t = setInterval\(load, 15_000\);\s*void teamMatters\.refreshShareState\(undefined, \{ policy: true \}\)\.then\(\(r\) => \{\s*if \(!r\) return;\s*setShareSync\(r\.sync\);\s*if \(r\.refreshed\) load\(\);\s*\}\);/);
   assert.doesNotMatch(ts, /setInterval\([^)]*refreshShareState/, "不轮询");
   // 事项成员页：带 matter_id，每次打开这个事项至多一次，拿到的 sync 直接换掉那句
   const mt = code("pages/Matter.tsx");
@@ -646,7 +657,8 @@ test("端到端验收 P3-2～P3-4：已申请等确认不再给“去申请 →�
   assert.match(code("components/NewMatter.tsx"), /const applied = useDeviceShareApplied\(team && ws\.issuer === "account_ca"\);/);
   // 只看：内核 can_write（旧内核按 my_role）；发起任务、加材料、关联案卷文件夹、材料用途、授权都收起，并说一句
   const mt = code("pages/Matter.tsx");
-  assert.match(mt, /const viewOnly = !removedMe && \(matter\.can_write === false \|\| \(matter\.can_write === undefined && matter\.my_role === "viewer"\)\);\s*const locked = closed \|\| viewOnly \|\| removedMe;/);
+  // 第 74 批（D-320）：负责人已删除（ownerDeleted）与被移出同样转只读
+  assert.match(mt, /const viewOnly = !removedMe && !ownerDeleted && \(matter\.can_write === false \|\| \(matter\.can_write === undefined && matter\.my_role === "viewer"\)\);\s*const locked = closed \|\| viewOnly \|\| removedMe \|\| ownerDeleted;/);
   assert.match(mt, /\{!locked && \(\s*<button className="btn-ghost" aria-expanded=\{composerOpen/);
   assert.match(mt, /\{matView === "list" && !locked && \(\s*<MaterialPicker/);
   assert.match(mt, /readOnly=\{locked\} disabled=\{busy\} onChanged=\{reload\}/);
@@ -670,15 +682,20 @@ test("验收修四项（内核 919fcafa）：授权卡按事项范围的数据�
   assert.match(consent, /\{flowRows\.map\(\(f\) => \(/);
   assert.match(consent, /const flowRows = split \? aiRows : flows\.rows\.filter\(\(f\) => !\(f\.key === "zr_relay" && list\.some\(\(p\) => \/加密副本\/\.test\(p\.role\)\)\)\);/, "实拍：中软那条已写在次处理者说明里、又没有单独一段时不再单列");
   // 事项头授权一行：改为一起办引起的重新确认如实说
-  assert.equal(authorizationStatus({ basis_state: "reconfirm", collab_scope: "team", authorization_history: [{ scope: "personal" }] }).label, "改为团队共享，待重新确认");
+  // 第 74 批（D-323）：只有旧内核（清单仍是团队那一份）才会因改范围要重新确认；新内核如实说清单更新
+  assert.equal(authorizationStatus({ basis_state: "reconfirm", collab_scope: "team", authorization_history: [{ scope: "personal" }], subprocessors: { version: "sp-2026-11-team" } }).label, "改为团队共享，待重新确认");
+  assert.equal(authorizationStatus({ basis_state: "reconfirm", collab_scope: "team", authorization_history: [{ scope: "personal" }], subprocessors: { version: "sp-2026-11" } }).label, "次处理者清单已更新，待重新确认");
   assert.equal(authorizationStatus({ basis_state: "reconfirm", collab_scope: "personal" }).label, "次处理者清单已更新，待重新确认");
   assert.doesNotMatch(consent, /换成代号；案卷只存这台电脑<\/dd>/, "不再写死");
   // ② 重新确认：按事项范围的清单版本；只有我转一起办后如实引导
   const rs = code("components/RunSheet.tsx");
   assert.match(rs, /\.aiAuthorization\(matter\.matter_id\)/);
   assert.match(rs, /const scopeVersion = matter\.subprocessors\?\.version \?\? defaults\?\.subprocessors\?\.version;\s*const reconfirm = needsRef \|\| !!estimate\.data_where\?\.reconfirm \|\| needsReconfirm\(matter, scopeVersion\);/);
-  assert.equal(reconfirmReason({ collab_scope: "team", authorization_history: [{ scope: "personal" }] }), "scope");
-  assert.equal(reconfirmReason({ collab_scope: "team", authorization_history: [{ scope: "team" }] }), "list");
+  // 第 74 批（D-323）改：“scope”只在旧内核（当前清单以 -team 结尾）出现
+  assert.equal(reconfirmReason({ collab_scope: "team", authorization_history: [{ scope: "personal" }] }, "sp-2026-11-team"), "scope");
+  assert.equal(reconfirmReason({ collab_scope: "team", authorization_history: [{ scope: "personal" }] }, "sp-2026-11"), "list", "新内核：转团队共享不再要求重新确认");
+  assert.equal(reconfirmReason({ collab_scope: "team", authorization_history: [{ scope: "personal" }] }), "list");
+  assert.equal(reconfirmReason({ collab_scope: "team", authorization_history: [{ scope: "team" }] }, "sp-2026-11-team"), "list");
   assert.equal(reconfirmReason({ collab_scope: "team", basis_notice_version: "sp-2026-11" }, "sp-2026-11-team"), "scope", "事项列表里取的事项：按版本判断");
   assert.equal(reconfirmReason({ collab_scope: "personal", authorization_history: [{ scope: "personal" }] }), "list");
   assert.match(consent, /这个事项改为团队共享了，请重新确认本案授权/);
@@ -689,7 +706,7 @@ test("验收修四项（内核 919fcafa）：授权卡按事项范围的数据�
   assert.deepEqual(syncNotice("removed"), { text: REMOVED_ME_TEXT, enable: false });
   const mt = code("pages/Matter.tsx");
   assert.match(mt, /const removedMe = !!matter\.removed_me \|\| members\?\.removed_me === true \|\| members\?\.sync === "removed";/);
-  assert.match(mt, /\{removedMe && \(\s*<div className="banner banner-gray banner-inline removed-me-note" role="note">\s*<span>\{REMOVED_ME_TEXT\}<\/span>/);
+  assert.match(mt, /\{\(removedMe \|\| ownerDeleted\) && \(\s*<div className="banner banner-gray banner-inline removed-me-note" role="note">\s*<span>\{ownerDeleted \? OWNER_DELETED_TEXT : REMOVED_ME_TEXT\}<\/span>/);
   // ④ 没有名额：我这边、同事那边（律师层说“AI 使用名额”，不说席位——lawyer-copy 门禁）
   assert.deepEqual(syncNotice("no_seat"), { text: NO_SEAT_TEXT, enable: false });
   assert.equal(relaySyncOf({ blocked: null, credential_error: "credential_no_seat" }), "no_seat");
@@ -815,9 +832,9 @@ test("第二轮复评 T13：被移出的说法与“从我的电脑移除”；�
   assert.equal(removeLocalCopyLines().length, 3);
   assert.match(removeLocalCopyLines()[1]!, /负责人和其他同事电脑上的这个事项、中软那里的加密副本都不受影响/);
   const mt = code("pages/Matter.tsx");
-  assert.match(mt, /\{removedMe && \(\s*<button role="menuitem" className="menu-item" onClick=\{\(\) => \{ setRemovingLocal\(true\); setMoreOpen\(false\); \}\}>\s*<span className="menu-label">从我的电脑移除…<\/span>/);
+  assert.match(mt, /\{\(removedMe \|\| ownerDeleted\) && \(\s*<button role="menuitem" className="menu-item" onClick=\{\(\) => \{ setRemovingLocal\(true\); setMoreOpen\(false\); \}\}>\s*<span className="menu-label">从我的电脑移除…<\/span>/);
   assert.match(mt, /\.\.\.\(canLifecycle \? \[\["lifecycle", "结案与删除"\]\] : \[\]\)/, "只有负责人有“结案与删除”");
-  assert.match(mt, /const canLifecycle = !removedMe && \(matter\.my_role \?\? "owner"\) === "owner";/, "11c T6（34）：非负责人、被移出的人都不给");
+  assert.match(mt, /const canLifecycle = !removedMe && !ownerDeleted && \(matter\.my_role \?\? "owner"\) === "owner";/, "11c T6（34）：非负责人、被移出的人、负责人已删除的都不给");
   assert.match(mt, /await api\.removeLocalCopy\(matter\.matter_id, title\);/);
   assert.match(mt, /disabled=\{busy \|\| title !== matter\.title\}/, "输入事项名称才能移除");
   assert.match(code("api.ts"), /invoke<[^>]*>\("matters\.remove_local_copy", \{ matter_id: id, confirm_title: confirmTitle \}\)/);
@@ -879,7 +896,7 @@ test("第 73 批收尾：被移出的事项页头不给要行动的提示；只�
   assert.match(mh, /\{!removed && !\(viewer && authzPending\) && matter\.authorization_history !== undefined/);
   assert.match(mh, /\{!removed && !viewer && basis && !complete && !refused && level !== "L3b" && \(/);
   const mt = code("pages/Matter.tsx");
-  assert.match(mt, /removed=\{removedMe\}/);
+  assert.match(mt, /removed=\{removedMe \|\| ownerDeleted\}/);
   assert.match(mt, /\{locked && docs\.length === 0 && <p className="muted mat-empty-locked">这台电脑上没有这个事项的材料。<\/p>\}/);
 });
 
@@ -916,7 +933,9 @@ test("产品评分 G5-1 / G5-3 / G5-4 / G3 / G4：失败即收紧、授权卡分
   assert.equal(authorizationScopeLabel(undefined), "");
   assert.match(code("components/AuthorizationTrail.tsx"), /\{authorizationScopeLabel\(h\.scope\)\}/);
   // G4：开通后的轻提示
-  assert.match(code("components/ShareRelayRow.tsx"), /return renew \? "已续期" : `已开通：\$\{RELAY_ENABLED_ETA_TEXT\}`;/);
+  // 第 74 批（10a F-3）：结果句挪进 lib/team-matters.ts shareRelayDoneText（纯函数，用例见 b74-relay-reminders）
+  assert.match(code("lib/team-matters.ts"), /return renew \? "已续期" : `已开通：\$\{RELAY_ENABLED_ETA_TEXT\}`;/);
+  assert.match(code("components/ShareRelayRow.tsx"), /shareRelayDoneText\(r, kind === "renew"\)/);
   assert.match(RELAY_ENABLED_ETA_TEXT, /最长约 10 分钟/);
 });
 
@@ -1023,9 +1042,10 @@ test("产品评分第二轮（13b）：读不到数据去向的原因与重试�
   assert.doesNotMatch(rs, /authz-scope-wait/, "卡片底部不再单放");
   assert.match(code("pages/Matter.tsx"), /<div className="modal-actions">\s*(\{\}\s*)?\{!complete && !scopeReady\.ready && scopeReady\.note && \(\s*<span className="authz-wait-note"/);
   const mh = code("components/MatterHeader.tsx");
-  assert.match(mh, /viewer && !refused && level !== "L3b" && authzPending\s*\? \{ icon: Icon\.lock, label: "由负责人记录客户授权", tone: "pill-gray" \}/);
-  assert.match(mh, /viewer \? "尚未记录：由负责人记录客户授权"/);
-  assert.match(code("pages/Matter.tsx"), /removed=\{removedMe\}\s*viewer=\{viewOnly\}/);
+  // 第 74 批（FX5，A·P2-1）：说法收进 lib/authorization.ts authorizationPendingText（团队共享事项写“负责人或同事”）
+  assert.match(mh, /viewer && !refused && level !== "L3b" && authzPending\s*\? \{ icon: Icon\.lock, label: pendingText\.pill, tone: "pill-gray" \}/);
+  assert.match(mh, /complete \? authorizationLineWithRecorder\(matter\) : pendingText\.line/);
+  assert.match(code("pages/Matter.tsx"), /removed=\{removedMe \|\| ownerDeleted\}\s*viewer=\{viewOnly\}/);
   assert.equal(TEAM_ROSTER_VISIBILITY_TEXT, "团队同事能看到彼此的姓名、角色以及是否已分配 AI 使用名额（不含邮箱、手机号）");
   assert.match(code("pages/Connections.tsx"), /\.\.\.\(inTeam \? \[\{ name: "团队同事名单", line: TEAM_ROSTER_VISIBILITY_TEXT \}\] : \[\]\)/);
 });

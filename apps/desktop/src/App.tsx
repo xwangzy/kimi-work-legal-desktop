@@ -31,6 +31,8 @@ import { SearchPalette } from "./components/SearchPalette.tsx";
 import { AskHost } from "./components/AskHost.tsx";
 import { fmtDate } from "./lib/labels.ts";
 import { GuideTour } from "./components/GuideTour.tsx";
+import { ShareRelayRenewPrompt } from "./components/ShareRelayRow.tsx";
+import { FirmRootHomeNotice } from "./components/FirmRootBackup.tsx";
 import { guideSeenKey, markGuideSeen } from "./lib/guide-steps.ts";
 import { newTaskHref } from "./lib/nav-target.ts";
 import { useElapsed, WaitBlock } from "./components/Loading.tsx";
@@ -41,6 +43,8 @@ import { scopedKey, setProfileScope } from "./lib/profile-scope.ts";
 export const OPEN_GUIDE = "kwl:guide";
 /** 指南最后一步“新建第一个事项”：首页收到后打开新建事项对话框。 */
 export const NEW_MATTER = "kwl:new-matter";
+/** 第 74 批 FX9（设计评分 P22）：主区顶部的提示位（侧栏的一次性说明放到这里显示）。 */
+export const SHELL_NOTICE_SLOT = "shell-notice-slot";
 /** 本机偏好存储（读不到时为 null）；上手清单（components/GuideChecklist.tsx）经它记收起状态。 */
 export const safeStorage = (): Storage | null => {
   try {
@@ -367,6 +371,15 @@ export function App() {
   );
   // 期限提醒的系统通知被点击：打开提醒页
   useEffect(() => onKernelEvent((m) => (m?.type === "focus.reminders" ? nav("/reminders") : undefined)), []);
+  // 第 74 批 FX9（M6）：“等你复核 / 被退回”的系统通知被点击——一份时打开那份成果，几份时回首页
+  useEffect(
+    () =>
+      onKernelEvent((m) => {
+        if (m?.type !== "focus.review") return;
+        nav(typeof m.artifact_version_id === "string" && /^[A-Za-z0-9_-]{4,80}$/.test(m.artifact_version_id) ? `/review/${m.artifact_version_id}` : "/");
+      }),
+    [],
+  );
   // 自动更新（W7）：新版本下载并通过发布签名核验后提示；由律师选择时机重启，不强制
   const [update, setUpdate] = useState<UpdateStatus | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
@@ -482,12 +495,17 @@ export function App() {
             )}
           </div>
         )}
+        <div id={SHELL_NOTICE_SLOT} className="shell-notice-slot" />
+        {/* 第 74 批 FX9（M2，设计评分第二轮）：持有律所根的电脑还没备份——首次进入首页时一枚提示胶囊（不弹窗、不挡操作；侧栏与团队页另有常显提醒） */}
+        <FirmRootHomeNotice onHome={route.page === "home"} />
         <ErrorBoundary key={routeKey} routeLabel={route.page}>
           <Page route={route} />
         </ErrorBoundary>
       </div>
       {searching && <SearchPalette onClose={() => setSearching(false)} />}
       {guide && route.page === "home" && <GuideTour hasMatters={guide.hasMatters} onFinish={finishGuide} onNewMatter={() => window.dispatchEvent(new Event(NEW_MATTER))} />}
+      {/* 第 74 批（D-319）：管理员电脑启动 / 登录后，同事之间同步 ≤ 3 天到期或已过期（或另一位管理员已发起、等你确认）弹一次续期卡；点了才确认，不自动签 */}
+      {!guide && <ShareRelayRenewPrompt />}
       <AskHost />
     </div>
   );

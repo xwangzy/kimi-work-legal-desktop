@@ -6,11 +6,14 @@
  * 只接受来自本机 vite 开发页（127.0.0.1:5173 / localhost:5173）且带开发桥令牌的请求（W1：审批、还原等接口在开发形态同样不能被其他网页调用）。
  */
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { createKernel } from "@zr-legal/kernel";
 import { bridgeToken } from "./bridge-token.ts";
+import { createRequire } from "node:module";
+
+const { reviewNoticeOf } = createRequire(import.meta.url)("../electron/review-notify.cjs") as { reviewNoticeOf: (m: unknown) => { body: string; kind: string; count: number; from_name: string | null; artifact_version_id: string | null } | null };
 
 // 起内核前按源文件重建方法模板包与工具清单锁（第 28 批；约 1 秒）：浏览器联调用的始终是当前源文件，不会带着旧包跑
 const contentRoot = fileURLToPath(new URL("../../../", import.meta.url));
@@ -18,6 +21,16 @@ if (existsSync(`${contentRoot}content/keys/content-signing-dev.json`)) {
   for (const s of ["content/skills/build-skills.mjs", "content/tool-manifest/build-lock.mjs"]) execFileSync(process.execPath, [`${contentRoot}${s}`], { stdio: "inherit", cwd: contentRoot });
 }
 
+// 第 74 批（1.9.0 部署演练 P-4）：开发形态也上报客户端版本（取 package.json，与安装包同一口径）——否则 1.9.0 云端把团队工作空间里没报版本的电脑
+// 按低于 clients.team_min_version 处理（426 client_outdated），开发形态的律师端拿不到席位令牌与中继凭据
+if (!process.env.ZR_APP_VERSION) {
+  try {
+    const v = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")).version;
+    if (typeof v === "string") process.env.ZR_APP_VERSION = v;
+  } catch {
+    /* 取不到就不报（与旧行为相同） */
+  }
+}
 const PORT = Number(process.env.ZR_DEV_BRIDGE_PORT ?? 7720);
 let kernel = await createKernel();
 console.log(`[bridge] kernel up, localPort=${kernel.localPort}, workspace=${kernel.config.workspaceDir}`);
@@ -44,6 +57,16 @@ const watchIdentity = (k: typeof kernel) =>
     if (m.type === "account.login_required" && typeof m.reason === "string" && /^[a-z_]{1,40}$/.test(m.reason)) {
       const line = `${JSON.stringify({ type: "account.login_required", reason: m.reason })}\n`;
       for (const c of eventClients) c.write(line);
+      return;
+    }
+    // 第 74 批 FX9（M6）：“等你复核 / 被退回”——与主进程同一形状（开发形态没有系统通知，界面据此刷新首页）
+    if (m.type === "review.notice") {
+      const rn = reviewNoticeOf(m);
+      if (rn) {
+        const line = `${JSON.stringify({ type: "review.notice", kind: rn.kind, count: rn.count, from_name: rn.from_name, artifact_version_id: rn.artifact_version_id })}\n`;
+        for (const c of eventClients) c.write(line);
+        console.log(`[bridge] review.notice（开发形态不发系统通知）：${rn.body}`);
+      }
       return;
     }
     // 从备份恢复（第 14 批）：开发形态没有 DPAPI，直接以恢复的主密钥重建内核（只在待激活模式）

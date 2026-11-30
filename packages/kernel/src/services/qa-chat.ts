@@ -167,6 +167,10 @@ export interface QaDeps {
   thinkingOf?: (alias: string) => QaModelChoice["thinking"];
   /** 不选模型时用的别名（index.ts：ZR_QA_ROUTE ?? 目录的问答缺省）；不给时 legal/k3。可给函数（目录随时更新）。 */
   defaultRoute?: string | (() => string);
+  /** 第 74 批（QB-5）：本机此刻没有席位令牌的原因（没有名额、被收回、被限流；见 seatQaReason）；有令牌或原因不明为 null。 */
+  seatReason?: () => string | null;
+  /** 第 74 批 FX9（QB-10）：这个工作空间本期没有任何 AI 额度（控制面 quota firm.no_allowance；取不到为 false）。 */
+  noAllowance?: () => boolean;
 }
 
 /**
@@ -176,8 +180,13 @@ export interface QaDeps {
 /**
  * 问答取不到回答时的说明（第 46 批）：闸门把网关错误代码以“[kwl:代码]”附在说明末尾——额度、登录类按代码说人话，其余照原话、去掉代码。纯函数。
  */
-export function qaFailureText(message: string, route?: string | null, names?: { labelOf?: (alias: string) => string | null; defaultAlias?: string }): string {
+/** 第 74 批 FX9（QB-10）：没有 AI 额度的工作空间里问答被拒（与首页、用量页同口径）。 */
+export const QA_NO_ALLOWANCE_TEXT = "没有 AI 额度：要用 AI 请购买套餐或联系中软";
+
+export function qaFailureText(message: string, route?: string | null, names?: { labelOf?: (alias: string) => string | null; defaultAlias?: string; seatReason?: string | null; noAllowance?: boolean }): string {
   const code = /\[kwl:([a-z0-9_]{1,60})\]/.exec(message)?.[1] ?? "";
+  // 第 74 批 FX9（真实端到端验收 B·QB-10）：这个工作空间根本没有 AI 额度（离所工作室的“无 AI 额度”套餐）——不会自己恢复，不写“暂时用到限制……稍后再问”
+  if (names?.noAllowance && (code === "quota_none" || code.startsWith("quota_") || code.startsWith("seat_"))) return QA_NO_ALLOWANCE_TEXT;
   // 第 52 批（第 50 批 IP 部署演练发现）：证书被换时原来落到下面的通用说法（说明里带“模型通道 502”）——证书类、安装包配置类单独说，与“连不上”分开
   const cloud = cloudFailureKind(code);
   if (cloud === "cert") return CLOUD_CERT_TEXT;
@@ -196,11 +205,17 @@ export function qaFailureText(message: string, route?: string | null, names?: { 
     return isDefault ? `${why}，这次没有取得回答：请稍后再问，或联系律所管理员` : `${why}，这次没有取得回答：请换 ${labelOf(defAlias) ?? "缺省模型"} 再问，或联系律所管理员`;
   }
   if (code.startsWith("quota_")) return "你的 AI 额度暂时用到限制，这次没有取得回答：可在“设置 → 套餐与用量”查看剩余与重置时间，稍后再问";
-  if (code.startsWith("seat_") || /AI 使用授权/.test(message)) return "登录已失效或这台电脑暂时没有取得 AI 使用授权，这次没有取得回答：请重新登录（或联网稍等）后再问";
+  if (code.startsWith("seat_") || /AI 使用授权/.test(message)) {
+    // 第 74 批（QB-5）：本机没有席位令牌是因为还没分到名额 / 被限流时照实说（原来一律写“登录已失效……请重新登录”，重新登录也无济于事）；
+    // 网关答会话已失效（seat_session_inactive）仍是登录的事
+    if (names?.seatReason && code !== "seat_session_inactive") return names.seatReason;
+    return "登录已失效或这台电脑暂时没有取得 AI 使用授权，这次没有取得回答：请重新登录（或联网稍等）后再问";
+  }
   // 第 46 批真实验收（停用演练）：律师看到过“模型通道错误 402：账号已停用”
   if (code === "account_disabled" || /账号已停用/.test(message)) return "你的账号已被停用，这次没有取得回答：请联系律所管理员或中软客服";
   if (code.startsWith("session_") || /登录已失效|登录已过期/.test(message)) return "登录已失效，这次没有取得回答：请重新登录后再问";
   if (code === "client_outdated" || /客户端版本过旧/.test(message)) return "客户端版本过旧，这次没有取得回答：请升级到最新版本";
+  if (code === "client_upgrade_required" || /团队共享需要/.test(message)) return "团队共享需要更新版本的客户端，这次没有取得回答：请升级";
   // 其余：去掉错误码与“模型通道错误 4xx：”这类前缀；剩下的是中文说明就照写，否则给通用说法（原文在诊断日志里）
   const plain = message.replace(/\s*\[kwl:[a-z0-9_]{1,60}\]/g, "").replace(/^模型通道错误\s*\d{3}\s*[:：]\s*/, "").trim();
   if (plain && /[\u4e00-\u9fff]/.test(plain) && !/[A-Za-z]{4,}|\b\d{3}\b/.test(plain)) return plain;
@@ -558,6 +573,22 @@ export class QaChatService {
     return (typeof d === "function" ? d() : d) ?? DEFAULT_MODEL;
   }
 
+  private noAllowanceNow(): boolean {
+    try {
+      return this.d.noAllowance?.() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  private seatReasonNow(): string | null {
+    try {
+      return this.d.seatReason?.() ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * 律师选的模型（第 47 批）：不选（undefined / null / 空串）用缺省；选了就只认可选列表里的别名（K3、K2.6，且本机模型路由配置了），
    * 不认识的拒绝并说明能选什么——不静默改用别的模型。
@@ -657,7 +688,7 @@ export class QaChatService {
       }
       if (streamId) this.streams.delete(streamId);
       partial?.stop();
-      this.addMessage(c.conversation_id, "notice", `未能取得回答：${qaFailureText(qaErrorMessage(e), route, { labelOf: (a) => qaRouteLabel(a, this.catalog()), defaultAlias: this.defaultRoute() })}`, route);
+      this.addMessage(c.conversation_id, "notice", `未能取得回答：${qaFailureText(qaErrorMessage(e), route, { labelOf: (a) => qaRouteLabel(a, this.catalog()), defaultAlias: this.defaultRoute(), seatReason: this.seatReasonNow(), noAllowance: this.noAllowanceNow() })}`, route);
       return { conversation_id: c.conversation_id, messages: this.get(c.conversation_id, tenantId, userId) };
     }
     if (streamId) this.streams.delete(streamId);

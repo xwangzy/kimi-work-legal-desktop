@@ -67,17 +67,28 @@ export function credentialNoSeat(st: { credential_error?: string | null } | null
  * 律师层一行状态（Z3 评审 5.5）。第 73 批第二轮复评（T8 / 跨页 D）：全库一套状态词——“同事之间同步：<已开通 / 未开通 / 已暂停 / 用不了>[ · 一句说明]”，
  * 与团队策略首行（已开通 / 未开通 / 已过期）同一套，不再写“正常”。纯函数。
  */
-export function teamShareLine(st: { blocked: string | null; alerts?: unknown[] | null; stuck?: number | null; stuck_matters?: number | null; policy_fallback?: boolean | null; credential_error?: string | null }): string {
+export function teamShareLine(st: { blocked: string | null; alerts?: unknown[] | null; stuck?: number | null; stuck_matters?: number | null; policy_fallback?: boolean | null; policy_fallback_reason?: string | null; credential_error?: string | null }): string {
   const n = st.alerts?.length ?? 0;
   if (st.blocked === "exit_mode") return "同事之间同步：已暂停 · 这台电脑的许可失效或已被停用";
   // 第 73 批（验收 P2-1）：没有名额时如实说（原来落到“连不上”）
   if (credentialNoSeat(st)) return "同事之间同步：用不了 · 你还没有分配到 AI 使用名额，请找管理员在“设置 → 团队”里分配";
+  // 第 74 批（SR3-P1-1）：客户端版本低于要求（中继凭据 426 client_outdated，团队共享要求 0.13.0 起）
+  if (/client_upgrade_required|client_outdated/.test(st.credential_error ?? "")) return "同事之间同步：用不了 · 这台电脑的客户端版本低于要求，请升级到最新版本";
   // 第 73 批（D-309）：规则没允许如实说“未开通”（与事项成员页、选同事处同一说法）
-  if (st.blocked === "not_allowed") return st.policy_fallback ? "同事之间同步：已暂停 · 这台电脑还没收到最新的本所规则，联网后自动恢复" : "同事之间同步：未开通 · 管理员开通后，团队共享事项才会在同事电脑之间同步";
+  // 第 74 批（D-319，A7 U-2）：规则回退按原因如实说——过期要管理员续期（原来一律写“联网后自动恢复”，与实情不符）
+  if (st.blocked === "not_allowed") return st.policy_fallback ? `同事之间同步：已暂停 · ${FALLBACK_LINE[st.policy_fallback_reason ?? ""] ?? FALLBACK_LINE.none_received}` : "同事之间同步：未开通 · 管理员开通后，团队共享事项才会在同事电脑之间同步";
   if (n > 0) return `同事之间同步：已开通 · 有 ${n} 个事项暂停同步，负责人处理后自动恢复`;
   if (st.stuck) return `同事之间同步：已开通 · 有 ${st.stuck_matters ?? 1} 个事项的改动暂时发不出去，会自动重试`;
   return "同事之间同步：已开通";
 }
+
+/** 第 74 批（D-319）：本所规则在这台电脑上回退到最严的原因 → “已暂停”后面那半句（内核 relay.status.policy_fallback_reason）。 */
+const FALLBACK_LINE: Readonly<Record<string, string>> = {
+  expired: "本所规则已过期，请管理员在 设置 → 团队 里续期",
+  none_received: "这台电脑还没收到最新的本所规则，联网后自动恢复",
+  signers_insufficient: "本所规则的确认人数不够，请管理员在 设置 → 团队 里重新确认",
+  unrecognized_newer: "本所规则比这台电脑上的软件新，请更新软件",
+};
 
 /** 错误代码 → 律师看得懂的说法（v9.4：不再出现“中继、控制面、控制成员、席位”）。 */
 export function relayErrorText(code: string | null | undefined): string | null {
@@ -89,6 +100,10 @@ export function relayErrorText(code: string | null | undefined): string | null {
   if (code === "relay_push_failed" || code === "relay_blob_failed" || code === "relay_import_failed") return "本机处理改动时出错（可能是文件被占用），稍后自动重试";
   if (code === "segment_too_large" || code === "too_many_readers") return "有一批改动过大或事项成员过多，无法经同步服务发出；请联系 Kimi Work 客服，或先经律所共享文件夹同步";
   if (code === "not_reader") return "这台电脑已不在其中某个事项里，那批改动没有发出";
+  // 第 74 批（D-320）：负责人删除了某个团队共享事项（中软上的副本已删）——那个事项不再同步，改动没有发出
+  if (code === "matter_deleted_by_owner" || code === "matter_deleted") return "负责人已删除其中一个事项，那个事项不再和同事同步";
+  // 第 74 批（D-330）：中软说已删除、但没有负责人签名的删除记录——原因未确认，不当作负责人删除，自动重试
+  if (code === "relay_copy_missing") return "中软上有一个事项的副本被异常删除（原因未确认，不是负责人删除的）：这台电脑会自动重试；请告诉负责人或律所管理员联系 Kimi Work 客服核实";
   if (code === "relay_matter_conflict") return "同步服务上这个事项的状态异常，改动暂存在这台电脑；请联系 Kimi Work 客服处理，处理后会自动重发";
   if (code === "staging_full") return "这台电脑上暂存的同事材料过多，已暂停取回，处理完后自动继续";
   if (code === "inbox_full") return "这台电脑上等待处理的同事改动过多，已暂停取回，处理完后自动继续";
@@ -100,6 +115,8 @@ export function relayErrorText(code: string | null | undefined): string | null {
   if (/timeout|connect|unreachable|gate_|http_5|relay_error/.test(code)) return "暂时连不上 Kimi Work：会自动重试";
   // 第三轮实拍：名额被释放 / 收回（立即同步的结果句）与没有名额同一说法，不说“账号或许可不可用”
   if (/no_seat|seat_revoked/.test(code)) return "你还没有分配到 AI 使用名额，同事之间同步用不了：请找管理员在“设置 → 团队”里分配";
+  // 第 74 批（SR3-P1-1）：客户端版本低于要求（团队共享要求 0.13.0 起），云端不签发同步凭据——如实说要升级，不说成“账号或许可不可用”
+  if (/client_upgrade_required|client_outdated/.test(code)) return "这台电脑的客户端版本低于要求，同事之间同步用不了：请升级到最新版本";
   if (/credential_|license/.test(code)) return "本所账号或许可暂时不可用，同事之间同步已暂停";
   if (code === "relay_not_allowed") return "同步服务按本所规则拒绝了请求（规则可能刚更改），稍后自动重试";
   if (/digest_mismatch|blob_mismatch|blob_ref_invalid/.test(code)) return "有一份同事的改动核对不通过，已跳过并会重试";

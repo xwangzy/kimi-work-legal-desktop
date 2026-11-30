@@ -49,9 +49,25 @@ export function codeLengthOk(code: string): boolean {
   return [20, 36].includes(code.replace(/[^0-9A-Za-z]/g, "").length);
 }
 
-/** 第 62 批：注册时的码——注册邀请码 12 位、开通码 20 位、成员邀请码 36 位（只数字母与数字）。 */
+/**
+ * 第 62 批：注册时的码——注册邀请码 12 位、开通码 20 位、成员邀请码 36 位（只数字母与数字）。
+ * 第 74 批（10a F-1）：另认团队管理员发的团队邀请码 16 位（凭它注册即进入这个团队）。
+ */
 export function registerCodeLengthOk(code: string): boolean {
-  return [12, 20, 36].includes(code.replace(/[^0-9A-Za-z]/g, "").length);
+  return [12, 16, 20, 36].includes(code.replace(/[^0-9A-Za-z]/g, "").length);
+}
+
+/**
+ * 第 74 批（10a F-1）：注册页码框下的一句——位数不对时就地说原因（原来按钮一直灰、不说为什么）；是团队邀请码时说清注册后进哪里。
+ * legacy = 旧云端（只认开通码 20 位、成员邀请码 36 位）。空码不说。纯函数。
+ */
+export function registerCodeHint(code: string, legacy: boolean): { text: string; tone: "bad" | "note" } | null {
+  const n = code.replace(/[^0-9A-Za-z]/g, "").length;
+  if (n === 0) return null;
+  if (legacy) return codeLengthOk(code) ? null : { text: `位数不对（现在 ${n} 位）：开通码 20 位、成员邀请码 36 位（字母与数字，可带连字符）`, tone: "bad" };
+  if (n === 16) return { text: "这是团队邀请码：注册后直接加入邀请你的团队，不另建工作室", tone: "note" };
+  if (registerCodeLengthOk(code)) return null;
+  return { text: `位数不对（现在 ${n} 位）：团队邀请码 16 位、注册邀请码 12 位、开通码 20 位、成员邀请码 36 位（字母与数字，可带连字符）`, tone: "bad" };
 }
 
 /** 中国大陆手机号的粗查（可带 +86、空格与连字符；真正的核对在中软）。 */
@@ -153,6 +169,14 @@ export function errorReason(e: unknown): string | null {
 /** 验证码登录时手机号还没有对应的账号（发码或登录时都可能报）。 */
 export function phoneNotRegistered(e: unknown): boolean {
   return errorReason(e) === "phone_not_registered";
+}
+
+/**
+ * 第 74 批（QB-7）：“使用开通码”时云端答“这个码要在注册账号时一起填写”（account_required：律所要求账号登录，码没有认领、没有用掉）——
+ * 开通页据此带着这个码转到注册页。纯函数。
+ */
+export function needsAccountFor(e: unknown): boolean {
+  return errorReason(e) === "account_required";
 }
 
 /**
@@ -513,11 +537,52 @@ export function loginRequiredText(reason: string | null | undefined): string {
  * 第 68 批（V42，D-294）：这台电脑不再只许某位成员登录——任何合法账号都可以在这里登录：登录的是刚才那个账号就回到原来的工作空间，
  * 是别的账号就打开那个账号自己的工作空间（这台电脑上第一次登录的，按云端的设备策略登记）。说明里讲清“各账号的资料互不可见”。
  */
-export function reloginView(reason: string | null | undefined, team?: string | null): { title: string; lead: string } {
+/**
+ * 第 74 批（D-317，U-5）：被移出 / 退出团队时的去处——other = 上次登录时这个人还有几个别的可用工作空间（内核 account.status.other_workspaces；不知道为 null）；
+ * studio = 云端会为没有别的工作空间的人开个人工作室（/v1/meta team_exit_studio；不知道为 null）。
+ * 第 74 批 FX2（D-329）：trial = 云端说的“这个工作室带不带试用额度”（上次应答的 person.exit_studio_trial；不知道为 null，那时不提额度）——
+ * 试用按人只给一次：领过试用、或平台注册不开放时，工作室没有 AI 额度。
+ */
+export interface LeaveContext {
+  other?: number | null;
+  studio?: boolean | null;
+  /** 第 74 批（D-325）：这台电脑上的团队空间已锁定（account.status 的 departed_lock）。被移出 / 退出团队时一律锁定；账号停用时按它写。 */
+  locked?: boolean | null;
+  /** 第 74 批 FX2（D-329）：离所工作室有没有试用额度（不知道为 null）。 */
+  trial?: boolean | null;
+}
+
+/** 第 74 批（D-325）：团队空间锁定的说法（与内核 LOCK_TEXT 同一句）。 */
+export const DEPARTED_LOCK_TEXT = "团队空间的资料已锁定；30 天内团队重新启用你可恢复，到期后这台电脑联网时自动清除";
+/** 第 74 批（D-325 拍板）：停用（平台停用、团队停用成员）只锁定、不清除。 */
+export const DISABLED_LOCK_TEXT = "团队空间的资料已锁定；恢复后可继续使用";
+/** 第 74 批 FX2（D-329）：没有 AI 额度时的一句（工作室可登录、看本机内容）。 */
+export const STUDIO_NO_AI = "工作室没有 AI 额度：要用 AI 请购买套餐或联系中软";
+/**
+ * 第 74 批 FX9（设计评分 P16）：离开团队后重新登录页拆成两行——“你的去处：……”“团队资料：……”（原来一段话讲两件事）。纯函数。
+ */
+export function leaveLinesOf(ctx: LeaveContext): [string, string] {
+  const quota = ctx.trial === true ? "（带试用额度）" : "";
+  const noAi = ctx.trial === false ? `；${STUDIO_NO_AI}` : "";
+  const where =
+    typeof ctx.other === "number" && ctx.other > 0
+      ? "重新登录会进入你的其他工作空间"
+      : ctx.other === 0 && ctx.studio === true
+        ? `个人工作室${quota}，用原手机号登录${noAi}`
+        : ctx.other === 0 && ctx.studio === false
+          ? "这是你唯一的工作空间，重新登录也进不去：请联系团队管理员重新启用你"
+          : ctx.studio === true
+            ? `重新登录会进入你的其他工作空间；原先只有这个团队的，已为你开好个人工作室${quota}，用原手机号登录${noAi}`
+            : "重新登录会进入你还能用的工作空间";
+  return [`你的去处：${where}`, "团队资料：已锁定 · 30 天内团队重新启用可恢复 · 到期后这台电脑联网时清除"];
+}
+
+export function reloginView(reason: string | null | undefined, team?: string | null, ctx: LeaveContext = {}): { title: string; lead: string; lines?: [string, string] } {
   const keep = "这台电脑上的事项、材料和成果都还在；登录后 AI 恢复可用。";
   // 第 69 批（V43）：主动退出时不再解释——律师刚点了退出，标题已说明一切；其余原因各一句，只说律师需要知道的
   void keep;
-  if (reason === "account_disabled") return { title: "账号已停用", lead: "请联系律所管理员或客服启用后再登录。本机的事项与成果都还在。" };
+  // 第 74 批（D-325）：停用了他（签名目录列出本人、方式为停用）→ 团队空间已锁定、不清除，恢复后可继续使用
+  if (reason === "account_disabled") return { title: "账号已停用", lead: ctx.locked ? `请联系团队管理员或客服启用后再登录。${DISABLED_LOCK_TEXT}。` : "请联系律所管理员或客服启用后再登录。本机的事项与成果都还在。" };
   if (reason === "session_member_mismatch") return { title: "请重新登录", lead: "登录状态与这台电脑上打开的账号不一致。" };
   if (reason === "session_required") return { title: "你已退出登录", lead: "" };
   // 第 71 批（V45，D-298）：被本人在别的电脑上选了“让它退出登录”——写清原因，资料都在，重新登录即可（满额时会请你选一台让出）
@@ -534,13 +599,32 @@ export function reloginView(reason: string | null | undefined, team?: string | n
     const t = (team ?? "").trim();
     return {
       title: t ? `你已不在「${t}」` : "你已不在这个团队",
-      lead: `${reason === "session_team_left" ? "你已退出这个团队" : "团队管理员把你移出了这个团队"}。重新登录会进入你的其他工作空间；这台电脑上团队空间里的事项与成果都还在。`,
+      lead: `${reason === "session_team_left" ? "你已退出这个团队" : "团队管理员把你移出了这个团队"}。${leaveWhere(ctx)}`,
+      lines: leaveLinesOf(ctx),
     };
   }
   if (reason === "device_revoked") return { title: "这台电脑已从账号移除", lead: "这个账号不能再在这台电脑上使用，本机资料仍加密保存在这里。如果不是你本人移除的，请尽快在另一台电脑上修改密码。" };
   // 真的过期才说“过期”；原因还没取到或不认识时说中性的“需要重新登录”（第 72 批评分 C16：不把别的原因说成过期或安全事件）
   if (reason === "session_expired") return { title: "登录已过期", lead: "很久没有使用，请重新登录。本机的事项与成果都还在。" };
   return { title: "需要重新登录", lead: "重新登录后继续。本机的事项与成果都还在。" };
+}
+
+/**
+ * 第 74 批（D-317，U-5）：离开团队之后去哪（重新登录页说明的后半句）。按事实写：还有别的工作空间 → 进那里；原先只有这个团队、云端会开个人工作室 →
+ * 已开好、用原手机号登录；旧云端 → 登录不进去、要管理员重新启用。团队空间里的事项与成果不删除，加密留在这台电脑上（团队档案原样保留）。纯函数。
+ */
+export function leaveWhere(ctx: LeaveContext): string {
+  // 第 74 批（D-325）：离开团队后团队空间立即锁定、30 天后清除——不再说“仍加密留在本机”
+  const keep = DEPARTED_LOCK_TEXT;
+  if (typeof ctx.other === "number" && ctx.other > 0) return `重新登录会进入你的其他工作空间；${keep}。`;
+  // 第 74 批 FX2（D-329）：按“工作室有没有试用额度”如实写；不知道时不提额度
+  const quota = ctx.trial === true ? "（带试用额度）" : "";
+  const noAi = ctx.trial === false ? `；${STUDIO_NO_AI}` : "";
+  // 第 74 批 FX9（设计评分 P16）：去掉“（这台电脑会为它重新登记）”（实现细节）
+  if (ctx.other === 0 && ctx.studio === true) return `已为你开好个人工作室${quota}，用原手机号登录即可${noAi}；${keep}。`;
+  if (ctx.other === 0 && ctx.studio === false) return `这是你唯一的工作空间，重新登录也进不去：请联系团队管理员重新启用你；${keep}。`;
+  if (ctx.studio === true) return `重新登录会进入你的其他工作空间（原先只有这个团队的，已为你开好个人工作室${quota}，用原手机号登录即可${noAi}）；${keep}。`;
+  return `重新登录会进入你还能用的工作空间；${keep}。`;
 }
 
 /** 第 68 批：换账号登录后的过渡说明（切换到那个账号自己的工作空间；新账号按云端设备策略登记）。纯函数。 */

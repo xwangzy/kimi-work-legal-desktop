@@ -18,7 +18,7 @@ import type { KernelDb } from "../db.ts";
 import { liveRunForClaims } from "../identity.ts";
 import { HIDE_WINDOW, parentHeartbeatEnv, runtimeReady, spawnNodeChild, startParentHeartbeat, windowsSystemEnv } from "../executor/child-env.ts";
 import { errFields, relayChildStderr, slog } from "@zr-legal/safe-log";
-import { noticeVersionFor } from "../services/ai-authorization.ts";
+import { noticeCovered } from "../services/ai-authorization.ts";
 
 /**
  * 独立复核请求的令牌附加 scope（V16 第 41 批）：闸门见到它，整个模型请求只替换已知名单。只有内核给自己发起的复核请求签发
@@ -99,14 +99,18 @@ export function authorizationStateOf(m: {
   basis_source?: string | null;
   basis_ref?: string | null;
   basis_notice_version?: string | null;
-  /** 第 73 批（P2-3）：必填——团队共享事项按团队共享的次处理者清单版本核对（漏传会把团队事项按只有我核，故不设可选）。 */
+  /**
+   * 第 73 批（P2-3）：必填——原先团队共享事项按另一份清单版本核对（漏传会把团队事项按只有我核，故不设可选）。
+   * 第 74 批（D-323）：两种范围已是同一份清单、旧团队清单视为已覆盖，这一项不再影响判定；保留必填，调用方的口径不变。
+   */
   collab_scope: string | null | undefined;
 }): AuthorizationState {
   if (!basisCompleteOf(m)) return "pending";
   if (m.consent_status === "refused") return "valid";
   if (!parseBasis(m.basis)) return "valid";
   if (!m.basis_source || !String(m.basis_ref ?? "").trim()) return "needs_ref";
-  if (m.basis_notice_version !== noticeVersionFor(m.collab_scope)) return "reconfirm";
+  // 第 74 批（D-323）：当前清单覆盖得了的版本（当前版本、范围更宽的旧团队清单）不要求重新确认；为空或别的旧版本须重新确认
+  if (!noticeCovered(m.basis_notice_version)) return "reconfirm";
   return "valid";
 }
 
@@ -162,6 +166,8 @@ export interface GateAuthorizerDeps {
   exitMode?(): { code: string; message: string } | null;
   /** 内核为本任务担保过的文字（交回修改那一轮的提示，已只换已知名单；V16 第 41 批）：闸门对逐字出现的这一段只替换已知名单。 */
   knownOnlyTexts?(runId: string): readonly string[];
+  /** 第 74 批 FX4：本机设备编号——只放行这台电脑发起的任务的出站（同事电脑上发起的任务拒绝，foreign_run）。 */
+  selfDevice?: string | undefined;
 }
 
 /** 匿名事项编号：HMAC-SHA256(租户盐, 租户‖事项) 截 22 字符（闸门出站与事项匿名摘要上报同一口径；不能还原事项）。 */
@@ -181,7 +187,7 @@ export function createGateAuthorizer(d: GateAuthorizerDeps): (req: { token: stri
     const exit = d.exitMode?.();
     if (exit) return { ok: false, status: 403, reason: exit.code };
     if (req.purpose === "qa") return authorizeQa(d, claims, req);
-    const live = liveRunForClaims(d.db, claims, d.revoked);
+    const live = liveRunForClaims(d.db, claims, d.revoked, d.selfDevice);
     if (typeof live === "string") return { ok: false, status: 403, reason: live };
     if (live.matterId !== req.matterId) return { ok: false, status: 403, reason: "matter_mismatch" };
     const m = d.db.get<{ tenant_id: string; client_name: string | null; counterparty: string | null; confidentiality: string; consent_status: string; basis: string | null; basis_source: string | null; basis_ref: string | null; basis_notice_version: string | null; model_endpoint: string; policy_version: number; full_pseudonym: number; collab_scope: string }>(

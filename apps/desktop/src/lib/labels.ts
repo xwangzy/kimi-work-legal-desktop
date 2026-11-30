@@ -53,7 +53,7 @@ export const LEVEL_LABELS: Record<string, string> = {
 };
 
 /** 成果状态（交付件页、执行页版本记录同一份）。 */
-export const ARTIFACT_STATUS_LABELS: Record<string, string> = { draft: "草稿", pending_review: "待复核", approved: "已签发", rejected: "已退回", superseded: "已被替代" };
+export const ARTIFACT_STATUS_LABELS: Record<string, string> = { draft: "草稿", pending_review: "待复核", approved: "已签发", issued: "已发送", rejected: "已退回", superseded: "已被替代" };
 
 export const RUN_STATUS_LABELS: Record<string, string> = {
   created: "已创建",
@@ -420,4 +420,18 @@ export function materialsLine(n: number, names?: string[]): string {
 export function materialStateLabel(d: { quarantined_at?: string | null; quarantine_reason?: string | null }): string | null {
   if (!d.quarantined_at) return null;
   return d.quarantine_reason === "removed_by_lawyer" ? "已移除（律师移除）" : "已隔离（国家秘密标志）";
+}
+
+/**
+ * 新建事项“客户”一栏的占位说明（第 74 批 QB-4）：原先一律写“发给 AI 前会替换为代号”，但一般事项的公司名称按设计照常发送（第 02 篇 §8.3），
+ * 客户是公司时这句话不实。按“怎么处理”（一般 / 敏感 / 客户要求不上云）分开写。
+ */
+export function clientHint(confidentiality: string): string {
+  if (confidentiality === "strict") return "只在这台电脑上处理，不发给 AI";
+  if (confidentiality === "high") return "自然人姓名和公司名称发给 AI 前都会换成代号";
+  return "自然人姓名发给 AI 前会换成代号；公司名称照常发送";
+}
+/** 第 74 批 FX9（设计评分 P8-1）：占位只留“委托人”（半宽输入框里长占位在 1440 与 960 都被截断），处理方式写在栏下（clientHint）。 */
+export function clientPlaceholder(_confidentiality?: string): string {
+  return "委托人";
 }

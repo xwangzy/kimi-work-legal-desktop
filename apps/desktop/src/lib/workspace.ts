@@ -121,13 +121,21 @@ export function upgradeLines(name: string): string[] {
   ];
 }
 
-/** 退出团队（成员自己）的后果说明。纯函数。 */
-export function leaveLines(team: string, back: string | null, handover = true): string[] {
+/**
+ * 退出团队（成员自己）的后果说明。纯函数。
+ * 第 74 批（D-317）：studio = 没有别的工作空间、云端会为你开个人工作室（第 3 条按事实写去处）。
+ * 第 74 批 FX2（D-329）：trial = 那个工作室带不带试用额度（云端 person.exit_studio_trial；不知道为 null，不提额度）——试用按人只给一次。
+ */
+export function leaveLines(team: string, back: string | null, handover = true, studio = false, trial: boolean | null = null): string[] {
   return [
     `退出后你不再是「${team}」的成员：你在团队里的 AI 使用名额随即释放，团队共享给你的事项此后收不到新内容。`,
     // 没有要交接的事项时不再重复“先交接”（评分 C15：交接说明只讲一次）
     handover ? "这台电脑上团队空间里的事项和成果不会被删除；你负责的事项请先交接给同事。" : "这台电脑上团队空间里的事项和成果不会被删除。",
-    back ? `退出后这台电脑切到「${back}」，那里的事项不受影响。` : "退出后这台电脑切到你的另一个工作空间。",
+    back
+      ? `退出后这台电脑切到「${back}」，那里的事项不受影响。`
+      : studio
+        ? `退出后云端为你开一个个人工作室（${trial === true ? "带试用额度，" : trial === false ? "没有 AI 额度：要用 AI 请购买套餐或联系中软；" : ""}与本团队完全隔离、看不到团队的任何事项），这台电脑切到那里并为它重新登记。`
+        : "退出后这台电脑切到你的另一个工作空间。",
     "不能自己撤回：要回来，需要团队管理员在成员列表里重新启用，或重新邀请你。",
   ];
 }
@@ -151,7 +159,12 @@ export function dueLabel(iso: string | null | undefined, now = Date.now()): stri
 export const LEFT_NOTICE_KEY = "kwl.ws.left-notice";
 export function leftNoticeText(n: { team: string; how: "removed" | "left" }, now: string | null): string {
   const to = now ? `，已切到「${now}」` : "";
-  return `${n.how === "left" ? "你已退出" : "你已不在"}「${n.team}」${to}。团队空间里的事项仍在这台电脑上。`;
+  // 第 74 批（D-325）：团队空间的资料已锁定、到期清除（不再说“仍在这台电脑上”）
+  return `${n.how === "left" ? "你已退出" : "你已不在"}「${n.team}」${to}。团队空间的资料已锁定；30 天内团队重新启用你可恢复，到期后这台电脑联网时自动清除。`;
+}
+/** 第 74 批 FX9（设计评分 P22）：侧栏只留一行（“你已不在「某所」”）；完整说明在主区顶部的横幅里。纯函数。 */
+export function leftNoticeShort(n: { team: string; how: "removed" | "left" }): string {
+  return `${n.how === "left" ? "你已退出" : "你已不在"}「${n.team}」`;
 }
 export function parseLeftNotice(raw: string | null): { team: string; how: "removed" | "left"; at: number } | null {
   try {
@@ -241,6 +254,7 @@ export function shareNoteVisible(s: { supported?: boolean; state?: string } | nu
  * 工作空间与团队接口的错误换成人话：内核已映射的原样用；内核没有映射的几种按原因码补上（律师层，管理员操作另见 lib/team-admin.ts）。纯函数。
  */
 const WS_ERROR_TEXT: Readonly<Record<string, string>> = {
+  // 第 74 批（D-317）：新云端（team_exit_studio）退出时为没有别的工作空间的人开个人工作室、不再回这个码；只有旧云端（或平台停用这个人）会回——那时这句如实
   no_other_workspace: "这是你唯一的工作空间，不能自己退出：请联系团队管理员把你移出",
   not_sole_member: "工作室里还有别的成员，不能这样升级：请联系中软客服",
   not_personal: "这个工作空间已经是团队",

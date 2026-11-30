@@ -8,6 +8,7 @@
  */
 import type { MatterMemberRow, MatterRole, MatterSync, RelayStatus, ShareRelayStatus, TeamRoster, TeamRosterMember } from "../api.ts";
 import { shareReadyText, WS_ROLE_LABEL, type WorkspaceKind, type WorkspaceRole } from "./workspace.ts";
+import { shareBoundaryLines } from "./share-basis.ts";
 
 export type CollabScope = "personal" | "team";
 
@@ -28,15 +29,27 @@ export const NO_SEAT_TEXT = "你还没有分配到 AI 使用名额，同事之�
 export const NO_SEAT_CONFIRMED_TEXT = "这台电脑已经管理员确认；但你还没有分配到 AI 使用名额，同事之间同步暂时用不了：请找管理员在“设置 → 团队”里分配。";
 /** 第 73 批（验收 P2-2）：负责人已把我移出这个事项（本机如实得知）。 */
 export const REMOVED_ME_TEXT = "负责人已把你移出这个事项：之后同事的改动你不会再收到，你的改动也不会再同步给同事；你电脑上已有的内容保留，只能查看。";
-/** 被移出的成员“从我的电脑移除”（第二轮复评 T13，内核 matters.remove_local_copy）：确认框要写清的三件事。纯函数。 */
-export function removeLocalCopyLines(): string[] {
+/**
+ * 被移出的成员“从我的电脑移除”（第二轮复评 T13，内核 matters.remove_local_copy）：确认框要写清的三件事。纯函数。
+ * 第 74 批（D-320）：ownerDeleted = 负责人已删除这个事项（中软上的副本已删）——第二条换成如实的一句。
+ */
+export function removeLocalCopyLines(ownerDeleted = false): string[] {
   // 11d：句子写短，靠 text-wrap: pretty 折行，不手动断行
   return [
     "这台电脑上这个事项的全部内容（材料、代号对照、审查意见、事实、成果）都会删除，无法恢复。",
-    "负责人和其他同事电脑上的这个事项、中软那里的加密副本都不受影响。",
+    ownerDeleted ? "负责人已删除这个事项，中软上的加密副本也已删除（7 天内彻底清除）；其他同事电脑上的副本由他们自己处理。" : "负责人和其他同事电脑上的这个事项、中软那里的加密副本都不受影响。",
     "删除后生成删除回执；法律保全中的事项不能删除。",
   ];
 }
+/** 第 74 批（D-320；D-330）：负责人已删除这个团队共享事项（本机核验过负责人签名的删除声明；事项页一条说明，旁边“从我的电脑移除…”）。 */
+export const OWNER_DELETED_TEXT = "负责人已删除这个事项：中软上的加密副本已删除（7 天内彻底清除），之后不会再和同事同步；你电脑上已有的内容保留，只能查看。";
+/**
+ * 第 74 批（D-330 第 2 条）：中软说这个事项已删除，但没有负责人签名的删除声明（或核验不过）——不是负责人删的，原因未确认。
+ * 事项照常可用、不转只读、不引导删本机副本；同步自动重试（中软可在 7 天内恢复）。
+ */
+export const RELAY_COPY_MISSING_TEXT = "中软上的副本被异常删除（原因未确认）：没有负责人签名的删除记录，这不是负责人删除的。你电脑上的内容照常可用、可以继续改，同步会自动重试；请告诉负责人或律所管理员联系 Kimi Work 客服核实（7 天内可以恢复）。";
+/** 第 74 批（D-319）：本所规则已过期，同事之间同步暂停（事项成员页同步状态的说明行；成员看得懂、知道找谁）。 */
+export const RELAY_EXPIRED_TEXT = "本所规则已过期，同事之间同步已暂停：请管理员在 设置 → 团队 里续期。改动先留在这台电脑上，续期后自动同步给同事。";
 /** 连不上 Kimi Work（离线）时的统一说法开头（第二轮复评 T14：“联 / 连”、服务叫法统一）。 */
 export const OFFLINE_HEAD = "暂时连不上 Kimi Work";
 
@@ -51,19 +64,29 @@ export function relayReady(st: Pick<RelayStatus, "blocked" | "policy_fallback"> 
   return st.blocked === null ? true : null;
 }
 
+/**
+ * 第 74 批（D9，D6 对跑问题 3）：确认成员电脑之后结果句用的“所内是否已开通同事之间同步”——确认那一刻重读的 relay.status 为准；
+ * 读失败（undefined）才用页面上已有的那份。纯函数。
+ */
+export function relayAfterConfirm(fresh: Pick<RelayStatus, "blocked" | "policy_fallback"> | null | undefined, cached: boolean | null): boolean | null {
+  return fresh === undefined ? cached : relayReady(fresh);
+}
+
 /** 什么时候值得让内核看一眼所内规则是不是刚放开（team.refresh_share_state）：只在“没开通 / 不知道”时；已开通、没部署都不用。纯函数。 */
 export function needsShareRefresh(sync: MatterSync | null | undefined): boolean {
-  // 内核在“没有名额”时同样按节流同步一次（管理员刚分配了名额就能马上用上）
-  return sync === "not_allowed" || sync === "unknown" || sync === "no_seat";
+  // 内核在“没有名额”时同样按节流同步一次（管理员刚分配了名额就能马上用上）；第 74 批：规则已过期（管理员刚续期）同样
+  return sync === "not_allowed" || sync === "unknown" || sync === "no_seat" || sync === "expired";
 }
 
 /** relay.status → 事项成员页同一套状态（与内核 matters.members.list 的 sync 同口径）。纯函数。 */
-export function relaySyncOf(st: Pick<RelayStatus, "blocked" | "policy_fallback" | "credential_error"> | null | undefined): MatterSync {
+export function relaySyncOf(st: Pick<RelayStatus, "blocked" | "policy_fallback" | "credential_error" | "policy_fallback_reason"> | null | undefined): MatterSync {
   if (!st) return "unknown";
   // 没分配过名额（no_seat）与被收回（seat_revoked，实拍：管理员释放名额后凭据报这个）都是“没有名额”
   if (st.credential_error === "credential_no_seat" || st.credential_error === "credential_seat_revoked") return "no_seat";
   if (st.blocked === "not_configured") return "not_configured";
   if (st.blocked === "not_allowed" && !st.policy_fallback) return "not_allowed";
+  // 第 74 批（D-319）：本所规则已过期（要管理员续期），不再是没有说明的“不知道”
+  if (st.blocked === "not_allowed" && st.policy_fallback_reason === "expired") return "expired";
   return st.blocked === null ? "ok" : "unknown";
 }
 
@@ -145,12 +168,20 @@ export function avatarOf(name: string | null | undefined): string {
   return n ? [...n][0]! : "同";
 }
 
-/** 事项角色（D-308：只露负责人 / 一起办 / 只看；复核、签发两种另有入口，遇到时照实写）。 */
-export const MATTER_ROLE_LABEL: Readonly<Record<MatterRole, string>> = { owner: "负责人", editor: "一起办", viewer: "只看", reviewer: "复核", issuer: "签发" };
-export const MATTER_ROLE_OPTIONS: readonly { value: "editor" | "viewer"; label: string; hint: string }[] = [
+/**
+ * 事项角色（D-308：负责人 / 一起办 / 只看；第 74 批 D-327 露出第三种“一起办 · 可签发”（issuer）——能复核签发成果、能被交给复核。
+ * 复核（reviewer）在内核里等同一起办，不露；遇到时照实写）。
+ */
+export const MATTER_ROLE_LABEL: Readonly<Record<MatterRole, string>> = { owner: "负责人", editor: "一起办", viewer: "只看", reviewer: "复核", issuer: "一起办 · 可签发" };
+export const MATTER_ROLE_OPTIONS: readonly { value: "editor" | "issuer" | "viewer"; label: string; hint: string }[] = [
   { value: "editor", label: "一起办", hint: "加材料、发起任务、改成果" },
+  { value: "issuer", label: "一起办 · 可签发", hint: "还能复核签发成果；同事可以把成果交给他复核" },
   { value: "viewer", label: "只看", hint: "看材料和成果，不能改" },
 ];
+/** 事项成员页里负责人能改的角色（第 74 批：含“一起办 · 可签发”）。纯函数。 */
+export function roleEditable(role: string | null | undefined): boolean {
+  return role === "editor" || role === "issuer" || role === "viewer";
+}
 export function matterRoleLabel(r: string | null | undefined): string {
   return r && r in MATTER_ROLE_LABEL ? MATTER_ROLE_LABEL[r as MatterRole] : "成员";
 }
@@ -171,7 +202,9 @@ export function memberName(m: Pick<MatterMemberRow, "name" | "user_id">): string
  * 成员行的小字（D-308）：已离开团队 / 电脑还不能接收（长句）；自己、能接收的不写。纯函数。
  * 所内没开通同步时那一句在列表上方说（syncNotice），这里不重复。
  */
-export function memberRowNote(m: Pick<MatterMemberRow, "departed" | "can_receive" | "is_me" | "seat">): { text: string; tone: "off" | "quiet"; /** 没有名额：看页面的人是团队管理员时给“去分配 →”。 */ assign?: boolean } | null {
+export function memberRowNote(m: Pick<MatterMemberRow, "departed" | "can_receive" | "is_me" | "seat"> & Partial<Pick<MatterMemberRow, "matter_role" | "departed_confirmed">>): { text: string; tone: "off" | "quiet"; /** 没有名额：看页面的人是团队管理员时给“去分配 →”。 */ assign?: boolean } | null {
+  // 第 74 批（K-3）：已离开的负责人——中软还没确认他离开时如实说要等确认（确认后行尾才有“从事项移出…”）
+  if (m.departed && m.matter_role === "owner" && m.departed_confirmed === false) return { text: "他已离开团队：这台电脑收到中软的确认后，就能把他从事项移出。", tone: "off" };
   // 设计评分第一轮 T10：已离开的行补一句后果（他现在收不到新内容的前提是移出；已有的不收回）
   if (m.departed) return { text: "他已离开团队：建议从事项移出，此后的新内容就不会再给他；他电脑上已有的内容不会被收回。", tone: "off" };
   if (m.is_me) return null;
@@ -196,6 +229,12 @@ export function syncNotice(sync: MatterSync | null | undefined): { text: string;
       return { text: NO_SEAT_TEXT, enable: false };
     case "removed":
       return { text: REMOVED_ME_TEXT, enable: false };
+    case "expired":
+      return { text: RELAY_EXPIRED_TEXT, enable: false };
+    case "deleted":
+      return { text: OWNER_DELETED_TEXT, enable: false };
+    case "copy_missing":
+      return { text: RELAY_COPY_MISSING_TEXT, enable: false };
     default:
       return null;
   }
@@ -251,10 +290,15 @@ export const TEAM_SHARE_UNAVAILABLE_TEXT = "团队共享暂时用不了，不影
 /**
  * 我是负责人、但这台电脑现在不能调整成员时的一句（内核 can_manage = false）：最先同步这个事项的是另一位负责人 / 负责人暂时无法确认 / 已结案。纯函数。
  */
-export function manageBlockedText(v: { is_owner: boolean; can_manage?: boolean; relay_controller?: string | null; members: readonly Pick<MatterMemberRow, "user_id" | "name" | "is_me">[] }, closed: boolean): string | null {
+export function manageBlockedText(
+  v: { is_owner: boolean; can_manage?: boolean; relay_controller?: string | null; takeover?: { available: boolean } | null; members: readonly Pick<MatterMemberRow, "user_id" | "name" | "is_me">[] },
+  closed: boolean,
+): string | null {
   if (!v.is_owner) return null;
   if (closed) return "事项已结案（只读）：不能再加同事、改角色或移出。";
   if (v.can_manage !== false) return null;
+  // 第 74 批（U-3）：负责同步的同事已离开团队——由“由你接手同步管理…”那一条说（takeoverOffer），这里不再叫人去找已离开的人
+  if (v.takeover?.available) return null;
   const ctl = v.relay_controller ? v.members.find((m) => m.user_id === v.relay_controller && !m.is_me) : null;
   if (ctl) return `这个事项的同事名单由${memberName(ctl)}管理：要加人、改角色或移出，请找他。`;
   return "这台电脑暂时不能调整这个事项的成员（负责人暂时无法确认，或还在等第一次同步）：联网同步一次后再试。";
@@ -280,6 +324,69 @@ export function removeResult(name: string): string {
 }
 
 /**
+ * 第 74 批（U-2，K-3）：负责人行能不能“从事项移出…”——这台电脑能调整成员、不是自己、他是负责人、已离开团队且中软已确认（departed_confirmed）。
+ * 在用的负责人照旧不能移出（D-308）；只有名单说离开、中软还没确认时不给（内核也拒：名单只能收紧）。纯函数。
+ */
+export function departedOwnerRemovable(m: Pick<MatterMemberRow, "is_me" | "matter_role" | "departed" | "departed_confirmed">, manage: boolean): boolean {
+  return manage && !m.is_me && m.matter_role === "owner" && m.departed && m.departed_confirmed === true;
+}
+/** 第 74 批（U-2）：把已离开团队的负责人从事项移出——确认框一句（写明会换新密钥、他电脑上已有的副本收不回）。纯函数。 */
+export function removeDepartedOwnerQuestion(name: string): string {
+  return `从事项移出${name}？他已离开团队；移出后会换新密钥，他电脑上已有的副本收不回。`;
+}
+export function removeDepartedOwnerResult(name: string): string {
+  return `已把${name}移出这个事项，并换了新密钥：他的电脑拿不到此后的新内容。`;
+}
+
+/**
+ * 第 74 批（U-3，D-315）：负责同步的同事已离开团队、我是负责人——“由你接手同步管理…”一步确认。不能接手（不是负责人、结案、内核没给）为 null。
+ * 律师层不讲中继、控制成员、纪元：只说“同事之间同步由谁管理”“接手后在你的电脑上做”。纯函数。
+ */
+export function takeoverOffer(
+  v: { is_owner: boolean; takeover?: { available: boolean; controller_user_id: string; controller_name: string | null; confirmed: boolean } | null; members: readonly Pick<MatterMemberRow, "user_id" | "name">[] },
+  closed: boolean,
+): { text: string; action: string; question: string; confirm: string } | null {
+  const t = v.takeover;
+  if (!v.is_owner || closed || !t?.available) return null;
+  const row = v.members.find((m) => m.user_id === t.controller_user_id);
+  const named = (t.controller_name ?? "").trim();
+  const who = named && !/^usr_/.test(named) ? named : row ? memberName(row) : "负责同步的同事";
+  return {
+    text: `这个事项的同事之间同步由${who}管理，他已离开团队：由你接手后，就能在你的电脑上加人、改角色或移出。`,
+    action: "由你接手同步管理…",
+    question: `由你接手同步管理？之后这个事项的加人、移出、换新密钥都在你的电脑上做；${who}已离开团队，接手后可以把他从事项移出。`,
+    confirm: "确定接手",
+  };
+}
+/**
+ * 第 74 批（D-313）：设置 → 团队 → 协作与离开 →“离所同事”的说法——内核起也列出团队体系里已离开团队的人（电脑并没有停用），
+ * 不能再一律说“电脑都已停用”。reason：removed 被移出团队 / left 退出团队 / disabled 账号已停用 / devices_stopped 电脑都已停用（旧律所体系）。纯函数。
+ */
+export type DepartedItemReason = "removed" | "left" | "disabled" | "devices_stopped";
+export function departedItemTag(reason: DepartedItemReason | null | undefined, removedFromFirm: boolean): string {
+  if (reason === "removed") return "（已被移出团队）";
+  if (reason === "left") return "（已退出团队）";
+  if (reason === "disabled") return "（账号已停用）";
+  return removedFromFirm ? "（已移出律所）" : "（电脑都已停用）";
+}
+export function departedLead(items: readonly { reason?: DepartedItemReason | null }[]): string {
+  const team = items.some((x) => x.reason && x.reason !== "devices_stopped");
+  const stopped = items.some((x) => !x.reason || x.reason === "devices_stopped");
+  if (team && !stopped) return "下面这些同事已离开团队，但还在你负责的事项里：把他们从事项移出，此后的新内容就不会再给他们；他们电脑上已有的副本收不回。";
+  if (team) return "下面这些同事已离开团队或电脑都已停用，但还在你负责的事项里：确认后移出，此后的新内容就不会再给他们；他们电脑上已有的副本收不回。";
+  return "下面这些同事的电脑都已停用，但还在你负责的事项里。确认他已离所后移出：移出后，他手里的旧电脑拿不到此后的新内容。";
+}
+/** 离所同事一行的确认：团队体系里已离开的人用 U-2 同一句（会换新密钥）；电脑都已停用的照旧问“确认已离所”。纯函数。 */
+export function departedItemQuestion(name: string, reason: DepartedItemReason | null | undefined): { question: string; confirm: string } {
+  if (reason && reason !== "devices_stopped") return { question: removeDepartedOwnerQuestion(name), confirm: "从事项移出" };
+  return { question: `确认 ${name} 已离所？移出后他的旧电脑拿不到此后的新内容；如果他只是在换电脑，等新电脑到位后再把他加回来。`, confirm: "已离所，移出" };
+}
+
+export function takeoverResult(name: string | null): string {
+  return name ? `已由你接手同步管理：现在可以把${name}从事项移出。` : "已由你接手同步管理：现在可以在这台电脑上加人、改角色或移出。";
+}
+
+/**
  * 加人之后的一句（A5 §7.2）：谁的电脑下次同步时收到、谁的电脑还要申请；所内没开通同步时如实说要等开通；没加上的单列原因。纯函数。
  */
 export function addResultText(added: readonly { name: string; can_receive: boolean; /** 第三轮实拍：没有 AI 使用名额的同事单说（不是“电脑经确认后收到”）。 */ seat?: boolean | null }[], failed: readonly { name: string; why: string }[], sync: MatterSync | null | undefined): string {
@@ -294,19 +401,23 @@ export function addResultText(added: readonly { name: string; can_receive: boole
     void noSeat;
     // 11c T2 / T5：电脑还不能接收、没有 AI 使用名额的人，各自那一行已经写了（行内说明）——结果句不再同义重复，只说能马上收到的人；
     // 所内没开通同步时列表上方那句已经说了“要等开通后才收得到”，这里也不再说
-    const tail = sync === "not_allowed" || sync === "not_configured" || now.length === 0 ? "" : `${now.join("、")}的电脑下次同步时收到。`;
+    const tail = sync === "not_allowed" || sync === "not_configured" || sync === "expired" || now.length === 0 ? "" : `${now.join("、")}的电脑下次同步时收到。`;
     parts.push(`已加入${names}。${tail}`);
   }
   if (failed.length > 0) parts.push(`没有加上：${failed.map((f) => `${f.name}（${f.why}）`).join("；")}。`);
   return parts.join("");
 }
 
-/** 个人事项改为和同事一起办（D-307）：二次确认要写清的三件事（不可改回在最后）。纯函数。 */
+/**
+ * 个人事项改为团队共享（D-307）：二次确认要写清的几件事（不可改回在最后）。纯函数。
+ * 第 74 批（D-324）：先写共享的边界（与新建表单同一套 shareBoundaryLines）；D-323：AI 处理没有变，客户授权不用重新记录
+ * （原来写“要按新范围重新记录、记录前 AI 暂停”——同事之间同步不是 AI 次处理，那句不实）。
+ */
 export function shareMatterLines(): string[] {
   return [
-    "加进来的同事在自己的电脑上也能看到这个事项的材料、任务和成果，内容在你们的电脑之间加密同步。",
-    // 产品评分 G3：不可逆之前说清授权要重新记录、记录前 AI 暂停
-    "客户授权要按新范围（同事电脑、中软保存加密副本）重新记录，记录前这个事项的 AI 暂停；正在等你确认的任务也要重新确认一次。",
+    ...shareBoundaryLines(),
+    // 策略类变更作废待确认的出站批准（内核 matters.update APPROVAL_FIELDS 含 collab_scope），这半句如实保留
+    "AI 怎么处理没有变，客户授权不用重新记录；正在等你确认的任务要重新确认一次。",
     "之后不能改回“只有我”：要结束共享，把同事逐个移出，或结案。",
   ];
 }
@@ -354,7 +465,36 @@ export function teamFaultOf(e: unknown): { code: string | null; reason: string |
  * 同事名单由别人管理 / 规则要更新 / 正在确认由谁管理 / 状态异常 / 管理人已不是负责人 / 管理人电脑都已停用 / 不能给管理人降角色 /
  * 负责人暂时确认不了 / 成员事件不成立 / 这台电脑还没拿到最新内容。
  */
-const KERNEL_LAWYER_REASONS = new Set(["viewer_read_only", "removed_from_matter", "relay_policy_stale", "relay_controller_pending", "relay_state_broken", "relay_controller_not_owner", "relay_controller_departed", "relay_controller_role_change", "owner_unverifiable", "member_event_invalid", "own_wrap_missing", "consent_refused", "strict"]);
+const KERNEL_LAWYER_REASONS = new Set([
+  "viewer_read_only",
+  "removed_from_matter",
+  "relay_policy_stale",
+  "relay_controller_pending",
+  "relay_state_broken",
+  "relay_controller_not_owner",
+  "relay_controller_departed",
+  "relay_controller_role_change",
+  "owner_unverifiable",
+  "member_event_invalid",
+  "own_wrap_missing",
+  "consent_refused",
+  "strict",
+  // 第 74 批（K-3 / D-315）：移出已离开的负责人、接手同步管理的拒绝原因（内核原句是律师层的话）
+  "departed_unsigned",
+  // 第 74 批（D-330 第 5 条）：中软确认他离开的记录超过 10 分钟没更新；第 1 条：控制成员只是电脑都停用了（不能接手）
+  "departed_stale",
+  "relay_controller_devices_stopped",
+  "no_other_owner",
+  "controller_active",
+  "claimer_not_reader",
+  "relay_claim_unsupported",
+  "feed_stale",
+  "sync_alert",
+]);
+/** 第 74 批：原句里带“换新密钥”（律师层允许的说法）的原因——兜底替换会把含“密钥”的原句换成通用失败句，这里直接给律师层原句。 */
+const DEPARTED_REASON_TEXT: Readonly<Record<string, string>> = {
+  departed_unconfirmed: "他已离开团队：确认后才能把他从事项移出——移出后会换新密钥，他电脑上已有的副本收不回。",
+};
 
 const SCOPE_UNAVAILABLE_TEXT: Readonly<Record<string, string>> = {
   personal_workspace: "个人空间里的事项只在你自己的电脑上：要设为团队共享，请先切换到团队空间。",
@@ -396,6 +536,9 @@ export function teamFaultText(e: unknown): string {
   if (f.reason === "not_enabled") return "同事之间同步还没开通：请先开通。";
   // 同事名单由别人管理（经中软同步的事项，只有最先同步它的负责人能调整成员）：写“由某某管理”，与成员页表尾同一说法
   if (f.reason === "relay_controller_other" && f.manager) return `这个事项的同事名单由${f.manager}管理：要加人、改角色或移出，请找他。`;
+  // 第 74 批（U-3）：负责同步的同事已离开团队——指向“由你接手同步管理”，不叫人去找已离开的人、不叫联系客服
+  if (f.reason === "relay_controller_departed") return `这个事项的同事之间同步由${f.manager ?? "一位已离开团队的同事"}管理，他已离开团队：请先在事项成员里点“由你接手同步管理…”。`;
+  if (f.reason && DEPARTED_REASON_TEXT[f.reason]) return DEPARTED_REASON_TEXT[f.reason]!;
   // 其余已知原因：内核原句就是律师层的话（仍过一遍兜底替换）
   if (f.reason && (KERNEL_LAWYER_REASONS.has(f.reason) || f.reason === "relay_controller_other") && f.message) return lawyerize(null, f.message);
   return lawyerize(f.code, f.message);
@@ -442,7 +585,8 @@ export function localOnlyBlocked(m: { collab_scope?: string | null }): { short: 
 /** 旧内核没有 data_flows 时团队共享事项的兜底（与内核 dataFlowsFor 同一说法）：固定列出同事电脑与中软加密副本。 */
 const TEAM_FLOWS_FALLBACK: readonly { key: string; label: string; text: string; when?: string }[] = [
   { key: "colleagues", label: "同事电脑", text: "经加密同步到事项成员的电脑；他们电脑上也有材料与成果" },
-  { key: "zr_relay", label: "中软", text: "保存加密副本，打不开内容；本机删除事项不会删除中软上的加密副本" },
+  // 第 74 批（D-323）：中软在这里是“同事之间同步的服务方”，不是 AI 次处理者
+  { key: "zr_relay", label: "中软", text: "同事之间同步的服务方：保存加密副本，打不开内容；负责人删除事项后 7 天内彻底清除" },
 ];
 
 /** 同事电脑那一条的人数：内核给 count 用 count；否则从“本所同事 n 人”读；“之后加进来的同事”= 0；都没有为 null。纯函数。 */
@@ -502,7 +646,8 @@ export function flowWhen(f: { key: string; when?: string }): "on_ai_use" | "on_t
  */
 export function aiRoleOf(role: string, teamSection: boolean): string {
   if (!teamSection) return role;
-  const kept = role.split("；").filter((seg) => !/同事之间同步|加密副本/.test(seg));
+  // 第 74 批：中软那一段的新说法“负责人删除事项后 7 天内彻底清除”（D-330；旧说法“删除事项时一并删除”）同属同步副本，一并去掉
+  const kept = role.split("；").filter((seg) => !/同事之间同步|加密副本|删除事项时一并删除|删除事项后 7 天内彻底清除/.test(seg));
   return kept.length > 0 ? kept.join("；") : role;
 }
 
@@ -523,11 +668,14 @@ export function authzScopeReady(o: { team: boolean; flows: readonly { key: strin
  */
 export function reconfirmReason(m: { collab_scope?: string | null; basis_notice_version?: string | null; authorization_history?: readonly { scope?: string }[] | null }, currentVersion?: string | null): "scope" | "list" {
   if (m.collab_scope !== "team") return "list";
+  // 第 74 批（D-323）：团队共享事项与只有我用同一份 AI 次处理者清单，转团队共享不再触发重新确认——
+  // 只有旧内核（当前清单仍是团队那一份，版本以 -team 结尾）才会因为改范围要重新确认
+  const team = (v: string | null | undefined) => !!v && /-team$/.test(v);
+  if (!team(currentVersion)) return "list";
   const last = m.authorization_history?.[0];
   if (last?.scope) return last.scope === "personal" ? "scope" : "list";
   // 没有带范围的历史（事项列表里取的事项）：按清单版本判断——现在是团队共享的清单、原来记的不是
-  const team = (v: string | null | undefined) => !!v && /-team$/.test(v);
-  return team(currentVersion) && !!m.basis_notice_version && !team(m.basis_notice_version) ? "scope" : "list";
+  return !!m.basis_notice_version && !team(m.basis_notice_version) ? "scope" : "list";
 }
 
 /** 团队共享事项的材料区说明（设计评分第一轮跨页：收到 / 放进材料的地方写明也会同步给加进来的同事）。纯函数。 */
@@ -559,8 +707,33 @@ export function shareRelayRow(
   if (roster?.reason === "not_supported") return { state: "upgrade", text: CLOUD_UPGRADE_TEXT, actions: [], warn: false };
   if (!s) return { state: "unknown", text: "暂时读不到状态", actions: [], warn: false };
   if (!s.relay_configured) return { state: "configure", text: "未开通 · 需要中软为本所开通服务，请联系 Kimi Work 客服", actions: [], warn: false };
+  const row = shareRelayRowCore(s, now);
+  // 第 74 批（10a F-2）：管理员、但这台电脑还没经团队确认——状态照常说，不给按钮，补一句去哪里确认
+  if (s.manage_blocked === "device_not_confirmed") return { ...row, text: `${row.text} · ${DEVICE_NOT_CONFIRMED_MANAGE_TEXT}`, actions: [] };
+  return row;
+}
+
+/** 第 74 批（10a F-2）：没经团队确认的管理员电脑不能开通 / 续期（控制面不收它签的规则）。 */
+export const DEVICE_NOT_CONFIRMED_MANAGE_TEXT = "这台电脑经团队确认后才能在这里开通或续期";
+
+function shareRelayRowCore(s: ShareRelayStatus, now: number): { state: "upgrade" | "configure" | "off" | "closed" | "on" | "expiring" | "pending" | "expired" | "unknown"; text: string; actions: ShareRelayAction[]; warn: boolean } {
   const manage = s.can_manage;
   const more = Math.max(0, (s.threshold || 1) - (s.signatures || 0));
+  // 第 74 批（10a F-3，P1）：生效中发起的续期——内核 state 仍是 allowed（同步照常），等签名在 pending 里；原来只看 state，
+  // 发起人被告知“已续期”、第二位管理员看不到“还需你确认”。与开通同一套说法
+  if (s.state === "allowed" && s.pending) {
+    const what = s.pending.kind === "renew" ? "续期" : "开通";
+    const left = s.days_left;
+    const until = s.expires_at ? `${dayOnly(s.expires_at, now)}前有效` : "";
+    const soon = typeof left === "number" && left <= 7;
+    if (manage && !s.pending.signed_by_me) return { state: "pending", text: `另一位管理员已发起${what} · 还需你确认`, actions: [{ kind: s.pending.kind, label: `确认${what}…`, primary: true }], warn: soon };
+    return {
+      state: "pending",
+      text: `已开通${until ? ` · ${until}` : ""} · 已发起${what}，还需 ${more || 1} 位管理员在自己的电脑上确认`,
+      actions: manage ? [{ kind: "close", label: "关闭…", primary: false }] : [],
+      warn: soon,
+    };
+  }
   if (s.state === "pending_second_signature") {
     const what = s.pending?.kind === "renew" ? "续期" : "开通";
     // 发起的是别人、我还没确认：在这台电脑上点一下即确认同一份（内核找一致的待签草稿）；是我发起的：只等
@@ -599,20 +772,37 @@ const FALLBACK_REASON_TEXT: Readonly<Record<string, string>> = {
   unrecognized_newer: "本所规则比这台电脑上的软件新，暂按最严规则运行：请更新软件",
 };
 
+/** 开通弹窗里“服务方存的加密副本”那一条（第 74 批，D-320 / D-330：负责人删除团队共享事项后 7 天内彻底清除；关闭同步不删）。 */
+export const RELAY_COPY_RETENTION_TEXT = "服务方存的加密副本在负责人删除团队共享事项后 7 天内彻底清除；关闭同步不删已存的副本。";
+
 /**
  * 开通弹窗的后果（A5 §5.2）。threshold > 1 时补一句还需另一位管理员；signsPending = 我是第二位、确认后即生效。纯函数。
  * 设计评分第一轮 T8：服务方名字只在第一条出现一次，后面说“服务方”。
  */
-export function shareRelayEnableLines(threshold: number, signsPending = false): string[] {
+export function shareRelayEnableLines(threshold: number, signsPending = false, draft?: { expires_at?: string | null } | null): string[] {
+  // 第 74 批（10a F-4）：确认别人发起的那一份时，有效期按那一份写（起草时定，不一定是 30 天）
+  const until = signsPending && draft?.expires_at ? `有效期到 ${dayOnly(draft.expires_at)}` : "有效期 30 天";
   return [
     "团队共享事项的内容加密后经服务方中软在同事电脑之间转送，服务方打不开。",
-    "服务方存的加密副本保留到律所停止使用，本机删除事项、关闭同步都不删。",
+    RELAY_COPY_RETENTION_TEXT,
     "没更新软件的电脑会暂时按最严规则运行，直到更新。",
     ...(threshold > 1 && !signsPending ? [`本所规则要 ${threshold} 位管理员分别确认：你确认后，还需另一位管理员在自己的电脑上确认才生效。`] : []),
-    "只改这一项，本所规则的其他各项不变；有效期 30 天，到期前 7 天提醒续期。",
+    `只改这一项，本所规则的其他各项不变；${until}，到期前 7 天提醒续期。`,
     // 产品评分 G4：同事什么时候开始收到
     RELAY_ENABLED_ETA_TEXT,
   ];
+}
+
+/**
+ * 开通 / 续期之后的一次性结果（有效期就在状态行里，这里不再写）。纯函数。
+ * 第 74 批（10a F-3，P1）：生效中发起的续期没发布（还差一位管理员）时 state 仍是 allowed——按“是否已发布 / 还在等签名”说，不说“已续期”。
+ */
+export function shareRelayDoneText(s: ShareRelayStatus & { published?: boolean }, renew: boolean): string {
+  if (s.published === false && s.pending) return `已确认，还需另一位管理员确认后${renew ? "续期" : "开通"}`;
+  if (s.state === "pending_second_signature") return `已确认，还需另一位管理员确认后${renew ? "续期" : "开通"}`;
+  // 产品评分 G4：开通后说清同事什么时候开始收到
+  if (s.state === "allowed") return renew ? "已续期" : `已开通：${RELAY_ENABLED_ETA_TEXT}`;
+  return "已提交，稍后生效";
 }
 
 /** 开通后同事电脑什么时候开始收到（产品评分 G4；控制面缺省 10 分钟同步一次，团队页打开时 team.refresh_share_state 立即刷新）。 */
@@ -628,10 +818,21 @@ export function shareRelayCloseLines(): string[] {
   ];
 }
 
-/** 续期弹窗：本所规则原样再确认一次（新有效期）；已过期时是按最后一份规则原样恢复。带上的其它放宽项另行逐条写出（carriedLine，所见即所签）。纯函数。 */
-export function shareRelayRenewLines(threshold: number, signsPending = false, expired = false): string[] {
+/**
+ * 续期弹窗：本所规则原样再确认一次（新有效期）；已过期时是按最后一份规则原样恢复。带上的其它放宽项另行逐条写出（carriedLine，所见即所签）。纯函数。
+ * 第 74 批（10a F-4）：确认别人发起的那一份（signsPending）时，有效期按那一份起草时定的写（draft.expires_at，不一定是 30 天）；
+ * 会把现行规则的到期日提前时（draft.shortens_from）明说“会把到期日从 X 改为 Y”。
+ */
+export function shareRelayRenewLines(threshold: number, signsPending = false, expired = false, draft?: { expires_at?: string | null; shortens_from?: string | null } | null): string[] {
+  const exact = signsPending && draft?.expires_at ? dayOnly(draft.expires_at) : null;
+  const head = exact
+    ? `${expired ? "按过期前最后一份本所规则原样恢复" : "按现在的本所规则原样再确认一次"}，有效期到 ${exact}（按另一位管理员发起时定的有效期）；规则内容${expired ? "与过期前一样" : "不变"}。`
+    : expired
+      ? "按过期前最后一份本所规则原样恢复，有效期从今天起算 30 天；规则内容与过期前一样。"
+      : "按现在的本所规则原样再确认一次，有效期从今天起算 30 天；规则内容不变。";
   return [
-    expired ? "按过期前最后一份本所规则原样恢复，有效期从今天起算 30 天；规则内容与过期前一样。" : "按现在的本所规则原样再确认一次，有效期从今天起算 30 天；规则内容不变。",
+    head,
+    ...(exact && draft?.shortens_from ? [`注意：这会把到期日从 ${dayOnly(draft.shortens_from)} 改为 ${exact}，比现在更早到期。`] : []),
     expired ? "续期之前，团队共享事项暂停同步，各人电脑上的内容不受影响。" : "到期不续，团队共享事项会暂停同步，各人电脑上的内容不受影响。",
     ...(threshold > 1 && !signsPending ? [`本所规则要 ${threshold} 位管理员分别确认：你确认后，还需另一位管理员在自己的电脑上确认才生效。`] : []),
   ];
@@ -670,8 +871,143 @@ export function relayExpiringText(daysLeft: number | null | undefined): string |
 }
 
 /**
+ * 第 74 批（D-319，A7 U-1）：成员一侧的到期提醒（团队页“协作与离开”那一行、侧栏）：只提示、不给按钮——续期要管理员在自己的电脑上确认。
+ * 内核 share_relay_expiring：生效中 7 天内 { days_left }；已过期（state = expired）不在这里说（那一行与事项成员页另写“已暂停 · 本所规则已过期”）。纯函数。
+ */
+export function memberExpiringText(r: { days_left?: unknown; state?: unknown } | null | undefined): string | null {
+  if (!r || r.state === "expired" || typeof r.days_left !== "number" || !Number.isFinite(r.days_left) || r.days_left > 7) return null;
+  return r.days_left <= 0 ? "本所同事之间同步今天到期：请提醒管理员续期" : `本所同事之间同步 ${r.days_left} 天后到期：请提醒管理员续期`;
+}
+
+/**
+ * 第 74 批（D-319，A7 U-3）：管理员电脑启动 / 登录后弹一次的续期卡（firm_policy.share_relay_status）——到期 ≤ 3 天或已过期；
+ * 律所版另一位管理员已发起开通 / 续期、等本人确认时也弹。卡上写的就是续期弹窗那几条（所见即所签）：点“确认…”才在本机确认（签名），不自动签。
+ * 不能管理、服务没开通、没有提醒时为 null。纯函数。
+ */
+export const RENEW_PROMPT_DAYS = 3;
+export function renewPromptOf(s: ShareRelayStatus | null | undefined): { kind: "renew" | "enable"; title: string; lead: string; second: boolean; expired: boolean } | null {
+  if (!s || !s.can_manage || !s.relay_configured) return null;
+  const p = s.pending;
+  if (p && !p.signed_by_me && (p.signatures ?? 0) >= 1) {
+    const what = p.kind === "renew" ? "续期" : "开通";
+    return { kind: p.kind, title: `另一位管理员已发起${what}，等你确认`, lead: `本所规则要 ${s.threshold || 2} 位管理员分别确认：另一位管理员已确认，你确认后即生效。`, second: true, expired: s.state === "expired" };
+  }
+  if (s.state === "expired") return { kind: "renew", title: "同事之间同步已过期，已暂停", lead: "本所规则已过期：团队共享事项暂停同步，各人电脑上的内容不受影响；续期后恢复。", second: false, expired: true };
+  if (s.state === "allowed" && typeof s.days_left === "number" && s.days_left <= RENEW_PROMPT_DAYS)
+    return { kind: "renew", title: s.days_left <= 0 ? "同事之间同步今天到期" : `同事之间同步 ${s.days_left} 天后到期`, lead: "到期后团队共享事项暂停同步，各人电脑上的内容不受影响。", second: false, expired: false };
+  return null;
+}
+
+/**
+ * 第 74 批 FX9（产品评分 M3、验收 A·P3-5）：续期卡每天最多自动弹一次——按本机日期记住（YYYY-MM-DD，localStorage 按账号档案分键）。
+ * 侧栏与团队页的提醒照旧。纯函数。
+ */
+export function renewPromptDue(lastDay: string | null | undefined, today: string): boolean {
+  return !lastDay || lastDay !== today;
+}
+
+/** 续期卡里的说明：卡头已写“到期后暂停同步、各人电脑上的内容不受影响”时，不再列同一句（设计评分 P7-2）。纯函数。 */
+export function renewPromptLines(lead: string, lines: readonly string[]): string[] {
+  return /暂停同步/.test(lead) ? lines.filter((l) => !/暂停同步/.test(l)) : [...lines];
+}
+
+/**
  * 上手清单团队版底注（D-310，A5 §6.3）：按事项范围如实说——只有我的在你电脑上，一起办的也在加进来的同事电脑上。纯函数。
  */
 export function guideScopeNote(): string {
   return "“只有我”的事项只在你的电脑上；“团队共享”的也在加进来的同事电脑上。团队管理员都看不到内容。";
 }
+
+/* ── 第 74 批（V48，D-314，A6 U-1）：把负责人交给同事 ── */
+
+/** 交出后本人的角色（D-314：缺省一起办，可选只看）。 */
+export type TransferRoleAfter = "editor" | "viewer";
+export const TRANSFER_ROLE_OPTIONS: readonly { value: TransferRoleAfter; label: string; hint: string }[] = [
+  { value: "editor", label: "一起办", hint: "交出后你仍能加材料、发起任务、改成果" },
+  { value: "viewer", label: "只看", hint: "交出后你只能看材料和成果" },
+];
+
+/** 事项成员页右上“⋯”里有没有“把负责人交给…”：这台电脑现在能调整成员的负责人、团队共享、进行中。纯函数。 */
+export function canTransferOwner(v: { is_owner: boolean; can_manage?: boolean; collab_scope?: string | null }, closed: boolean): boolean {
+  return canManageMembers(v, closed) && v.collab_scope === "team";
+}
+
+/** 能接手的同事：事项里除我以外、还在团队里、电脑能接收团队共享事项的人（已是负责人的也可以选：只把我降级）。纯函数。 */
+export function transferCandidates<T extends Pick<MatterMemberRow, "is_me" | "departed" | "can_receive" | "matter_role" | "name" | "user_id">>(rows: readonly T[]): T[] {
+  return sortMembers(rows.filter((m) => !m.is_me && !m.departed && m.can_receive));
+}
+
+/** 没有能接手的同事时的一句（说清缺什么、怎么补）。纯函数。 */
+export function transferEmptyText(rows: readonly Pick<MatterMemberRow, "is_me" | "departed" | "can_receive">[]): string {
+  const others = rows.filter((m) => !m.is_me);
+  if (others.length === 0) return "事项里还没有别的同事：先加同事，再把负责人交给他。";
+  if (others.every((m) => m.departed)) return "事项里的同事都已离开团队：先加一位在团队里的同事，再把负责人交给他。";
+  return "事项里的同事电脑还不能接收团队共享事项：等他的电脑经团队确认后，再把负责人交给他。";
+}
+
+/** 两步确认的说明（第二步）：交出后我是什么、谁来管、同步的管理一并交出、可能要等对方同步一次。纯函数。 */
+export function transferLines(name: string, after: TransferRoleAfter, alreadyOwner = false): string[] {
+  const role = after === "viewer" ? "只看" : "一起办";
+  return [
+    alreadyOwner ? `${name}已是负责人：交出后这个事项由他负责，你改为“${role}”。` : `${name}会成为这个事项的负责人；交出后你改为“${role}”。`,
+    `以后加人、移出、改角色都由${name}来做；要再当负责人，需要${name}交还给你。`,
+    "这个事项的同事之间同步如果由你管理，会一并交给他；他的电脑还没在这个事项里同步过自己的改动时，要等他同步一次才能交完，在那之前你仍是负责人。",
+  ];
+}
+
+/** 转让的应答 → 页上的一句与色调；waiting = 停在“等对方同步一次”（弹窗留着、给“继续”）。纯函数。 */
+export function transferResult(r: { state?: string; lawyer_note?: string; name?: string | null } | null | undefined): { text: string; tone: "ok" | "warn"; waiting: boolean } {
+  const who = (r?.name ?? "").trim() && !/^usr_/.test(String(r?.name)) ? String(r!.name).trim() : "这位同事";
+  if (r?.state === "waiting_sync") return { text: r.lawyer_note || `还差一步：要等${who}的电脑在这个事项里同步一次，才能交完；在那之前你仍是负责人。`, tone: "warn", waiting: true };
+  return { text: r?.lawyer_note || `已把负责人交给${who}。`, tone: "ok", waiting: false };
+}
+
+/**
+ * 第 74 批（修复 FX5，A·P2-4）：负责人转让停在“等对方同步一次”时，事项成员页常显的一行（重进页面也在）与“继续交接”。
+ * 对方已同步过（本机收到过他在这个事项里的改动）时写“可以继续”；否则写清等谁、要他做什么、在那之前谁是负责人。
+ * 第 74 批 FX9（设计评分 P3-1、P3-2）：交接对象已离开团队 → 这次交接作废（不给“继续交接”，给“撤销这次交接 / 改交给…”）；平时也能“撤销交接”。纯函数。
+ */
+export function transferPendingLine(
+  p: { name: string | null; my_role_after: "editor" | "viewer"; peer_synced: boolean; departed?: boolean } | null | undefined,
+): { text: string; action: string | null; cancel: string; retarget: boolean } | null {
+  if (!p) return null;
+  const who = (p.name ?? "").trim() && !/^usr_/.test(String(p.name)) ? String(p.name).trim() : "对方";
+  const role = p.my_role_after === "viewer" ? "只看" : "一起办";
+  if (p.departed) return { text: `${who}已离开团队，这次交接没有完成；你仍是负责人。`, action: null, cancel: "撤销这次交接", retarget: true };
+  return p.peer_synced
+    ? { text: `负责人还没交完：${who}的电脑已在这个事项里同步过，可以继续交接；交完后你改为“${role}”。在那之前你仍是负责人。`, action: "继续交接", cancel: "撤销交接", retarget: false }
+    : {
+        text: `负责人还没交完：要等${who}的电脑在这个事项里同步一次自己的改动（例如导入一份材料或改一处内容），才能把同事之间同步的管理交给${who}；在那之前你仍是负责人。${who}做完后点“继续交接”。`,
+        action: "继续交接",
+        cancel: "撤销交接",
+        retarget: false,
+      };
+}
+
+/** 撤销交接之后的一句（第 74 批 FX9）：对方已被设为负责人的仍是负责人——如实说怎么改回。纯函数。 */
+export function transferCancelResult(r: { name?: string | null; departed?: boolean; to_still_owner?: boolean } | null | undefined): string {
+  const who = (r?.name ?? "").trim() && !/^usr_/.test(String(r?.name)) ? String(r!.name).trim() : "对方";
+  if (!r?.to_still_owner) return "已撤销这次交接：你仍是负责人。";
+  return r.departed
+    ? `已撤销这次交接：你仍是负责人。${who}已离开团队，可在他那一行“从事项移出…”。`
+    : `已撤销这次交接：你仍是负责人。${who}现在也是负责人，如不需要，可在他那一行改为“一起办”。`;
+}
+
+/** 事项成员行的角色字：交接进行中的交入方写“负责人 · 交接中”（设计评分 P3-3）；已离开的写“负责人 · 已离开团队”（P4-1）。纯函数。 */
+export function memberRoleText(m: { matter_role: string; departed?: boolean; user_id: string }, transferTo: string | null | undefined): string {
+  const base = matterRoleLabel(m.matter_role);
+  if (m.departed) return m.matter_role === "owner" ? "负责人 · 已离开团队" : "已离开团队";
+  if (transferTo && m.user_id === transferTo && m.matter_role === "owner") return "负责人 · 交接中";
+  return base;
+}
+
+/** 转让没成功的一句：旧内核没有这个方法时说更新；其余按团队共享事项的统一口径（名单拒 → 已不在团队里）。纯函数。 */
+export function transferErrorText(e: unknown): string {
+  const f = teamFaultOf(e);
+  if (f.code === "not_found" && /未知内核方法/.test(f.message)) return "这台电脑上的 Kimi Work 还不支持把负责人交给同事：请更新后再试。";
+  if (f.code === "member_not_in_team") return `这位同事${MEMBER_REASON_TEXT[f.reason ?? ""] ?? "已不在团队里"}：不能把负责人交给他，请选另一位同事。`;
+  if (f.reason && TRANSFER_KERNEL_REASONS.has(f.reason) && f.message) return lawyerize(null, f.message);
+  return teamFaultText(e);
+}
+/** 负责人转让的拒绝原因（内核原句已是律师层的话）。 */
+const TRANSFER_KERNEL_REASONS = new Set(["not_team", "not_matter_member", "to_cannot_receive", "to_invalid", "sync_alert", "not_controller", "relay_unavailable", "to_not_owner", "not_owner", "chain_missing"]);

@@ -3,12 +3,13 @@
  *
  * 授权依据是“每一份委托合同”或客户单独的书面同意，不是律师个人的一次声明：每个事项记录可核对的出处（basis_ref）、
  * 记录时告知客户的 AI 次处理者清单版本（basis_notice_version）。次处理者清单变更（版本号变化）后，
- * 按旧清单记录的事项须重新确认——模型推理在内核、闸门、宿主与网关摘要里同一口径拦下；版本为空的旧事项不拦（兼容已有数据）。
+ * 按当前清单覆盖不了的旧清单记录的事项须重新确认（noticeCovered；版本为空的同样须重新确认，D-225）——
+ * 模型推理在内核、闸门、宿主与网关摘要里同一口径拦下（egress/gate-host.ts authorizationStateOf）。
  *
  * 本模块只放常量与纯函数（另有只读审计表的 authorizationHistory，D-225），闸门（egress/gate-host.ts）、内核接口与事项归档共用。
  */
 
-/** AI 次处理者清单：随版本号一起告知客户；清单内容或角色变化时须换新版本号。 */
+/** AI 次处理者清单：随版本号一起告知客户；清单内容或角色变化时须换新版本号。团队共享事项与只有我的事项是同一份（第 74 批 D-323）。 */
 export const AI_SUBPROCESSORS = {
   version: "sp-2026-11",
   items: [
@@ -18,26 +19,36 @@ export const AI_SUBPROCESSORS = {
 } as const;
 
 /**
- * 第 73 批（V47，P2-3）：团队共享事项的次处理者清单——中软除了转发 AI 请求，还经同事之间同步保存加密副本。
- * 与只有我的事项分开记版本：按只有我的清单记录的授权，转成团队共享后须按这一份重新确认（授权覆盖范围变了）。
- * 角色原话与开通“同事之间同步”的确认框一致（服务方打不开；本机删除事项不会删除服务方那里的加密副本）。
+ * 第 73 批（V47，P2-3）曾给团队共享事项另记一份清单 sp-2026-11-team（把“同事之间同步时保存加密副本”写进了 AI 次处理者）。
+ * 第 74 批（D-323，D-312 独立复核）：同事之间同步与 AI 数据处理是两件事——撤回 AI 授权不停同步，转团队共享也不改变 AI 处理。
+ * 团队共享事项的 AI 次处理者清单回到与只有我相同；中软保存加密副本改写为“同事之间同步的服务方”（SHARE_SYNC_SERVICE），
+ * 只出现在共享依据与数据去向的“选团队共享时已发生”一段，不进 AI 授权记录。
+ * 按旧团队清单记录的授权覆盖的范围比现在宽（收窄）：视为已覆盖，不要求重新确认（noticeCovered）。
  */
-export const AI_SUBPROCESSORS_TEAM = {
-  version: "sp-2026-11-team",
-  items: [
-    { name: "中软国际", role: "云端转发 AI 请求，不保存内容；同事之间同步时保存加密副本，打不开内容；本机删除事项不会删除中软上的加密副本" },
-    { name: "月之暗面", role: "Kimi 模型推理" },
-  ],
-} as const;
+export const LEGACY_TEAM_NOTICE_VERSION = "sp-2026-11-team";
+
+/** 当前清单覆盖得了的已记录版本（当前版本本身，以及范围比它宽的旧版本）。 */
+const COVERED_NOTICE_VERSIONS: ReadonlySet<string> = new Set([AI_SUBPROCESSORS.version, LEGACY_TEAM_NOTICE_VERSION]);
+
+/** 记录时的次处理者清单版本是否被当前清单覆盖（不必重新确认）。为空（未记版本）不算覆盖。纯函数。 */
+export function noticeCovered(version: string | null | undefined): boolean {
+  return typeof version === "string" && COVERED_NOTICE_VERSIONS.has(version);
+}
+
+/**
+ * 同事之间同步的服务方（D-323）：选团队共享时就已发生（律所开通同事之间同步），不是 AI 次处理者、不受单个事项的 AI 授权约束。
+ * 角色原话与开通“同事之间同步”的确认框一致（服务方打不开）；第 74 批（D-320）负责人删除团队共享事项时删除，D-330 起写“删除后 7 天内彻底清除”（中软按 7 天软删除）。
+ */
+export const SHARE_SYNC_SERVICE = { name: "中软国际", role: "同事之间同步的服务方：保存加密副本，打不开内容；负责人删除事项后 7 天内彻底清除" } as const;
 
 export type CollabScopeLike = string | null | undefined;
 
-/** 事项范围对应的次处理者清单（团队共享 / 只有我）。 */
-export function subprocessorsFor(scope: CollabScopeLike): { version: string; items: readonly { name: string; role: string }[] } {
-  return scope === "team" ? AI_SUBPROCESSORS_TEAM : AI_SUBPROCESSORS;
+/** 事项范围对应的 AI 次处理者清单：第 74 批（D-323）起团队共享与只有我相同（参数保留，调用方不必改）。 */
+export function subprocessorsFor(_scope: CollabScopeLike): { version: string; items: readonly { name: string; role: string }[] } {
+  return AI_SUBPROCESSORS;
 }
 
-/** 事项范围对应的“当前”次处理者清单版本（授权记录按它判断是否须重新确认）。 */
+/** 事项范围对应的“当前”次处理者清单版本（新记录按它记；已记录的按 noticeCovered 判断是否须重新确认）。 */
 export function noticeVersionFor(scope: CollabScopeLike): string {
   return subprocessorsFor(scope).version;
 }
@@ -59,7 +70,7 @@ export interface DataFlowEntry {
 
 /**
  * 事项的数据去向（P2-3）：只有我的事项——案卷只存这台电脑；团队共享事项——同事电脑上也有（经加密同步到事项成员的电脑）、
- * 中软保存加密副本（打不开；本机删除事项不会删除中软上的加密副本）。colleagues = 除本人外的在册事项成员数（不知道为 null）。纯函数。
+ * 中软作为同事之间同步的服务方保存加密副本（打不开；负责人删除事项后 7 天内彻底清除——第 74 批 D-320、D-323、D-330）。colleagues = 除本人外的在册事项成员数（不知道为 null）。纯函数。
  */
 export function dataFlowsFor(scope: CollabScopeLike, colleagues: number | null = null, ai: { endpoint?: string | null; level?: string | null } | null = null): DataFlowEntry[] {
   const base: DataFlowEntry[] =
@@ -74,7 +85,8 @@ export function dataFlowsFor(scope: CollabScopeLike, colleagues: number | null =
             text: colleagues === 0 ? "经加密同步到之后加进来的同事电脑；他们电脑上也会有材料与成果" : `经加密同步到事项成员的电脑${colleagues !== null ? `（本所同事 ${colleagues} 人）` : ""}；他们电脑上也有材料与成果`,
             when: "on_team_share",
           },
-          { key: "zr_relay", label: "中软", text: "保存加密副本，打不开内容；本机删除事项不会删除中软上的加密副本", when: "on_team_share" },
+          // 第 74 批（D-323）：中软在这里是“同事之间同步的服务方”，不是 AI 次处理者
+          { key: "zr_relay", label: "中软", text: SHARE_SYNC_SERVICE.role, when: "on_team_share" },
         ];
   const f = aiForwardOf(ai);
   return f ? [...base, f] : base;
@@ -130,20 +142,34 @@ export interface AuthorizationRecordEntry {
   recorded_at: string;
 }
 
-/** 事项的授权记录历史（新的在前）。只读审计表；内核接口与事项归档共用。 */
+/**
+ * 事项的授权记录历史（新的在前）。只读审计表与团队共享事项的签名授权记录（matter_ai_authorizations，第 74 批 FX5）；内核接口与事项归档共用。
+ * 团队共享事项里同事记录、经核验收下的授权记录（记了依据类型的那些）一并列出；同一次记录（审计 detail 带签名记录编号，第 74 批 FX5 起团队共享事项的每次记录）只列一次；本机没收下的签名记录对应的审计行不列。
+ */
 export function authorizationHistory(db: { all<T>(sql: string, params?: unknown[]): T[] }, matterId: string): AuthorizationRecordEntry[] {
   const out: AuthorizationRecordEntry[] = [];
+  const covered = new Set<string>();
+  const signed = db.all<{ record_id: string; basis: string; basis_source: string; basis_ref: string; basis_notice_version: string | null; recorded_by: string; recorded_at: string }>(
+    `SELECT record_id, basis, basis_source, basis_ref, basis_notice_version, recorded_by, recorded_at FROM matter_ai_authorizations WHERE matter_id = ? AND basis_source IS NOT NULL AND basis_ref IS NOT NULL`,
+    [matterId],
+  );
+  const signedIds = new Set(signed.map((r) => r.record_id));
   for (const r of db.all<{ actor_id: string; detail_hash: string | null; created_at: string }>(
     `SELECT actor_id, detail_hash, created_at FROM audit_events WHERE action = ? AND object_kind = 'matter' AND object_id = ? ORDER BY audit_event_id DESC`,
     [AUTHORIZATION_AUDIT_ACTION, matterId],
   )) {
-    let d: { basis_source?: unknown; basis_ref?: unknown; basis_notice_version?: unknown; basis?: unknown; scope?: unknown; data_flows?: unknown } | null = null;
+    let d: { basis_source?: unknown; basis_ref?: unknown; basis_notice_version?: unknown; basis?: unknown; scope?: unknown; data_flows?: unknown; record_id?: unknown } | null = null;
     try {
       d = JSON.parse(String(r.detail_hash ?? ""));
     } catch {
       d = null;
     }
     if (!d || typeof d.basis_ref !== "string") continue;
+    // 带签名记录编号的审计行以签名记录为准：本机收下了这条记录才列（用审计行——它另带记录时的范围与去向），没收下的（核验不通过、还在等）不列
+    if (typeof d.record_id === "string") {
+      if (!signedIds.has(d.record_id)) continue;
+      covered.add(d.record_id);
+    }
     out.push({
       basis_source: String(d.basis_source ?? ""),
       basis_ref: d.basis_ref,
@@ -155,13 +181,26 @@ export function authorizationHistory(db: { all<T>(sql: string, params?: unknown[
       recorded_at: r.created_at,
     });
   }
-  return out;
+  if (signed.length === covered.size) return out;
+  for (const r of signed) {
+    if (covered.has(r.record_id)) continue;
+    let basis: Record<string, string> | null = null;
+    try {
+      const b = JSON.parse(r.basis) as unknown;
+      basis = b && typeof b === "object" ? (b as Record<string, string>) : null;
+    } catch {
+      basis = null;
+    }
+    out.push({ basis_source: r.basis_source, basis_ref: r.basis_ref, basis_notice_version: r.basis_notice_version ?? "", basis, scope: "team", data_flows: null, recorded_by_id: r.recorded_by, recorded_at: r.recorded_at });
+  }
+  // 两处来源合并后按记录时刻排（新的在前）；同一时刻保持原顺序
+  return out.map((e, i) => ({ e, i, t: Date.parse(e.recorded_at) || 0 })).sort((a, b) => b.t - a.t || a.i - b.i).map((x) => x.e);
 }
 
-/** 事项的授权记录是否按旧的次处理者清单（版本非空且不等于这个事项范围的当前版本）。版本为空（此前的事项、未记来源）不算。 */
+/** 事项的授权记录是否按旧的次处理者清单（版本非空且当前清单覆盖不了；第 74 批 D-323：旧团队清单视为已覆盖）。版本为空（此前的事项、未记来源）不算。 */
 export function basisNoticeStale(m: { basis_notice_version?: string | null; collab_scope?: CollabScopeLike }): boolean {
   const v = m.basis_notice_version;
-  return typeof v === "string" && v !== "" && v !== noticeVersionFor(m.collab_scope);
+  return typeof v === "string" && v !== "" && !noticeCovered(v);
 }
 
 /** 出处文字规整：去首尾空白，空串为 null；非字符串、超长返回错误说明（调用方抛 validation）。 */

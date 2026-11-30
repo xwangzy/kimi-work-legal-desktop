@@ -44,6 +44,11 @@ import {
   storeIncomingEvents,
   writeAnchor,
 } from "./member-log.ts";
+import { importTokenRows, markTokensExported, resetTokenExport, TOKEN_ALWAYS_TABLES, TOKEN_KEY_TABLE, TOKEN_ROW_TABLE, PARTY_TABLE, tokenExportRows } from "./egress/matter-token-sync.ts";
+import { importShareBasisRows, SHARE_BASIS_TABLE, shareBasisExportRows } from "./services/share-basis.ts";
+import { REVIEW_SYNC_TABLES, applyReviewRow, collectReviewRows, reconcileArtifactStatus } from "./services/review-flow.ts";
+import { FACT_TABLE, factExportRows, factsBackfilled, importFactRows, markFactsBackfilled, resetFactBackfill } from "./services/fact-sync.ts";
+import { AUTH_COLUMNS, AUTH_RECORD_TABLE, applyCurrentAuthorization, authorizationExportRows, authorizationGoverned, importAuthorizationRows } from "./services/authorization-sync.ts";
 
 export interface SyncDeps {
   db: KernelDb;
@@ -109,10 +114,19 @@ export interface SyncImportResult {
   warnings: { tmpFiles: string[]; conflictCopies: string[] };
   /** 每段的去向（按段编号）。 */
   dispositions: { segment_id: string; matter_id: string; path: string; outcome: SegmentOutcome }[];
+  /** 第 74 批（FX5）：按同步来的授权记录改了客户授权的事项（调用方据此重报网关摘要）；旧调用方可以不看。 */
+  authorizationChanged?: string[];
 }
 
-/** 每段都会附带的行（与事项内容是否变化无关）：中继介质按它们的摘要判断是否需要出段。 */
-const ALWAYS_TABLES = new Set(["users", "matters", "devices", "im_bindings", "matter_members", MEMBER_EVENTS_TABLE]);
+/**
+ * 每段都会附带的行（与事项内容是否变化无关）：中继介质按它们的摘要判断是否需要出段。
+ * 第 74 批（D-326）：团队令牌钥匙与当事人词典也在这一组——同事先拿到钥匙再拿成果；词典别名取并集，没有行级水位。
+ * 第 74 批（D-324）：共享依据（负责人设备签名、行数很少）同样每段都带——迟到加入的同事也能看到依据与记录人。
+ * 第 74 批（FX5，A·P2-1）：客户授权记录（记录人设备签名、行数很少）同样每段都带——负责人与其他成员按它显示与判定。
+ */
+const ALWAYS_TABLES = new Set(["users", "matters", "devices", "im_bindings", "matter_members", MEMBER_EVENTS_TABLE, ...TOKEN_ALWAYS_TABLES, SHARE_BASIS_TABLE, AUTH_RECORD_TABLE]);
+/** 第 74 批（D-326）：令牌相关三张表（钥匙、代号行、词典）由 egress/matter-token-sync.ts 导出与摄取，不走通用合并。 */
+const TOKEN_TABLES = new Set([TOKEN_KEY_TABLE, TOKEN_ROW_TABLE, PARTY_TABLE]);
 
 /** 摄取时记来源设备（sync_row_origin）的表：中继介质只发来源是本机的行。 */
 const ORIGIN_TABLES = new Set(["runs", "document_versions", "artifact_versions"]);
@@ -200,7 +214,12 @@ function collectRows(deps: SyncDeps, matterId: string, deviceId: string, lamport
     push("parse_texts", (r as any).parse_version_id, r as Record<string, unknown>);
   }
   for (const r of db.all(`SELECT * FROM runs WHERE matter_id = ? AND updated_at > ?`, [matterId, w])) push("runs", (r as any).run_id, withoutWritingPrefs(r as Record<string, unknown>));
-  for (const r of db.all(`SELECT re.* FROM run_events re JOIN runs rn ON rn.run_id = re.run_id WHERE rn.matter_id = ? AND re.created_at > ?`, [matterId, w])) {
+  // 运行事件只发这台电脑发起的任务的（第 74 批 FX4）：任务过程只由发起电脑写；同事的任务的事件同事电脑自己发，这里不转发
+  // （共享文件夹里本来就有各台电脑自己的段；转发的那份会被收方按“不是发起电脑写的”拒收）
+  for (const r of db.all(
+    `SELECT re.* FROM run_events re JOIN runs rn ON rn.run_id = re.run_id WHERE rn.matter_id = ? AND re.created_at > ? AND NOT EXISTS (SELECT 1 FROM sync_row_origin o WHERE o.table_name = 'runs' AND o.row_pk = rn.run_id AND o.origin_device <> ?) ORDER BY re.event_id`,
+    [matterId, w, deviceId],
+  )) {
     push("run_events", String((r as any).event_id), r as Record<string, unknown>);
   }
   for (const r of db.all(`SELECT * FROM artifact_versions WHERE matter_id = ? AND created_at > ?`, [matterId, w])) push("artifact_versions", (r as any).artifact_version_id, r as Record<string, unknown>);
@@ -222,6 +241,8 @@ function collectRows(deps: SyncDeps, matterId: string, deviceId: string, lamport
   // IM 意向（审批请求到节点执行）；IM 绑定（发送人↔成员，跨工作区同构）
   for (const r of db.all(`SELECT * FROM im_intents WHERE tenant_id = ? AND created_at > ?`, [tenantId, w])) push("im_intents", (r as any).intent_id, r as Record<string, unknown>);
   for (const r of db.all(`SELECT * FROM im_bindings WHERE tenant_id = ?`, [tenantId])) push("im_bindings", `${(r as any).platform}|${(r as any).im_user_id}`, r as Record<string, unknown>);
+  // 第 74 批（D-327、F-5）：复核事件、对外发出登记（元数据）、引用确认、论点确认、材料用途——规则见 services/review-flow.ts
+  collectReviewRows(db, matterId, w, push);
   return rows;
 }
 
@@ -317,6 +338,20 @@ export function syncExport(
     // 链模式下成员行只是投影、不再逐行签名（接收方不采信）；未锚定的事项沿用第 11 批的行签名
     if (!hasChain(db, m.matter_id)) signOwnMemberRows(deps, m.matter_id, deviceCertJson);
     let rows = collectRows(deps, m.matter_id, keyctx.device.deviceId, toLamport, since);
+    // 第 74 批（D-326）：团队令牌钥匙（本机是成员链起点作者或已采用起点作者那一把时）、当事人词典、团队钥匙下的代号行。
+    // 只在这里（团队事项、非暂停的出段）附带：暂停期间只发成员链的段（exportChainOnly）不带——那时的纪元可能仍包含被移出者
+    // 中继上的事项被重置、本机第一次往这个介质发：代号行从头发一次
+    if (!state) db.run(`DELETE FROM matter_token_sync_state WHERE matter_id = ? AND medium = ?`, [m.matter_id, relay ? "relay" : "folder"]);
+    if (!state) resetFactBackfill(db, m.matter_id, relay ? "relay" : "folder");
+    const tok = tokenExportRows(deps, m.matter_id, relay ? "relay" : "folder");
+    for (const r of [...tok.always, ...tok.tokens]) rows.push({ t: r.t, pk: r.pk, src_device: keyctx.device.deviceId, src_lamport: toLamport, row: r.row });
+    // 第 74 批（D-324）：共享依据（每段全量附带；同样只在团队事项、非暂停的出段里）
+    for (const r of shareBasisExportRows(db, m.matter_id)) rows.push({ t: SHARE_BASIS_TABLE, pk: r.record_id, src_device: keyctx.device.deviceId, src_lamport: toLamport, row: r as unknown as Record<string, unknown> });
+    // 第 74 批（FX5，A·P2-1）：客户授权记录（每段全量附带；同样只在团队事项、非暂停的出段里）
+    for (const r of authorizationExportRows(db, m.matter_id)) rows.push({ t: AUTH_RECORD_TABLE, pk: r.record_id, src_device: keyctx.device.deviceId, src_lamport: toLamport, row: r as unknown as Record<string, unknown> });
+    // 第 74 批（D9）：事实行与事实确认（升级后第一次导出把本机已有的全部补发一次；中继介质上经同步收下的下面照常去掉）
+    const factBackfill = !factsBackfilled(db, m.matter_id, relay ? "relay" : "folder");
+    for (const r of factExportRows(db, m.matter_id, since, factBackfill)) rows.push({ t: FACT_TABLE, pk: String(r.fact_id), src_device: keyctx.device.deviceId, src_lamport: toLamport, row: r });
     // 中继介质（第三轮复核 S11B-28/29/30 后的规则，取代按内容摘要比对）：
     // ①“总是附带的行”（事项行、全部成员行、用户行、IM 绑定、本机设备行）每段都带、不过滤——迟到成员与新设备据此引导事项、认出负责人；
     // ② 其余行凡是经同步（中继或共享文件夹）收下的，一律不经中继发回；状态类表另要求来源是本机（只发本机写入的，第四轮复核 S11B-34）；
@@ -336,6 +371,12 @@ export function syncExport(
       if (r.t === "matter_members") return (r.row as { author_device?: unknown }).author_device === keyctx.device.deviceId;
       // 成员事件不论谁写的都触发（第 12 批）：链要尽快传到所有成员设备，作者离线时由收到的成员转发；收敛于各设备的链一致
       if (r.t === MEMBER_EVENTS_TABLE) return true;
+      // 团队令牌钥匙只在本机是来源电脑时触发（转发的不触发：钥匙不变，没有新东西要发）；词典照常触发（本机补录或并入的别名要发出）
+      if (r.t === TOKEN_KEY_TABLE) return (r.row as { origin_device?: unknown }).origin_device === keyctx.device.deviceId;
+      // 共享依据只在本机是记录它的电脑时触发（转发的不触发）
+      if (r.t === SHARE_BASIS_TABLE) return (r.row as { author_device?: unknown }).author_device === keyctx.device.deviceId;
+      // 客户授权记录同样只在本机是记录它的电脑时触发
+      if (r.t === AUTH_RECORD_TABLE) return (r.row as { author_device?: unknown }).author_device === keyctx.device.deviceId;
       return true;
     };
     // 中继介质：只有总是附带的行、且其中会触发出段的与上次出段时相同 → 不出段（否则每个周期都会给每个团队事项写一段）
@@ -345,6 +386,7 @@ export function syncExport(
     const unchanged = baseline || (relay && rows.every((r) => ALWAYS_TABLES.has(r.t)) && state?.last_always_digest === alwaysDigest);
     if (rows.length === 0 || unchanged) {
       writeState(m.matter_id, toLamport, exportAt, relay ? (baseline ? alwaysDigest : (state?.last_always_digest ?? alwaysDigest)) : null);
+      if (factBackfill) markFactsBackfilled(db, m.matter_id, relay ? "relay" : "folder");
       continue;
     }
     // 引用的密文块（同一份密文，不经二次加解密）：共享文件夹介质**先**复制块、后写段——接收方看到段时块已在（否则摄取到没有块的行）；
@@ -451,6 +493,9 @@ export function syncExport(
     });
     // 水位取收集之前的时刻（墙钟水位的局限见进度文档：时钟回拨、对端时钟超前时可能漏收或重复，合并规则幂等）
     writeState(m.matter_id, toLamport, exportAt, alwaysDigest);
+    // 代号行按本机行序号记水位（第 74 批）
+    markTokensExported(db, m.matter_id, relay ? "relay" : "folder", tok.maxSeq);
+    if (factBackfill) markFactsBackfilled(db, m.matter_id, relay ? "relay" : "folder");
   }
   return result;
 }
@@ -532,6 +577,8 @@ function rewindExport(db: KernelDb, matterId: string, since: string | null): voi
   const to = since ? new Date(Date.parse(since) - 1).toISOString() : "0000";
   db.run(`UPDATE sync_state SET last_export_at = ? WHERE matter_id = ? AND (last_export_at IS NULL OR last_export_at > ?)`, [to, matterId, to]);
   db.run(`UPDATE relay_export_state SET last_export_at = ?, last_always_digest = NULL WHERE matter_id = ? AND (last_export_at IS NULL OR last_export_at > ?)`, [to, matterId, to]);
+  // 代号行（第 74 批）：之前用落选纪元发出的别人解不开，全部重发一次（合并幂等）
+  resetTokenExport(db, matterId);
 }
 
 /** 暂停发出期间只发成员链与其余“总是附带的行”的段（第 12 批；见 syncExport）。 */
@@ -589,14 +636,32 @@ function stampOrigin(db: KernelDb, table: string, pk: string, device: string, la
 }
 
 
-function applyRow(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportResult["conflicts"]; warnings: string[]; matterId: string; segDeviceId: string; bodyRows: SyncRow[]; bootstrap: boolean }): boolean {
+function applyRow(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportResult["conflicts"]; warnings: string[]; matterId: string; segDeviceId: string; bodyRows: SyncRow[]; bootstrap: boolean; segMember?: string }): boolean {
   const { db, keyctx } = deps;
   const table = r.t;
   const row = r.row as any;
   if (APPEND_ONLY_TABLES.has(table)) {
     if (table === "matter_keys") return false; // matter_keys 走 key_rows 通道
-    const cols = Object.keys(row);
+    // 第 74 批 FX4（P0-1）：运行事件只收发起这个任务的那台电脑写的——同事电脑（旧客户端、被改的客户端）往别人的任务里写的
+    // “失败”“过期”等事件不收、记同步告警；任务行还没到的照旧（外键决定）
+    if (table === "run_events") {
+      // 按段签发设备判（段头经设备签名核过；行里自带的 src_device 由发出方填写，不作依据）
+      const why = r.src_device !== ctx.segDeviceId ? `行声称来自设备 ${r.src_device}，段由设备 ${ctx.segDeviceId} 签发，不收` : foreignRunEventReason(db, String(row.run_id ?? ""), ctx.segDeviceId, keyctx.device.deviceId);
+      if (why) {
+        const runId = String(row.run_id ?? "");
+        ctx.warnings.push(`run_event_rejected:${runId}（${why}）`);
+        // 同步告警（同一任务、同一来源设备只记一次；不用 sync_alerts——它会暂停整个事项的同步）
+        const cid = `fre_${createHash("sha256").update(`${runId}|${ctx.segDeviceId}`).digest("hex").slice(0, 32)}`;
+        db.run(`INSERT OR IGNORE INTO sync_conflicts (conflict_id, matter_id, kind, detail) VALUES (?,?,?,?)`, [cid, ctx.matterId, "foreign_run_event", JSON.stringify({ run_id: runId, why, from_device: ctx.segDeviceId })]);
+        return false;
+      }
+    }
+    // 第 74 批 FX4：运行事件的编号（本机自增）不随行带过来——各台电脑各自编号，带过来会和本机别的事件撞号而被静默丢掉
+    // （同事电脑上看不全发起人任务的过程）；去重靠“任务 + 序号”唯一
+    const cols = Object.keys(row).filter((c) => !(table === "run_events" && c === "event_id"));
     const res = db.run(`INSERT OR IGNORE INTO ${table} (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`, cols.map((c) => row[c]));
+    // 第 74 批：同事电脑上写的去向记录记下来源（不是本机发出的）——本机不清扫它、不要求本机核对（见 services/egress-origin.ts）
+    if (res.changes > 0 && table === "egress_records") stampOrigin(db, table, String(row.record_id), r.src_device, r.src_lamport);
     return res.changes > 0;
   }
   if (table === "users") {
@@ -604,6 +669,8 @@ function applyRow(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportResult
     return res.changes > 0;
   }
   if (table === "artifact_versions") return applyArtifact(deps, r, ctx);
+  // 第 74 批（D-327、F-5）：复核签发与材料用途的几张表（核验与合并规则在 services/review-flow.ts）
+  if (REVIEW_SYNC_TABLES.has(table)) return applyReviewRow(deps, r, { matterId: ctx.matterId, segMember: ctx.segMember ?? null, warnings: ctx.warnings });
   // 成员行由 applyMemberRows 按因果顺序整批处理（第四轮复核 S11A-35/S11B-35）
   if (table === "matter_members") return false;
   // 这些表只做插入（不可变/行级删除随轮换语义在 G1）：存在即跳过
@@ -645,7 +712,14 @@ function applyRow(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportResult
     // 只属于本机的列（第 48 批：案卷文件夹的完整路径）一律不收：对端给的路径会让本机去读对端指定的位置
     const row = withoutDeviceLocal(table, r.row as Record<string, unknown>) as any;
     const pk = String(row[pkCol]);
+    // 第 74 批 FX4：任务行的来源按段签发设备核——行里自带的 src_device 由发出方填写，冒充发起电脑改别人任务状态的行不收
+    if (table === "runs" && r.src_device !== ctx.segDeviceId) {
+      ctx.warnings.push(`run_row_rejected:${pk}（行声称来自设备 ${r.src_device}，段由设备 ${ctx.segDeviceId} 签发，不收）`);
+      return false;
+    }
     const existing = db.get(`SELECT * FROM ${table} WHERE ${pkCol} = ?`, [row[pkCol]]);
+    // 第 74 批（FX5，A·P2-1）：客户授权由授权记录决定的团队事项，同步来的事项行不改那五列（按最新一条授权记录写回，见 services/authorization-sync.ts）
+    const authLocal: readonly string[] = table === "matters" && existing && authorizationGoverned(db, pk) ? AUTH_COLUMNS : [];
     if (!existing) {
       const cols = Object.keys(row);
       db.run(`INSERT INTO ${table} (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`, cols.map((c) => row[c]));
@@ -655,7 +729,7 @@ function applyRow(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportResult
     const origin = originOf(db, table, pk, keyctx.device.deviceId);
     if (origin.device !== r.src_device) {
       // 回波免告警（应当-3：合法 A→B→A 回流行与本机逐字段一致时不记冲突，仅跳过）；本机专属列不参与比对
-      if (canonicalJson(withoutDeviceLocal(table, existing as Record<string, unknown>)) === canonicalJson(row)) return false;
+      if (canonicalJson(withoutCols(withoutDeviceLocal(table, existing as Record<string, unknown>), authLocal)) === canonicalJson(withoutCols(row, authLocal))) return false;
       ctx.warnings.push(`origin_conflict:${table}/${pk}（本机归属 ${origin.device}，入段来自 ${r.src_device}，已保留本机行）`);
       return false;
     }
@@ -663,7 +737,7 @@ function applyRow(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportResult
     // 本机权威的列不随归属设备的行覆盖（复核 C-A02）：事项的结案、保留期与法律保全是本机律师在本机做的决定，
     // 被归属设备的旧状态静默改回会让保全失效、结案后又能写入（团队范围的生命周期指令随 G1 删除与撤权指令下发）；
     // 材料隔离单向生效：对端已隔离则本机跟随，本机已隔离不被对端改回
-    const localOnly = LOCAL_AUTHORITATIVE[table] ?? [];
+    const localOnly = [...(LOCAL_AUTHORITATIVE[table] ?? []), ...authLocal];
     const keepLocalQuarantine = table === "document_versions" && (existing as Record<string, unknown>).quarantined_at != null;
     const cols = Object.keys(row).filter((c) => c !== pkCol && !localOnly.includes(c) && !(keepLocalQuarantine && (c === "quarantined_at" || c === "quarantine_reason")));
     db.run(`UPDATE ${table} SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE ${pkCol} = ?`, [...cols.map((c) => row[c]), row[pkCol]]);
@@ -671,6 +745,18 @@ function applyRow(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportResult
     return true;
   }
   return false;
+}
+
+/**
+ * 入段的运行事件是不是发起这个任务的电脑写的（第 74 批 FX4）：返回拒收原因，可以收返回 null。
+ * 任务的发起电脑：本机库里任务行记着的来源电脑（sync_row_origin，摄取任务行时记下）；没有来源记录 = 本机发起的任务——
+ * 别的电脑发来的、本机任务的事件一律不收（本机的任务只由本机写事件）。任务行本机还没有：不在这里判（照旧由外键决定）。
+ */
+function foreignRunEventReason(db: KernelDb, runId: string, srcDevice: string, selfDevice: string): string | null {
+  if (!runId || !db.get(`SELECT 1 AS x FROM runs WHERE run_id = ?`, [runId])) return null;
+  const origin = originOf(db, "runs", runId, selfDevice).device;
+  if (origin === srcDevice) return null;
+  return origin === selfDevice ? `本机发起的任务，事件来自设备 ${srcDevice}，不收` : `任务由设备 ${origin} 发起，事件来自设备 ${srcDevice}，不收`;
 }
 
 /** 同步时保留本机值、不被入段行覆盖的列（复核 C-A02）。 */
@@ -685,6 +771,13 @@ const LOCAL_AUTHORITATIVE: Readonly<Record<string, readonly string[]>> = {
 export const DEVICE_LOCAL_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   matters: ["folder_root", "folder_linked_at", "folder_synced_at"],
 };
+
+function withoutCols(row: Record<string, unknown>, cols: readonly string[]): Record<string, unknown> {
+  if (cols.length === 0) return row;
+  const out = { ...row };
+  for (const c of cols) delete out[c];
+  return out;
+}
 
 export function withoutDeviceLocal(table: string, row: Record<string, unknown>): Record<string, unknown> {
   const cols = DEVICE_LOCAL_COLUMNS[table];
@@ -967,6 +1060,8 @@ export function syncImport(deps: SyncDeps, args: { shareDir: string; bootstrapCo
     .sort((a, b) => a.seg.header.from_lamport - b.seg.header.from_lamport || a.seg.header.device_id.localeCompare(b.seg.header.device_id) || a.seg.header.segment_id.localeCompare(b.seg.header.segment_id));
 
   const touchedChain = new Set<string>();
+  // 收下了内容的团队事项：段处理完后按复核记录推算一次成果状态（第 74 批 D-327）
+  const touchedReview = new Set<string>();
   for (const cand of parsed) {
     const seg = cand.seg;
     const h = seg.header;
@@ -1070,6 +1165,8 @@ export function syncImport(deps: SyncDeps, args: { shareDir: string; bootstrapCo
       bodyRows: rows,
       // 首同步判定以本段之前的本机状态为准（段内 matters 行落地不改变引导口径）
       bootstrap: !db.get(`SELECT 1 AS x FROM matters WHERE matter_id = ?`, [h.matter_id]),
+      // 段签发设备的成员（证书已核）：可改的复核行只收本人从自己电脑发出的（第 74 批）
+      segMember: cert.memberId,
     };
     // 整段回滚时，本段计入的条数与告警一并撤回（第五轮复核 S11B-45e）
     const mark = { rows: result.rowsApplied, conflicts: result.conflicts.length, warnings: result.originConflicts.length };
@@ -1080,7 +1177,7 @@ export function syncImport(deps: SyncDeps, args: { shareDir: string; bootstrapCo
       const applied: SyncRow[] = [];
       for (const r of rows) {
         // 中继介质的块清单行只供取块，不落库；成员行在下面按因果顺序整批处理
-        if (r.t === "devices" || r.t === RELAY_BLOB_TABLE || r.t === "matter_members" || r.t === MEMBER_EVENTS_TABLE) continue;
+        if (r.t === "devices" || r.t === RELAY_BLOB_TABLE || r.t === "matter_members" || r.t === MEMBER_EVENTS_TABLE || TOKEN_TABLES.has(r.t) || r.t === SHARE_BASIS_TABLE || r.t === AUTH_RECORD_TABLE || r.t === FACT_TABLE) continue;
         if (applyRow(deps, r, ctx)) {
           result.rowsApplied += 1;
           applied.push(r);
@@ -1168,6 +1265,42 @@ export function syncImport(deps: SyncDeps, args: { shareDir: string; bootstrapCo
       }
       // 链模式下（含本段才采用起点的）：采用之前按旧规则处理的成员行计入条数
       if (hasChain(db, h.matter_id) || reboot) result.rowsApplied += mem.applied;
+      // ── 团队令牌钥匙、代号行、当事人词典（第 74 批，D-326）：成员链处理之后（起点作者此时已确定），同一事务 ──
+      const tokRows = rows.filter((r) => TOKEN_TABLES.has(r.t));
+      if (tokRows.length > 0) {
+        const segOwner = !!db.get(`SELECT 1 AS x FROM matter_members WHERE matter_id = ? AND user_id = ? AND matter_role = 'owner' AND removed_at IS NULL`, [h.matter_id, cert.memberId]);
+        const tr = importTokenRows(deps, h.matter_id, tokRows, { segDevice: h.device_id, segOwner, warnings: ctx.warnings });
+        result.rowsApplied += tr.applied.length + tr.partiesChanged + (tr.keyAdopted ? 1 : 0);
+        for (const a of tr.applied) applied.push({ t: a.t, pk: a.pk, src_device: h.device_id, src_lamport: h.to_lamport, row: {} });
+        if (tr.rejected > 0) {
+          // 告警入签名审计（只记条数，不记代号与原文）
+          appendAuditEvent(db, deps.keyctx.signer, {
+            tenantId,
+            actorId: `device:${h.device_id}`,
+            action: "matter_tokens.rejected",
+            kind: "matter",
+            objectId: h.matter_id,
+            matterId: h.matter_id,
+            detailHash: JSON.stringify({ rejected: tr.rejected, from_device: h.device_id }).slice(0, 200),
+          });
+        }
+      }
+      // ── 共享依据（第 74 批，D-324）：成员链处理之后（负责人此时已确定），逐条核验签名与记录人再收 ──
+      const basisRows = rows.filter((r) => r.t === SHARE_BASIS_TABLE).map((r) => r.row as Record<string, unknown>);
+      if (basisRows.length > 0) result.rowsApplied += importShareBasisRows(deps, h.matter_id, basisRows, { warnings: ctx.warnings });
+      // ── 客户授权记录（第 74 批，FX5，A·P2-1）：成员链处理之后（记录人是不是能写的成员此时已确定），逐条核验签名与记录人再收；
+      //    收下之后按最新一条写回事项行。本段的事项行先落地的（首同步）同样在这里按记录改写 ──
+      const authRows = rows.filter((r) => r.t === AUTH_RECORD_TABLE).map((r) => r.row as Record<string, unknown>);
+      const auth = authRows.length > 0 ? importAuthorizationRows(deps, h.matter_id, authRows, { warnings: ctx.warnings }) : { applied: 0, changed: applyCurrentAuthorization(db, h.matter_id) };
+      result.rowsApplied += auth.applied;
+      if (auth.changed) (result.authorizationChanged ??= []).push(h.matter_id);
+      // ── 事实行与事实确认（第 74 批，D9）：成员行处理之后（确认人、发出者是不是能写的成员此时已确定），规则见 services/fact-sync.ts ──
+      const factRows = rows.filter((r) => r.t === FACT_TABLE);
+      if (factRows.length > 0) {
+        const got = importFactRows(deps, h.matter_id, factRows, { segDevice: h.device_id, segMember: cert.memberId, warnings: ctx.warnings });
+        result.rowsApplied += got.length;
+        for (const pk of got) applied.push({ t: FACT_TABLE, pk, src_device: h.device_id, src_lamport: h.to_lamport, row: {} });
+      }
       // 引用的密文块：从介质复制进本机块库（同一份密文）。复制前核对“解开后的明文摘要 = 块名”（密钥已随本事务落库）：
       // 不符的不复制；本机已有同名块但核对不符（被预先放入）的，用核对通过的这一份替换（第 11 批复核 S11A-01，两种介质都适用）
       for (const r of rows) {
@@ -1191,8 +1324,10 @@ export function syncImport(deps: SyncDeps, args: { shareDir: string; bootstrapCo
       // 经同步（中继或共享文件夹）收下的行另记（复核 S11B-03、第三轮 S11B-30）：中继介质导出时不把它们发回中继；
       // 只记本机实际应用了的（第四轮复核 S11B-34：共享文件夹回声送回的本机自己的行已存在、不应用，不记）；
       // “总是附带的行”不记（每段都带）；按事项记，删除事项时清理（S11B-24）
+      // 运行事件不记（第 74 批 FX4）：本机按自己的编号落库，入段编号不是本机的——记下会误挡本机同编号事件的导出；
+      // 同事任务的事件导出时已按任务来源排除（collectRows）
       for (const r of applied) {
-        if (ALWAYS_TABLES.has(r.t)) continue;
+        if (ALWAYS_TABLES.has(r.t) || r.t === "run_events") continue;
         db.run(`INSERT OR IGNORE INTO relay_imported (t, pk, matter_id) VALUES (?, ?, ?)`, [r.t, String(r.pk), h.matter_id]);
       }
       // 告警解除（第七轮复核 S11A-54/55、S11B-52/54）：纪元冲突只在冲突的另一方发来更高纪元、本机解开并收下时解除
@@ -1227,11 +1362,21 @@ export function syncImport(deps: SyncDeps, args: { shareDir: string; bootstrapCo
       throw e;
     }
     result.segmentsApplied += 1;
+    touchedReview.add(h.matter_id);
     out("applied");
     } catch {
       // BootstrapDeferred 与其他摄取异常一样：整段回滚、延后
       result.segmentsSkipped += 1;
       out("deferred");
+    }
+  }
+  // 第 74 批（D-327）：成果状态在本机按复核事件、签发与已发出推算（成果行本身不变；状态只在本机）
+  for (const mid of touchedReview) {
+    try {
+      const rc = db.tx(() => reconcileArtifactStatus(deps, mid));
+      if (rc.invalid > 0) result.originConflicts.push(`review_invalid:${mid}（${rc.invalid} 条签发或复核记录核对不通过，未计入）`);
+    } catch (e) {
+      result.originConflicts.push(`review_reconcile_failed:${mid}（${e instanceof Error ? e.message : String(e)}）`);
     }
   }
   // 链的自动处置（吊销标记、补轮换、告警）：在每段的事务之外做

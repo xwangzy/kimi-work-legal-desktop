@@ -24,6 +24,7 @@ import type { ShareRelayRequest, ShareRelayResult } from "@zr-legal/egress-gate"
 import { blobHeaderOf } from "../blobs.ts";
 import { deviceTombstoned } from "../ledger-signer.ts";
 import { openSegmentRows, preverifySegment, RELAY_BLOB_TABLE, relayChunks, syncExport, syncImport, activeSyncAlerts, type RelayBlobRef, type SyncDeps } from "../sync-engine.ts";
+import { DELETE_STATEMENT_MAX, verifyDeleteStatement } from "../member-log.ts";
 
 export interface ShareRelayDeps extends SyncDeps {
   /** 本机中继目录（<数据根>/relay）：outbox 发件、inbox 已核验待钥待块、ready 待摄取（含暂存的密文块）。 */
@@ -34,6 +35,8 @@ export interface ShareRelayDeps extends SyncDeps {
   allowed(): boolean;
   /** 律所策略明确不允许经共享中继同步（有效策略来自控制面或开发配置，不是回退到最严模板；第五轮复核 S11A-44）。 */
   relayExplicitlyOff?(): boolean;
+  /** 第 74 批（D-319，A7 K-1）：律所策略回退的原因（effectivePolicy().fallback_reason：expired / none_received / signers_insufficient / unrecognized_newer；没回退为 null）。 */
+  policyFallbackReason?(): string | null;
   /** 退出模式（许可到期、本设备被吊销）。 */
   exitMode(): boolean;
   /** 中继专用凭据（受众 relay）。 */
@@ -44,11 +47,27 @@ export interface ShareRelayDeps extends SyncDeps {
   now?(): number;
   /** 第 73 批：“是否已被移出”向中继核对的每事项最短间隔（缺省 60 秒；用例可设 0）。 */
   probeMinMs?: number;
+  /**
+   * 第 74 批（D-320）：排队重试的“删除中软上的副本”有了结果（删掉了、中软上本来没有、同步管理在别人那里）——
+   * 内核据此补发一份删除回执（回执里中软那一项从“待处理”改为实际结果）。
+   */
+  onRemoteDelete?(matterId: string, result: RemoteDeleteResult): void;
   /** 单段段体目标上限（缺省 96 MiB；测试用小值验证拆段）。 */
   partBytes?: number;
   /** 单段引用的新材料字节上限（缺省 1 GiB；测试用小值）。 */
   partBlobBytes?: number;
 }
+
+/** 第 74 批（D-320；D-330）：删除中软上的副本的结果。 */
+export type RemoteDeleteResult =
+  /** 中继已删除（墓碑立即生效，块与登记 7 天内彻底清除）；或别人已经删过（410）。 */
+  | { outcome: "deleted"; at: string; already: boolean }
+  /** 中软上没有登记过这个事项：中继照样留下删除标记（同事的待发内容不会再上传）；只上传过、没登记的块 7 天内清除。 */
+  | { outcome: "absent"; at: string }
+  /** 同步管理（中继上的控制成员）不是本人：由他删除。 */
+  | { outcome: "not_controller"; controller: string | null }
+  /** 这次没删成（连不上、同步暂停等）：已排队，会自动重试。 */
+  | { outcome: "pending"; error: string };
 
 export interface RelayReport {
   ran: boolean;
@@ -100,6 +119,8 @@ class RelayError extends Error {
   readonly gen: number | null;
   /** “中继已重建”回复里带的实例编号（第六轮复核 S11B-50）。 */
   readonly instance: string | null;
+  /** 第 74 批（D-330）：410 matter_deleted 回复里带的负责人删除声明（中继原样转来；本机核验后才认“负责人已删除”）。 */
+  statement: string | null = null;
   constructor(code: string, gen: number | null = null, instance: string | null = null) {
     super(code);
     this.code = code;
@@ -117,8 +138,10 @@ function transportFailure(code: string): boolean {
 }
 /** 发件的可恢复失败：按段退避（复核 S11B-09）。其余非传输类失败为不可恢复（卡住，如实显示）。 */
 function recoverablePush(code: string): boolean {
-  return /^(epoch_not_established|waiting_for_owner|chunk_missing|http_429|device_pending_full|tenant_storage_full|segment_digest_mismatch|chunk_digest_mismatch|relay_chunk_digest_mismatch|local_blob_changed|http_404|relay_push_failed)$/.test(code);
+  return /^(epoch_not_established|waiting_for_owner|chunk_missing|http_429|device_pending_full|tenant_storage_full|segment_digest_mismatch|chunk_digest_mismatch|relay_chunk_digest_mismatch|local_blob_changed|http_404|relay_push_failed|relay_copy_missing)$/.test(code);
 }
+/** 第 74 批（D-330）：中继说事项已删除，但删除声明核验不过或没有——“中软上的副本被异常删除（原因未确认）”，按可恢复处理（运营可在 7 天内恢复）。 */
+export const RELAY_COPY_MISSING = "relay_copy_missing";
 
 export class ShareRelaySync {
   private readonly d: ShareRelayDeps;
@@ -208,6 +231,61 @@ export class ShareRelaySync {
     this.setKv(`removed:${matterId}`, JSON.stringify({ at: this.iso(), epoch: this.ownMaxEpoch(matterId) }));
   }
 
+  // ─── 第 74 批（D-320；D-330 第 2 条）：中继说这个团队共享事项已删除（410 matter_deleted） ───
+  // 410 带回负责人设备签名的删除声明：本机核验（签名、证书链到律所根、作者在其因果过去是链上负责人、事项编号一致；verifyDeleteStatement）——
+  // 有效才记“负责人已删除”（永久）：本机不再收发这个事项（已出的段丢弃），事项转只读；本机已有内容保留，律师可以自己删本机副本。
+  // 核验不过或没有声明（中继出错、被攻破，或改过的客户端删的）：只记“中软上的副本被异常删除（原因未确认）”——不转只读、不引导删副本，
+  // 发件与取历史按可恢复退避重试（运营在 7 天内恢复后自动接着同步）；之后哪次收发成功即清掉这条记录。
+
+  /** 记下中继说的删除；返回是否确认是负责人删的。 */
+  private markDeleted(matterId: string, statement: string | null = null): boolean {
+    // 本机自己删掉的事项（负责人这台电脑）：只停掉取历史，不记“负责人已删除”（那是同事一侧的说法与计数）
+    if (this.lifecycle(matterId) === "purged") {
+      this.d.db.run(`UPDATE relay_matters SET history_state = 'done', history_next_at = NULL WHERE matter_id = ?`, [matterId]);
+      return true;
+    }
+    if (this.deletedByOwner(matterId)) return true;
+    const check = verifyDeleteStatement(this.d, matterId, statement);
+    if (!check.ok) {
+      const prev = this.copyMissingOf(matterId);
+      this.setKv(`delwarn:${matterId}`, JSON.stringify({ first_at: prev?.first_at ?? this.iso(), at: this.iso(), why: check.why, hits: (prev?.hits ?? 0) + 1 }));
+      return false;
+    }
+    this.setKv(`deleted:${matterId}`, JSON.stringify({ at: this.iso(), by: check.member, device: check.device, stated_at: check.at }));
+    this.d.db.run(`DELETE FROM relay_kv WHERE k = ?`, [`delwarn:${matterId}`]);
+    for (const t of ["relay_outbox", "relay_retry", "relay_blob_wait"]) this.d.db.run(`DELETE FROM ${t} WHERE matter_id = ?`, [matterId]);
+    this.d.db.run(`UPDATE relay_matters SET history_state = 'done', history_next_at = NULL WHERE matter_id = ?`, [matterId]);
+    return true;
+  }
+
+  private copyMissingOf(matterId: string): { first_at?: string; at?: string; why?: string; hits?: number } | null {
+    try {
+      return JSON.parse(this.kv(`delwarn:${matterId}`) ?? "null") as { first_at?: string; hits?: number } | null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 负责人已删除这个团队共享事项（中继 410，且删除声明核验通过）。 */
+  deletedByOwner(matterId: string): boolean {
+    return !!this.kv(`deleted:${matterId}`);
+  }
+
+  /**
+   * 第 74 批（D-330）：中软上的副本被异常删除（中继 410，删除声明核验不过或没有；原因未确认）——事项照常可写、不转只读，同步按退避重试。
+   * 返回首次发现的时刻与原因代码（界面只用来判断有没有）；没有为 null。
+   */
+  relayCopyMissing(matterId: string): { first_at: string; why: string } | null {
+    if (this.deletedByOwner(matterId)) return null;
+    const w = this.copyMissingOf(matterId);
+    return w ? { first_at: String(w.first_at ?? ""), why: String(w.why ?? "") } : null;
+  }
+
+  /** 这个事项又收发成功了（例如运营撤销了删除）：清掉“异常删除”的记录。 */
+  private clearCopyMissing(matterId: string): void {
+    this.d.db.run(`DELETE FROM relay_kv WHERE k = ?`, [`delwarn:${matterId}`]);
+  }
+
   /** 本机已被负责人移出这个事项（据中继）；之后拿到更高纪元的包裹（又被加回）即不算。 */
   removedFrom(matterId: string): boolean {
     const raw = this.kv(`removed:${matterId}`);
@@ -232,7 +310,7 @@ export class ShareRelaySync {
   async probeRemoved(matterId: string): Promise<boolean> {
     // 已记为移出的不再联网核（又被加回由本机拿到更高纪元的包裹自动解除）；负责人、不能收发时不核
     if (this.removedFrom(matterId)) return true;
-    if (this.blocked() || this.isOwner(matterId)) return false;
+    if (this.deletedByOwner(matterId) || this.blocked() || this.isOwner(matterId)) return false;
     const known = this.d.db.get<{ history_cursor: number }>(`SELECT history_cursor FROM relay_matters WHERE matter_id = ? AND known = 1`, [matterId]);
     if (!known) return this.removedFrom(matterId);
     const last = this.probedAt.get(matterId) ?? 0;
@@ -244,6 +322,8 @@ export class ShareRelaySync {
       return false;
     } catch (e) {
       if (e instanceof RelayError && e.code === "not_reader" && !this.isOwner(matterId)) this.markRemoved(matterId);
+      // 第 74 批（D-320）：中继说已删除——核验删除声明（D-330）
+      if (e instanceof RelayError && e.code === "matter_deleted") this.markDeleted(matterId, e.statement);
       return this.removedFrom(matterId);
     }
   }
@@ -286,15 +366,19 @@ export class ShareRelaySync {
       let code = `http_${r.status}`;
       let gen: number | null = null;
       let instance: string | null = null;
+      let statement: string | null = null;
       try {
         const j = JSON.parse(r.body);
         if (typeof j?.error === "string" && /^[a-z0-9_]{1,60}$/.test(j.error)) code = j.error;
         if (Number.isSafeInteger(j?.gen) && j.gen >= 0) gen = j.gen;
         if (typeof j?.instance === "string" && /^[0-9a-f]{24}$/.test(j.instance)) instance = j.instance;
+        if (code === "matter_deleted" && typeof j?.statement === "string" && j.statement.length <= DELETE_STATEMENT_MAX) statement = j.statement;
       } catch {
         // 不是 JSON：按状态码
       }
-      throw new RelayError(code, gen, instance);
+      const err = new RelayError(code, gen, instance);
+      err.statement = statement;
+      throw err;
     }
     if (r.body_b64 !== undefined) return { json: null, bytes: Buffer.from(r.body_b64, "base64") };
     try {
@@ -389,6 +473,12 @@ export class ShareRelaySync {
     const why = this.blocked();
     if (why) return this.empty(why);
     const report = this.empty();
+    // 第 74 批（D-320）：排队中的“删除中软上的副本”先试
+    try {
+      await this.retryRemoteDeletes(force);
+    } catch {
+      // 下一轮再试
+    }
     try {
       const ex = syncExport(this.d, {
         shareDir: this.outbox,
@@ -433,8 +523,8 @@ export class ShareRelaySync {
       }
       const mid = seg.header.matter_id;
       const sid = seg.header.segment_id;
-      // 第 73 批（P2-2）：已被负责人移出的事项不再发出（中继也不会收），段丢弃、不再无限重试
-      if (this.removedFrom(mid)) {
+      // 第 73 批（P2-2）：已被负责人移出的事项不再发出（中继也不会收），段丢弃、不再无限重试；第 74 批：负责人已删除的同样
+      if (this.removedFrom(mid) || this.deletedByOwner(mid)) {
         rmSync(c.path, { force: true });
         this.d.db.run(`DELETE FROM relay_outbox WHERE segment_id = ?`, [sid]);
         report.dropped += 1;
@@ -525,6 +615,7 @@ export class ShareRelaySync {
         report.uploaded += 1;
         // 登记回复带的重置代数变大：本机上一次登记之后中继上的事项被重置过——这一段登记成了新事项的第一段，本机写入的全量重发
         this.noteMatter(mid, { uploaded: true, controller: committed.json?.controller });
+        this.clearCopyMissing(mid);
       } catch (e) {
         const code = e instanceof RelayError ? e.code : "relay_push_failed";
         // 中继上的事项在本机上次收发之后被重置过：按重置处理（本机写入的全量重发、非负责人重新等负责人登记），不算错误
@@ -537,7 +628,20 @@ export class ShareRelaySync {
           this.checkInstance(e.instance);
           break;
         }
-        report.errors.push(code);
+        // 第 74 批（D-320）：负责人已删除这个事项（删除声明核验通过）——记下、这一段丢弃、不再重试；
+        // D-330：声明核验不过或没有——“异常删除”，这一段留着按可恢复退避（运营 7 天内恢复后接着发）
+        let failure = code;
+        if (code === "matter_deleted") {
+          if (this.markDeleted(mid, e instanceof RelayError ? e.statement : null)) {
+            rmSync(c.path, { force: true });
+            this.d.db.run(`DELETE FROM relay_outbox WHERE segment_id = ?`, [sid]);
+            report.errors.push("matter_deleted_by_owner");
+            report.dropped += 1;
+            continue;
+          }
+          failure = RELAY_COPY_MISSING;
+        }
+        report.errors.push(failure);
         if (transportFailure(code)) break;
         if (code === "matter_purged") {
           rmSync(c.path, { force: true });
@@ -599,12 +703,12 @@ export class ShareRelaySync {
         }
         const attempts = (st?.attempts ?? 0) + 1;
         // 等负责人的纪元先到：多次仍不到即标卡住并如实显示（第二轮复核 S11B-19：非控制成员的轮换永远等不到）
-        const recoverable = recoverablePush(code) && !(code === "epoch_not_established" && attempts >= 8);
+        const recoverable = recoverablePush(failure) && !(failure === "epoch_not_established" && attempts >= 8);
         const next = this.iso(this.now() + (recoverable ? Math.min(60_000 * 2 ** (attempts - 1), 3600_000) : 6 * 3600_000));
         this.d.db.run(
           `INSERT INTO relay_outbox (segment_id, matter_id, state, attempts, next_at, last_error, updated_at) VALUES (?,?,?,?,?,?,?)
            ON CONFLICT(segment_id) DO UPDATE SET state = excluded.state, attempts = excluded.attempts, next_at = excluded.next_at, last_error = excluded.last_error, updated_at = excluded.updated_at`,
-          [sid, mid, recoverable ? "retry" : "stuck", attempts, next, code, this.iso()],
+          [sid, mid, recoverable ? "retry" : "stuck", attempts, next, failure, this.iso()],
         );
       }
     }
@@ -767,6 +871,10 @@ export class ShareRelaySync {
       `SELECT matter_id, history_cursor, history_attempts FROM relay_matters WHERE history_state != 'done' AND (history_next_at IS NULL OR history_next_at <= ?)`,
       [this.iso()],
     )) {
+      if (this.deletedByOwner(m.matter_id)) {
+        this.d.db.run(`UPDATE relay_matters SET history_state = 'done' WHERE matter_id = ?`, [m.matter_id]);
+        continue;
+      }
       if (!MATTER_ID_RE.test(m.matter_id)) {
         this.d.db.run(`DELETE FROM relay_matters WHERE matter_id = ? AND uploaded_at IS NULL`, [m.matter_id]);
         continue;
@@ -776,10 +884,16 @@ export class ShareRelaySync {
       } catch (e) {
         const code = e instanceof RelayError ? e.code : "relay_history_failed";
         if (transportFailure(code)) throw e;
+        // 第 74 批（D-320）：负责人已删除（删除声明核验通过）——不再取这个事项（不算错误）；D-330：核验不过按“异常删除”退避再查
+        let failure = code;
+        if (code === "matter_deleted") {
+          if (this.markDeleted(m.matter_id, e instanceof RelayError ? e.statement : null)) continue;
+          failure = RELAY_COPY_MISSING;
+        }
         // 中继上没有该事项：重置代数变大才是运营重置（本机写入的全量重发）；否则是负责人还没登记（含本机首次登记之前），
         // 按退避再查，不清水位（第四轮复核 S11B-37/S11A-37）
         if (code === "matter_unknown" && e instanceof RelayError && this.noteGen(m.matter_id, e.gen)) continue;
-        if (code !== "matter_unknown") report.errors.push(code);
+        if (failure !== "matter_unknown") report.errors.push(failure);
         const attempts = m.history_attempts + 1;
         this.d.db.run(`UPDATE relay_matters SET history_state = 'denied', history_attempts = ?, history_next_at = ? WHERE matter_id = ?`, [
           attempts,
@@ -803,6 +917,7 @@ export class ShareRelaySync {
       this.d.db.run(`UPDATE relay_matters SET history_cursor = ? WHERE matter_id = ?`, [cursor, mid]);
       if (res.json?.more !== true) {
         this.d.db.run(`UPDATE relay_matters SET history_state = 'done', history_attempts = 0, history_next_at = NULL WHERE matter_id = ?`, [mid]);
+        this.clearCopyMissing(mid);
         return;
       }
     }
@@ -816,7 +931,13 @@ export class ShareRelaySync {
       if (!(e instanceof RelayError) || transportFailure(e.code)) throw e;
       const sid = String((item as { segment_id?: unknown })?.segment_id ?? "");
       const mid = String((item as { matter_id?: unknown })?.matter_id ?? "");
-      report.errors.push(e.code);
+      // 第 74 批（D-320）：负责人已删除（删除声明核验通过）——不排队重试；D-330：核验不过按“异常删除”排队退避
+      let failure = e.code;
+      if (e.code === "matter_deleted" && MATTER_ID_RE.test(mid)) {
+        if (this.markDeleted(mid, e.statement)) return;
+        failure = RELAY_COPY_MISSING;
+      }
+      report.errors.push(failure);
       if (!SEGMENT_ID_RE.test(sid) || !MATTER_ID_RE.test(mid)) return;
       if ((this.d.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM relay_retry`, [])?.n ?? 0) >= RELAY_RETRY_MAX_ROWS) {
         report.dropped += 1;
@@ -826,7 +947,7 @@ export class ShareRelaySync {
       this.d.db.run(
         `INSERT INTO relay_retry (segment_id, matter_id, item_json, attempts, first_at, next_at, last_error) VALUES (?,?,?,1,?,?,?)
          ON CONFLICT(segment_id) DO NOTHING`,
-        [sid, mid, JSON.stringify(item), this.iso(at), this.iso(at + 60_000), e.code],
+        [sid, mid, JSON.stringify(item), this.iso(at), this.iso(at + 60_000), failure],
       );
     }
   }
@@ -843,6 +964,14 @@ export class ShareRelaySync {
         this.d.db.run(`DELETE FROM relay_retry WHERE segment_id = ?`, [r.segment_id]);
       } catch (e) {
         if (!(e instanceof RelayError) || transportFailure(e.code)) throw e;
+        // 第 74 批（D-320）：负责人已删除（删除声明核验通过）——这一条不再重试；D-330：核验不过照常退避
+        if (e.code === "matter_deleted") {
+          const mid = String((JSON.parse(r.item_json) as { matter_id?: unknown })?.matter_id ?? "");
+          if (MATTER_ID_RE.test(mid) && this.markDeleted(mid, e.statement)) {
+            this.d.db.run(`DELETE FROM relay_retry WHERE segment_id = ?`, [r.segment_id]);
+            continue;
+          }
+        }
         report.errors.push(e.code);
         if (at - Date.parse(r.first_at) > RELAY_RETRY_GIVE_UP_MS) {
           this.d.db.run(`DELETE FROM relay_retry WHERE segment_id = ?`, [r.segment_id]);
@@ -897,8 +1026,8 @@ export class ShareRelaySync {
     if (dev === this.own) return false;
     if (this.d.db.get(`SELECT 1 AS x FROM sync_segments_seen WHERE segment_id = ?`, [sid])) return false;
     if (this.d.db.get(`SELECT 1 AS x FROM relay_unreadable WHERE segment_id = ?`, [sid])) return false;
-    // 本机已删除的事项：不再取回（否则密钥包裹与内容回到本机）
-    if (this.lifecycle(mid) === "purged") return false;
+    // 本机已删除的事项：不再取回（否则密钥包裹与内容回到本机）；第 74 批：负责人已删除的同样不取
+    if (this.lifecycle(mid) === "purged" || this.deletedByOwner(mid)) return false;
     if (existsSync(join(this.inbox, this.d.tenantId, "segments", dev, `${sid}.seg`))) return false;
     if (existsSync(join(this.stageOf(sid), this.d.tenantId, "segments", dev, `${sid}.seg`))) return false;
     const usage = this.inboxUsage();
@@ -1000,6 +1129,7 @@ export class ShareRelaySync {
       }
       const stage = this.stageOf(sid);
       let failure: string | null = null;
+      let statement: string | null = null;
       for (const r of rows) {
         if (r.t !== RELAY_BLOB_TABLE) continue;
         try {
@@ -1008,8 +1138,20 @@ export class ShareRelaySync {
           const code = e instanceof RelayError ? e.code : "relay_blob_failed";
           if (transportFailure(code)) throw e;
           failure = code;
+          statement = e instanceof RelayError ? e.statement : null;
           break;
         }
+      }
+      // 第 74 批（D-320）：负责人已删除（删除声明核验通过）——收件与暂存一并丢掉；D-330：核验不过按“异常删除”照常退避
+      if (failure === "matter_deleted") {
+        if (this.markDeleted(seg.header.matter_id, statement)) {
+          rmSync(c.path, { force: true });
+          rmSync(stage, { recursive: true, force: true });
+          this.d.db.run(`DELETE FROM relay_blob_wait WHERE segment_id = ?`, [sid]);
+          report.dropped += 1;
+          continue;
+        }
+        failure = RELAY_COPY_MISSING;
       }
       if (failure) {
         report.errors.push(failure);
@@ -1101,32 +1243,48 @@ export class ShareRelaySync {
     const ready = this.readySegments();
     const before = new Map<string, number>();
     for (const r of ready) if (!before.has(r.seg.header.matter_id)) before.set(r.seg.header.matter_id, this.myEpochs(r.seg.header.matter_id)?.max ?? 0);
-    for (const r of ready) {
-      // 首次收到的事项只从中继上的控制成员签发的段引导（第三轮复核 S11A-29；控制成员由取历史得知，未知前先延后）
-      const res = syncImport(this.d, {
-        shareDir: r.dir,
-        bootstrapController: (mid) => this.d.db.get<{ controller: string | null }>(`SELECT controller FROM relay_matters WHERE matter_id = ?`, [mid])?.controller ?? null,
-      });
-      report.applied += res.segmentsApplied;
-      const x = res.dispositions.find((d) => d.segment_id === r.sid);
-      if (x?.outcome === "no_key") {
-        // 摄取时仍解不开（理论上不发生）：退回收件目录
-        const back = join(this.inbox, this.d.tenantId, "segments", r.seg.header.device_id, `${r.sid}.seg`);
-        mkdirSync(dirname(back), { recursive: true });
-        renameSync(r.path, back);
+    const hold = (r: (typeof ready)[number]) => {
+      // 摄取中途出错（依赖的行还没到等）：留着下次再试，30 天后丢弃
+      report.held += 1;
+      if (this.now() - statSync(r.path).mtimeMs > RELAY_HOLD_MS) {
         rmSync(r.dir, { recursive: true, force: true });
-        continue;
+        report.dropped += 1;
       }
-      if (x?.outcome === "deferred") {
-        // 摄取中途出错（依赖的行还没到等）：留着下次再试，30 天后丢弃
-        report.held += 1;
-        if (this.now() - statSync(r.path).mtimeMs > RELAY_HOLD_MS) {
+    };
+    // 第 74 批：本轮延后的段（依赖同一轮里排在后面的另一台电脑的段，例如同事的签发先于甲的成果到达）在本轮有段收下之后再试一次，
+    // 不必等下一个同步周期
+    let queue = ready;
+    for (let pass = 0; pass < 2 && queue.length > 0; pass++) {
+      const appliedBefore = report.applied;
+      const again: typeof ready = [];
+      for (const r of queue) {
+        // 首次收到的事项只从中继上的控制成员签发的段引导（第三轮复核 S11A-29；控制成员由取历史得知，未知前先延后）
+        const res = syncImport(this.d, {
+          shareDir: r.dir,
+          bootstrapController: (mid) => this.d.db.get<{ controller: string | null }>(`SELECT controller FROM relay_matters WHERE matter_id = ?`, [mid])?.controller ?? null,
+        });
+        report.applied += res.segmentsApplied;
+        const x = res.dispositions.find((d) => d.segment_id === r.sid);
+        if (x?.outcome === "no_key") {
+          // 摄取时仍解不开（理论上不发生）：退回收件目录
+          const back = join(this.inbox, this.d.tenantId, "segments", r.seg.header.device_id, `${r.sid}.seg`);
+          mkdirSync(dirname(back), { recursive: true });
+          renameSync(r.path, back);
           rmSync(r.dir, { recursive: true, force: true });
-          report.dropped += 1;
+          continue;
         }
-        continue;
+        if (x?.outcome === "deferred") {
+          if (pass === 0) again.push(r);
+          else hold(r);
+          continue;
+        }
+        rmSync(r.dir, { recursive: true, force: true });
       }
-      rmSync(r.dir, { recursive: true, force: true });
+      if (pass === 0 && report.applied === appliedBefore) {
+        for (const r of again) hold(r);
+        break;
+      }
+      queue = again;
     }
     // 本机新得到面向自己的包裹（新纪元，或被移出后又加回）：该事项重取全部历史（复核 S11B-05）
     for (const [mid, prevMax] of before) {
@@ -1217,6 +1375,133 @@ export class ShareRelaySync {
     }
   }
 
+  // ─── 第 74 批（D-320）：负责人删除团队共享事项后，删掉中软上的副本 ───
+  // 只在本机已擦除（lifecycle = purged）之后调用（先本机擦除、后删中继）；只有中继上的控制成员能删（中继核对）。
+  // 没删成（连不上、同步暂停、凭据等）记进 relay_kv `rdel:<事项>` 排队，发件循环里按退避重试（1 分钟起翻倍、至多 6 小时，不放弃）；
+  // 有了结果（删掉了 / 中软上本来没有 / 同步管理在别人那里）回调 onRemoteDelete，内核据此补发删除回执。
+
+  private queuedDelete(matterId: string): { first_at?: string; attempts?: number; statement?: string } | null {
+    try {
+      return JSON.parse(this.kv(`rdel:${matterId}`) ?? "null") as { first_at?: string; attempts?: number; statement?: string } | null;
+    } catch {
+      return null;
+    }
+  }
+
+  private queueRemoteDelete(matterId: string, error: string, statement: string | null): void {
+    const prev = this.queuedDelete(matterId);
+    const attempts = (prev?.attempts ?? 0) + 1;
+    // 删除声明随排队记录保存（事项已擦除、成员链已删，重试时重签不出来；声明只有编号、证书与签名，不含内容）
+    const st = statement ?? prev?.statement ?? null;
+    this.setKv(
+      `rdel:${matterId}`,
+      JSON.stringify({ first_at: prev?.first_at ?? this.iso(), attempts, next_at: this.iso(this.now() + Math.min(60_000 * 2 ** (attempts - 1), 6 * 3600_000)), last_error: error.slice(0, 60), ...(st ? { statement: st } : {}) }),
+    );
+  }
+
+  /** 这个事项删除后，中软上的副本还在排队删除（没删成，会自动重试）。 */
+  remoteDeletePending(matterId: string): boolean {
+    return !!this.kv(`rdel:${matterId}`);
+  }
+
+  /**
+   * 删掉中软上的副本（一次）；结果见 RemoteDeleteResult。没删成即排队。
+   * statement：负责人设备签名的删除声明（member-log deleteStatementOf，须在本机擦除之前签好）；重试时取排队记录里存的那份。
+   * 第 74 批（D-330）：中继按 7 天软删除；经“接手”得到控制的 7 天内删不了（delete_cooldown，排队到期后自动删）；
+   * 中继答“没有这个事项”（新中继不会这样答，只有异常时）按没删成排队，不当作“中软上没有”（复核 SR-P2-1）。
+   */
+  async deleteRemote(matterId: string, statement: string | null = null): Promise<RemoteDeleteResult> {
+    if (!MATTER_ID_RE.test(matterId)) throw new Error("matter_invalid");
+    // 先本机擦除、后删中继：本机还没删除的事项不发
+    if (this.lifecycle(matterId) !== "purged") throw new Error("matter_not_purged");
+    const stmt = statement ?? this.queuedDelete(matterId)?.statement ?? null;
+    const done = (r: RemoteDeleteResult): RemoteDeleteResult => {
+      this.d.db.run(`DELETE FROM relay_kv WHERE k = ?`, [`rdel:${matterId}`]);
+      this.d.onRemoteDelete?.(matterId, r);
+      return r;
+    };
+    const why = this.blocked();
+    if (why) {
+      this.queueRemoteDelete(matterId, why, stmt);
+      return { outcome: "pending", error: why };
+    }
+    // 没有删除声明（不应出现：删除时签不出来）——不发，排队并如实显示
+    if (!stmt) {
+      this.queueRemoteDelete(matterId, "statement_missing", null);
+      return { outcome: "pending", error: "statement_missing" };
+    }
+    let code = "relay_delete_failed";
+    let controller: string | null = null;
+    try {
+      const credential = await this.token();
+      const r = await this.d.relay({ step: "delete", credential, matter_id: matterId, statement: stmt });
+      if (!r.ok) code = r.reason;
+      else {
+        if (r.status === 401) this.cred = null;
+        let j: any = null;
+        try {
+          j = JSON.parse(r.body);
+        } catch {
+          j = null;
+        }
+        if (r.status === 200 && j?.deleted === true) {
+          const at = typeof j.at === "string" ? j.at : this.iso();
+          // D-330 第 4 条：中软上没有登记过这个事项——中继照样留下了删除标记
+          return done(j.registered === false ? { outcome: "absent", at } : { outcome: "deleted", at, already: j.existed === true });
+        }
+        code = typeof j?.error === "string" && /^[a-z0-9_]{1,60}$/.test(j.error) ? j.error : `http_${r.status}`;
+        if (typeof j?.controller === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(j.controller)) controller = j.controller;
+      }
+    } catch (e) {
+      code = e instanceof RelayError ? e.code : "relay_delete_failed";
+    }
+    // 别人（另一位负责人）已经删过：中继上就是删除状态
+    if (code === "matter_deleted") return done({ outcome: "deleted", at: this.iso(), already: true });
+    // 同步管理不在本人：记下中继告知的控制成员，由他删除
+    if (code === "not_controller") {
+      if (controller) this.d.db.run(`UPDATE relay_matters SET controller = ? WHERE matter_id = ?`, [controller, matterId]);
+      return done({ outcome: "not_controller", controller: controller ?? this.controllerOf(matterId) });
+    }
+    this.queueRemoteDelete(matterId, code, stmt);
+    return { outcome: "pending", error: code };
+  }
+
+  /** 到期的排队删除再试一次（发件循环里；手动“立即同步”不等退避）。 */
+  private async retryRemoteDeletes(force: boolean): Promise<void> {
+    for (const row of this.d.db.all<{ k: string; v: string }>(`SELECT k, v FROM relay_kv WHERE k LIKE 'rdel:%' ORDER BY k LIMIT 50`, [])) {
+      const mid = row.k.slice("rdel:".length);
+      let next = "";
+      try {
+        next = String((JSON.parse(row.v) as { next_at?: unknown }).next_at ?? "");
+      } catch {
+        next = "";
+      }
+      if (!force && next && next > this.iso()) continue;
+      if (!MATTER_ID_RE.test(mid) || this.lifecycle(mid) !== "purged") {
+        this.d.db.run(`DELETE FROM relay_kv WHERE k = ?`, [row.k]);
+        continue;
+      }
+      const r = await this.deleteRemote(mid).catch(() => null);
+      // 连不上就不再试别的（下一轮再说）
+      if (r?.outcome === "pending" && transportFailure(r.error)) break;
+    }
+  }
+
+  /**
+   * 第 74 批（D-315）：接手控制——当前控制成员已离开团队（控制面签名订阅的离开名单）或他的电脑全部吊销时，经闸门调用中继的接手接口，
+   * 成功后记下本人为控制成员（本机随之是这个事项的处置者：补包裹、轮换恢复）。回复丢失原样重试：中继对已是控制成员的调用者回成功。
+   * 失败抛出中继或闸门的原因代码（旧中继没有这条接口：not_found）。
+   */
+  async claimControl(matterId: string): Promise<{ controller: string; previous: string | null }> {
+    const why = this.blocked();
+    if (why) throw new RelayError(why);
+    const gen = this.d.db.get<{ gen: number }>(`SELECT gen FROM relay_matters WHERE matter_id = ?`, [matterId])?.gen ?? 0;
+    const r = await this.call({ step: "control_claim", matter_id: matterId, gen, instance: this.kv("instance") ?? "" });
+    const controller = String(r.json?.controller ?? "");
+    this.noteMatter(matterId, { known: true, controller });
+    return { controller, previous: typeof r.json?.previous === "string" ? r.json.previous : null };
+  }
+
   /** 重新取该事项的历史（第 12 批“本机重新引导该事项”之后）。 */
   refetchHistory(matterId: string): void {
     this.d.db.run(`UPDATE relay_matters SET history_state = 'pending', history_cursor = 0, history_next_at = NULL, history_attempts = 0 WHERE matter_id = ?`, [matterId]);
@@ -1246,6 +1531,7 @@ export class ShareRelaySync {
     const stuck = this.d.db.all<{ matter_id: string; last_error: string }>(`SELECT matter_id, last_error FROM relay_outbox WHERE state = 'stuck'`, []);
     const waitingBlob = this.d.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM relay_blob_wait`, [])?.n ?? 0;
     const inboxFiles = countSeg(this.inbox);
+    const policyFallback = !this.d.allowed() && !this.d.relayExplicitlyOff?.();
     return {
       blocked: this.blocked(),
       configured: this.d.configured(),
@@ -1254,8 +1540,15 @@ export class ShareRelaySync {
       credential_error: this.credFailCode,
       // 第 73 批（P2-2）：本机已被负责人移出、停止发出的事项数
       removed_matters: this.d.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM relay_kv WHERE k LIKE 'removed:%'`, [])?.n ?? 0,
+      // 第 74 批（D-320）：负责人已删除、本机停止同步的事项数；这台电脑删除后中软上的副本还在排队删除的事项数
+      deleted_by_owner: this.d.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM relay_kv WHERE k LIKE 'deleted:%'`, [])?.n ?? 0,
+      // 第 74 批（D-330）：中继说已删除、但删除声明核验不过或没有的事项数（“中软上的副本被异常删除（原因未确认）”）
+      relay_copy_missing: this.d.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM relay_kv WHERE k LIKE 'delwarn:%' AND substr(k, 9) NOT IN (SELECT substr(k, 9) FROM relay_kv WHERE k LIKE 'deleted:%')`, [])?.n ?? 0,
+      remote_delete_pending: this.d.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM relay_kv WHERE k LIKE 'rdel:%'`, [])?.n ?? 0,
       // 策略回退（过期、认不出、没收到）而不是律所关闭（第六轮复核 S11B-51c）
-      policy_fallback: !this.d.allowed() && !this.d.relayExplicitlyOff?.(),
+      policy_fallback: policyFallback,
+      // 第 74 批（D-319，A7 K-1）：回退的原因——过期（expired，要管理员续期）与“没收到 / 签名人不足 / 软件太旧”分开说；没回退为 null
+      policy_fallback_reason: policyFallback ? (this.d.policyFallbackReason?.() ?? null) : null,
       // 团队同步的持久告警（两种介质；第六轮复核 S11A-51/52）
       alerts: syncAlertsView(this.d.db, this.own),
       push_last_ok_at: this.kv("push_last_ok_at"),

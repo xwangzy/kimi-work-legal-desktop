@@ -90,6 +90,11 @@
 .mm-title { display: flex; align-items: center; gap: var(--sp-2); margin: 0; }
 .mm-add { display: inline-flex; align-items: center; gap: 4px; }
 .mm-add svg { width: 14px; height: 14px; }
+/* 第 74 批（D-314）：右上“⋯ → 把负责人交给…” */
+.mm-head-acts { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.mm-more-wrap { position: relative; display: inline-flex; }
+.mm-more-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 60; width: 248px; }
+.mm-xfer-field { display: flex; flex-direction: column; gap: var(--sp-1); margin-bottom: var(--sp-3); }
 .mm-lead { display: flex; align-items: flex-start; gap: var(--sp-2); margin: 0 0 var(--sp-3); font-size: var(--fs-caption); color: var(--text-secondary); line-height: 1.6; }
 .mm-lead svg { flex: none; width: 14px; height: 14px; margin-top: 3px; }
 .mm-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--sp-2); margin: 0 0 var(--sp-3); padding: 8px 12px; border: 1px solid var(--border-subtle); border-radius: var(--r-sm); background: var(--bg-subtle); font-size: var(--fs-caption); color: var(--text-primary); line-height: 1.6; }
@@ -106,7 +111,7 @@
 @keyframes lite-toast-in { from { opacity: 0; transform: translateY(-2px); } to { opacity: 1; transform: none; } }
 .mm-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border-subtle); }
 .mm-row { padding: 10px 0; border-bottom: 1px solid var(--border-subtle); }
-.mm-main { display: grid; grid-template-columns: minmax(0, 1fr) 132px minmax(72px, auto); align-items: center; gap: var(--sp-3); }
+.mm-main { display: grid; grid-template-columns: minmax(0, 1fr) 172px minmax(72px, auto); align-items: center; gap: var(--sp-3); }
 .mm-who .tm-who-text { row-gap: 2px; }
 .mm-name { font-size: var(--fs-body); color: var(--text-primary); font-weight: var(--fw-medium); }
 .mm-row.is-off .mm-name { color: var(--text-secondary); font-weight: var(--fw-regular); }
@@ -164,3 +169,23 @@
 /* 11d：确认框要点不再按“均分”折行（会把括号拆行、看着像手动换行，960 / Windows 还会二次折行）——回到 styles.css 的 pretty，句子写短 */
 /* 被移出灰条里的“从我的电脑移除…”不折行（960 实拍折成两行） */
 .removed-me-note .btn-link { flex: none; white-space: nowrap; }
+
+/* 第 74 批（D-324）：共享依据——与客户授权同一种选择卡（单列，说法较长）；边界四句用次要字；数据去向记录页“同事之间同步”一段沿用授权卡的灰底列表 */
+.share-basis { display: flex; flex-direction: column; gap: var(--sp-2); }
+.share-basis .authz-kinds { grid-template-columns: 1fr; }
+.share-basis-k { font-size: var(--fs-caption); color: var(--text-label); }
+.share-basis-req { margin-left: 6px; font-size: var(--fs-xs); color: var(--text-secondary); }
+.share-basis-compact .authz-kind { padding: var(--sp-2) var(--sp-3); }
+.share-basis-lines { font-size: var(--fs-caption); line-height: 1.65; color: var(--text-secondary); }
+.share-sync { margin: 0 0 var(--sp-3); }
+.share-sync .btn-link { padding: 0; font-size: inherit; }
+.share-basis-note .btn-link { padding: 0; font-size: inherit; }
+/* 第 74 批 FX9（设计评分 P3）：负责人交接进行中——信息色；文字在左、按钮在右垂直居中；对方已离开时作废（警示色图标） */
+.mm-transfer { flex-wrap: nowrap; align-items: center; }
+.mm-transfer > svg { flex: none; width: 16px; height: 16px; color: var(--status-info-text); }
+.mm-transfer.is-void > svg { color: var(--status-warning-text); }
+.mm-transfer-text { flex: 1; min-width: 0; }
+.mm-transfer-acts { flex: none; display: inline-flex; align-items: center; gap: var(--sp-2); }
+@media (max-width: 1000px) { .mm-transfer { flex-wrap: wrap; } .mm-transfer-acts { margin-left: 24px; } }
+/* 第 74 批 FX9（设计评分 P4-2）：事项成员计数旁写“n 人在用 · m 人已离开” */
+.mm-count-off { margin-left: var(--sp-2); font-size: var(--fs-caption); font-weight: var(--fw-regular); color: var(--text-secondary); }

@@ -13,6 +13,12 @@
     "artifact_payloads": [
       7
     ],
+    "artifact_review_events": [
+      7
+    ],
+    "artifact_review_state": [
+      7
+    ],
     "artifact_versions": [
       7
     ],
@@ -89,6 +95,9 @@
     "evidence_anchors": [
       7
     ],
+    "fact_sync_state": [
+      23
+    ],
     "firm_connectors": [
       25
     ],
@@ -99,6 +108,9 @@
       20
     ],
     "firm_policies": [
+      25
+    ],
+    "firm_policy_expired_seen": [
       25
     ],
     "firm_template_clauses": [
@@ -122,6 +134,9 @@
     "key_epochs": [
       20
     ],
+    "matter_ai_authorizations": [
+      26
+    ],
     "matter_facts": [
       7
     ],
@@ -140,6 +155,9 @@
     "matter_review_rules": [
       7
     ],
+    "matter_share_basis": [
+      26
+    ],
     "matter_suspect_reviews": [
       3
     ],
@@ -149,7 +167,19 @@
     "matter_token_conflicts": [
       3
     ],
+    "matter_token_history": [
+      3
+    ],
+    "matter_token_history_keys": [
+      3
+    ],
     "matter_token_keys": [
+      3
+    ],
+    "matter_token_rejects": [
+      3
+    ],
+    "matter_token_sync_state": [
       3
     ],
     "matter_tokens": [
@@ -185,8 +215,14 @@
     "missing_synonyms": [
       7
     ],
+    "model_prefs": [
+      19
+    ],
     "node_tasks": [
       26
+    ],
+    "notify_prefs": [
+      19
     ],
     "parse_pages": [
       2
@@ -251,10 +287,10 @@
     "review_tables": [
       7
     ],
-    "risk_cards": [
+    "revise_submissions": [
       7
     ],
-    "revise_submissions": [
+    "risk_cards": [
       7
     ],
     "run_events": [
@@ -322,9 +358,6 @@
     ],
     "users": [
       26
-    ],
-    "model_prefs": [
-      19
     ]
   }
 }

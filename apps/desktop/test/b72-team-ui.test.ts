@@ -31,7 +31,7 @@ import {
 } from "../src/lib/workspace.ts";
 import { dayTime } from "../src/lib/labels.ts";
 import { auditResultShort, auditRunText, auditSentence, mergeAuditRuns } from "../src/lib/firm-usage.ts";
-import { adminErrorText, devicesCell, JOIN_FOOT, MEMBER_DEVICE_POLICY, upgradeErrorText, twelveDigits, memberActions, memberMenu, memberStatus, removeLines, sameCheckCode, seatSummary, splitInvites, upgradeTitle, type TeamMemberRow } from "../src/lib/team-admin.ts";
+import { adminErrorText, devicesCell, JOIN_FOOT, MEMBER_DEVICE_POLICY, upgradeErrorText, twelveDigits, memberActions, memberMenu, memberStatus, removeDetails, removeLines, sameCheckCode, seatSummary, splitInvites, upgradeTitle, type TeamMemberRow } from "../src/lib/team-admin.ts";
 import { deviceLimitOf, switchOutcome, waitForProfileSwitch } from "../src/lib/account-switch.ts";
 
 const src = (p: string) => readFileSync(fileURLToPath(new URL(`../src/${p}`, import.meta.url)), "utf8");
@@ -104,7 +104,8 @@ test("危险操作的后果写清（D-305）：升级四件事（不可撤回在
   assert.match(lv.join(""), /重新启用，或重新邀请/, "C12：与列表里的“重新启用”同一口径");
   assert.match(lv.join(""), /切到「王律师的工作室」/);
   assert.match(lv.join(""), /不能自己撤回/);
-  const rm = removeLines("张律师");
+  // 第 74 批 FX9（P6）：三条短句 + 折叠的细节（removeDetails）
+  const rm = [...removeLines("张律师"), ...removeDetails()];
   assert.match(rm.join(""), /2 分钟内退出这个团队/);
   assert.match(rm.join(""), /管理员也看不到/);
   assert.match(rm.join(""), /离所交接/);
@@ -136,6 +137,11 @@ test("成员行（管理员）：状态、电脑数、可用操作——不能�
   assert.deepEqual(memberActions(m({ aid: "acc_me" }), "acc_me"), { role: true, seat: "assign", disable: false, enable: false, remove: false }, "自己");
   assert.deepEqual(memberActions(m({ status: "disabled", disabled_by: "platform" }), "acc_me"), { role: false, seat: null, disable: false, enable: false, remove: false });
   assert.equal(memberActions(m({ status: "disabled", disabled_by: "team" }), "acc_me").enable, true);
+  // 第 74 批 FX3：本人退出的不能“重新启用”（云端 409 left_requires_invite，要回来请重新邀请）；被移出、停用的照旧可启用
+  assert.equal(memberActions(m({ status: "disabled", disabled_by: "team", disabled_kind: "left" }), "acc_me").enable, false);
+  assert.equal(memberActions(m({ status: "disabled", disabled_by: "team", disabled_kind: "removed" }), "acc_me").enable, true);
+  assert.equal(memberActions(m({ status: "disabled", disabled_by: "team", disabled_kind: "disabled" }), "acc_me").enable, true);
+  assert.deepEqual(memberMenu(memberActions(m({ status: "disabled", disabled_by: "team", disabled_kind: "left" }), "acc_me")).map((x) => x.key), [], "退出的成员行没有“重新启用”");
   assert.equal(seatSummary({ total: 5, used: 3 }), "席位（AI 使用名额）3 / 5 已分配，空 2 个", "管理员层说“席位”，首次出现括注");
   assert.equal(seatSummary({ total: 3, used: 3 }), "席位（AI 使用名额）3 / 3 已分配，已满");
   // C12：停用 / 移出 / 退出分开（云端 disabled_kind）；旧云端没有字段时如实合写
@@ -161,6 +167,7 @@ test("错误人话：内核已映射的原样用；内核没映射的原因码�
   assert.match(teamErrorText(e("no_other_workspace")), /唯一的工作空间/);
   assert.equal(teamErrorText(e("invite_invalid", "邀请码不正确、已过期或已被使用：请向团队管理员重新获取")), "邀请码不正确、已过期或已被使用：请向团队管理员重新获取");
   assert.match(adminErrorText(e("seats_full")), /席位已用满/);
+  assert.equal(adminErrorText(e("left_requires_invite")), "他是自己退出的：请重新邀请他加入");
   assert.match(adminErrorText(e("cannot_remove_self")), /退出团队/);
   assert.match(adminErrorText(e("no_other_workspace")), /唯一的工作空间/, "管理员层也认律师层的补充");
   assert.equal(teamErrorText({}), "没有完成，请稍后重试");
@@ -253,10 +260,10 @@ test("接线：团队共享提示、范本库名称、团队管理的危险操�
   assert.match(a, /ask\?\.kind === "release"[\s\S]{0,600}className="btn-primary btn-sm"/);
   // 第二轮评分：停用可逆，不用危险红；危险红只给移出
   assert.match(a, /ask\?\.kind === "disable"[\s\S]{0,900}className="btn-primary btn-sm"/);
-  assert.match(a, /ask\?\.kind === "remove"[\s\S]{0,1400}className="btn-danger-solid btn-sm"/);
+  assert.match(a, /ask\?\.kind === "remove"[\s\S]{0,2600}className="btn-danger-solid btn-sm"/);
   assert.match(a, /\{dueLabel\(x\.expires_at\)\} 前有效/, "C10 第 4 条：日期通用写法");
   assert.match(a, /<ConfirmButton label="撤回"/);
-  assert.match(a, /disabled=\{!ask\.ack \|\| busy !== null\} onClick=\{\(\) => void run\(`rm-/, "移出要勾选“已交接完”");
+  assert.match(a, /disabled=\{\(needAck && !ask\.ack\) \|\| busy !== null\} onClick=\{\(\) => void run\(`rm-/, "移出要勾选“已交接完”");
   assert.match(a, /事项内容只在成员自己的电脑上，这里只管谁能用、能用几台。/, "C10 第 5 条：一行");
   assert.match(a, /if \(data && data\.supported === false\) return canEdit \? <MembersAdmin \/> : null;/, "旧云端退回原成员页");
   assert.match(a, /只显示这一次/);
@@ -281,7 +288,7 @@ test("评分第一轮：日期通用写法、被移出后的一次性提示、�
   assert.equal(dueLabel("2026-12-04T04:49:00Z", now), "12 月 4 日 12:49", "北京时间，同年不写年");
   assert.equal(dueLabel("2027-01-02T00:00:00Z", now), "2027 年 1 月 2 日 08:00");
   assert.equal(dueLabel(null, now), "—");
-  assert.equal(leftNoticeText({ team: "陈氏律师事务所", how: "removed" }, "李律师的工作室"), "你已不在「陈氏律师事务所」，已切到「李律师的工作室」。团队空间里的事项仍在这台电脑上。");
+  assert.equal(leftNoticeText({ team: "陈氏律师事务所", how: "removed" }, "李律师的工作室"), "你已不在「陈氏律师事务所」，已切到「李律师的工作室」。团队空间的资料已锁定；30 天内团队重新启用你可恢复，到期后这台电脑联网时自动清除。");
   assert.match(leftNoticeText({ team: "某所", how: "left" }, null), /^你已退出「某所」。/);
   assert.equal(parseLeftNotice(JSON.stringify({ team: "某所", how: "removed", at: Date.now() }))?.team, "某所");
   assert.equal(parseLeftNotice(JSON.stringify({ team: "某所", how: "removed", at: Date.now() - 2 * 86_400_000 })), null, "过时不提");
@@ -293,7 +300,8 @@ test("评分第一轮：日期通用写法、被移出后的一次性提示、�
   assert.equal(reloginView(null).title, "需要重新登录", "取不到原因时不说过期、不说安全");
   assert.doesNotMatch(reloginView(null).lead + reloginView("x").lead, /过期|安全/);
   const r = code("pages/Relogin.tsx");
-  assert.match(r, /reloginView\(p\.reason, teamGone \? p\.firm : null\)/);
+  // 第 74 批（D-317，U-5）：第三个参数是去处的上下文（有没有别的工作空间、云端会不会开个人工作室）
+  assert.match(r, /reloginView\(p\.reason, teamGone \? p\.firm : null(?:, leave)?\)/);
   assert.match(r, /\[teamGone \? "" : p\.firm \? p\.firm : ""/, "账号卡不把刚离开的团队当身份");
   const sb = code("components/Sidebar.tsx");
   assert.match(sb, /leftNoticeText\(leftNote!, wsCur!\.name\)/);
@@ -399,7 +407,8 @@ test("复测 N1～N7：侧栏计数即时与周期重取；横幅按共享通道
   assert.doesNotMatch(ma, /一致再批准）<\/th>|批准前，请先电话或当面联系对方，请他读出自己屏幕上的入组核对码，与这里逐位对照/);
   // N6：升级行的错误写在本行、role=alert
   const uc = ma.slice(ma.indexOf("function UpgradeConfirm("), ma.indexOf("export function PendingDevices("));
-  assert.match(uc, /members\.approve\(r\.id, typedDigits\), confirmedText\(r, relay\), onErr\)/);
+  // 第 74 批（D9）：结果句在确认成功之后按那一刻的同事之间同步状态写（电脑待确认传入重读函数）
+  assert.match(uc, /members\.approve\(r\.id, typedDigits\), async \(\) => confirmedText\(r, typeof relay === "function" \? await relay\(\) : relay\), onErr\)/);
   assert.match(uc, /className="activate-error members-row-error" role="alert"/);
   // N7：页底那串改名“本机识别码”，并写明不是入组核对码
   const c = read("../src/pages/Connections.tsx").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");

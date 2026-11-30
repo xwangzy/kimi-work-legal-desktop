@@ -36,6 +36,7 @@ import { MemberDevicePolicy, TeamAdmin } from "../components/TeamAdmin.tsx";
 import { LeaveTeam, TeamHeader, WorkspaceSection } from "../components/TeamSpace.tsx";
 import { useWorkspace, type WorkspaceState } from "../components/WorkspaceSwitch.tsx";
 import { dueLabel, shareIssuerNote } from "../lib/workspace.ts";
+import { relayPoint, residencyPoint, residencySpaceOf } from "../lib/ai-notice.ts";
 import { BackupTrack } from "../components/RecoveryBackup.tsx";
 import { AuthorizationOverview } from "../components/AuthorizationOverview.tsx";
 import { Offboarding } from "../components/Offboarding.tsx";
@@ -44,6 +45,7 @@ import { DocStyle } from "../components/DocStyle.tsx";
 import { WritingPrefs } from "../components/WritingPrefs.tsx";
 import { Select } from "../components/Select.tsx";
 import { SettingRow } from "../components/SettingRow.tsx";
+import { FirmRootBanner, FirmRootRow } from "../components/FirmRootBackup.tsx";
 import { Icon } from "../components/Icons.tsx";
 import { ConnectionCheck, ConnectionResult } from "../components/ConnectionCheck.tsx";
 import { BusyLabel, KimiPulse } from "../components/Loading.tsx";
@@ -185,6 +187,41 @@ function SampleRow() {
   );
 }
 
+/** 第 74 批 FX9（M6）：“同事交给你复核、退回你提交的成果时通知我”开关（内核 notify_prefs，只在本机；缺省开）。 */
+function ReviewNoticeSwitch() {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    api
+      .notifyPrefs()
+      .then((r) => setOn(r.review))
+      .catch(() => setOn(null));
+  }, []);
+  if (on === null) return null;
+  const flip = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      setOn((await api.setNotifyPrefs({ review: !on })).review);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="notify-switch">
+      <span className="notify-switch-text">
+        <b>同事交给你复核、退回你提交的成果时通知我</b>
+        <span>通知只写“有成果等你复核”“有成果被退回”，不写同事姓名、事项名称和内容。</span>
+      </span>
+      <button role="switch" aria-checked={on} aria-label="同事交给你复核、退回你提交的成果时通知我" className="switch" disabled={busy} onClick={() => void flip()} />
+      {err && <p className="activate-error">{err}</p>}
+    </div>
+  );
+}
+
 function GeneralTab({ version }: { version: string }) {
   const [zoom, setZoom] = useState(readUiZoom());
   const [theme, setTheme] = useState(readUiTheme());
@@ -230,8 +267,10 @@ function GeneralTab({ version }: { version: string }) {
         </SettingRow>
         {/* 标题“通知”（审计 1.2：原“提醒”与侧栏“期限提醒”撞名） */}
         <SettingRow label="通知" hint="有任务等你确认时，系统会通知你；通知里不写事项内容。">
+          {/* 第 74 批 FX9（M6）：同事交给你复核、退回你提交的成果时的系统通知（只写“有成果等你复核 / 有成果被退回”；可关） */}
+          <ReviewNoticeSwitch />
           <details className="quiet-details">
-            <summary>怎么关闭</summary>
+            <summary>怎么关闭全部通知</summary>
             在 Windows“设置 → 系统 → 通知”里关闭 Kimi Work 的通知。
           </details>
         </SettingRow>
@@ -268,7 +307,8 @@ function WritingTab() {
 /**
  * “数据去向”（第 48 批重做；第 49 批对照表；第 51 批再重做信息架构）：回答“东西在哪、经过谁、留下什么”，可打印给客户。
  * 第 51 批（第 49 批的对照表有 21 格、12 格是“—”，读者要在表里横竖找；结论被埋在格子里）：
- * - 先三句要点（案卷只在这台电脑 / 发出前换成代号 / 中转不留内容），读一行就知道结论；
+ * - 先三句要点（案卷只在这台电脑 / 发出前换成代号 / 中转不留内容；第 74 批起团队空间写“只有我的事项只在这台电脑”与团队共享事项的加密同步，
+ *   lib/ai-notice.ts residencyPoint），读一行就知道结论；
  * - 再一张“去向图”：以“律所内 | 律所外（云端）”为边界，三站（这台电脑 → 中软云端服务 → Kimi 模型）各写“留下什么”，
  *   站与站之间写“经过的是什么”；同一件事只说一遍，没有空格子；示例请求（本机现场生成、代号高亮）挂在图下，说明“换成代号”长什么样；
  * - 替换规则、其他联网功能、需要知道的局限、未启用的功能收成可展开的行（打印时全部展开）；
@@ -282,7 +322,8 @@ function VisibilityTab({ gate, im, recovery, firm, syncOn }: { gate: any; im: an
   const [updatesOn, setUpdatesOn] = useState(false);
   const [contentOn, setContentOn] = useState(false);
   // 产品评分第二轮（13b）：团队空间里同事名单彼此可见的范围如实写（姓名、角色、是否已分配 AI 使用名额；不含邮箱、手机号）
-  const inTeam = useWorkspace().kind === "team";
+  const ws = useWorkspace();
+  const inTeam = ws.kind === "team";
   useEffect(() => {
     api.exampleRequest().then(setExample).catch(() => setExample(null));
     // 本机经中继收发过：律所关闭开关后，已保存在中软的密文仍在（复核 S11B-10）
@@ -312,6 +353,10 @@ function VisibilityTab({ gate, im, recovery, firm, syncOn }: { gate: any; im: an
   // 第 11 批 S11：团队共享经中软共享中继（本所策略开启且已配置）
   const relayOn = !!gate?.relay_configured && !!gate?.share_relay_allowed;
   const relayStored = relayOn || (!!gate?.relay_configured && relayUsed);
+  // 第 74 批（FX5，A·P1-2）：页首总述按空间如实写——团队空间（或本所开过团队共享）里团队共享事项会到同事电脑、中软保存加密副本
+  const space = residencySpaceOf(ws.kind, ws.issuer, relayStored || syncOn);
+  const keep = residencyPoint(space, "page", !relayStored && syncOn ? "folder" : "relay");
+  const relayLine = relayPoint(space);
   // 去向图三站（口径同第 49 批对照表：替换了什么、哪些按原文、中软保存哪些字段、待签署的书面确认）
   const stations: Station[] = [
     {
@@ -349,7 +394,8 @@ function VisibilityTab({ gate, im, recovery, firm, syncOn }: { gate: any; im: an
     ...(im.length > 0 ? [{ name: "从聊天工具转文件", line: "文字与文件经所用的聊天平台（如企业微信）传递" }] : []),
     ...(syncOn ? [{ name: "团队共享", line: "经律所指定的共享文件夹同步（加密）" }] : []),
     ...(inTeam ? [{ name: "团队同事名单", line: TEAM_ROSTER_VISIBILITY_TEXT }] : []),
-    ...(relayStored ? [{ name: "团队事项的加密副本", line: `中软打不开，只看得到大小、时间和哪几台电脑参与；保存到律所停止使用${relayOn ? "" : "；本所已关闭这一项，已存的仍在"}` }] : []),
+    // 第 74 批（D-320 / D-330）：负责人删除团队共享事项后 7 天内彻底清除（原来写“保存到律所停止使用”）
+    ...(relayStored ? [{ name: "团队事项的加密副本", line: `中软打不开，只看得到大小、时间和哪几台电脑参与；负责人删除事项后 7 天内彻底清除${relayOn ? "" : "；本所已关闭这一项，已存的仍在"}` }] : []),
     // 第 10 批 S9：期限提醒交中软通知服务——中软只保存提醒时间与接收设备，内容加密
     ...(gate?.notify_configured ? [{ name: "电脑关机时的期限提醒", line: "中软只保存响铃时间和接收电脑，提醒内容加密；响过 7 天后删除" }] : []),
     ...(updatesOn ? [{ name: "检查更新", line: "中软保存访问记录（IP 与版本）" }] : []),
@@ -394,8 +440,8 @@ function VisibilityTab({ gate, im, recovery, firm, syncOn }: { gate: any; im: an
       <ul className="dfm-points" aria-label="要点">
         <li>
           <span className="dfm-point-ico dfm-tone-keep" aria-hidden="true">{Icon.lock()}</span>
-          <b>案卷只在这台电脑</b>
-          <span>原件、成果和代号对照表加密保存在本机，不上传到任何地方。</span>
+          <b>{keep.title}</b>
+          <span>{keep.body}</span>
         </li>
         <li>
           <span className="dfm-point-ico" aria-hidden="true">{Icon.eye()}</span>
@@ -404,8 +450,8 @@ function VisibilityTab({ gate, im, recovery, firm, syncOn }: { gate: any; im: an
         </li>
         <li>
           <span className="dfm-point-ico" aria-hidden="true">{Icon.shield()}</span>
-          <b>中转不留内容</b>
-          <span>中软只转发，不保存内容；只记录账号与用量。</span>
+          <b>{relayLine.title}</b>
+          <span>{relayLine.body}</span>
         </li>
       </ul>
 
@@ -792,6 +838,8 @@ function TeamTab({ ws, mySafety }: { ws: WorkspaceState; mySafety: string | null
     <div className="device team-page">
       {/* 第 73 批：同事之间同步 7 天内到期时管理员页顶一行提醒（续期在下面“团队策略”首行） */}
       {f.adminTab && <ShareRelayExpiring />}
+      {/* 第 74 批 FX9（M2，设计评分第二轮）：持有律所根、还没备份——页顶置顶条（下面“团队策略”里另有常显的一行） */}
+      <FirmRootBanner />
       <TeamHeader ws={ws}>
         {firm?.firm_check_code && (
           <details className="quiet-details team-check">
@@ -814,6 +862,8 @@ function TeamTab({ ws, mySafety }: { ws: WorkspaceState; mySafety: string | null
                 <MemberDevicePolicy />
               </SettingRow>
             )}
+            {/* 第 74 批 FX9（M2）：持有律所根的电脑上常显“律所根未备份 / 已于 x 备份” */}
+            <FirmRootRow />
           </div>
           <PolicyTab key={policyKey} relayRowAbove />
         </section>
@@ -1333,7 +1383,7 @@ function TechnicalVisibility({ gate, im, recovery }: { gate: any; im: any[]; rec
     {
       situation: "团队事项经中软共享服务同步",
       enabled: !!gate?.relay_configured && (!!gate?.share_relay_allowed || relayUsed),
-      sees: "每个团队事项的匿名编号（随机生成）；每次改动的同步记录与引用的材料块，均为按事项密钥加密的密文，切成不超过 4 MiB 的块、按密文的摘要存放，材料的确切字节数可见（保存到律所退约整体删除；关闭开关后已保存的仍在；共享服务上的事项状态异常时中软运营可按事项重置——删除该事项在共享服务上的密文，各成员的电脑随后（至多 6 小时，点“立即同步”即时）重新上传本机写入的内容，已不再使用的电脑写过的不再上传；单个事项的团队删除指令待后续版本）；每条同步记录的编号、写入设备与写入成员编号、条数（行数）、事件序号区间、大小、时间与密钥纪元；能读取该事项的设备编号；同步记录明文部分里的写入设备证书（成员编号、角色、公钥——成员编号由律所设定，可能含姓名拼音）与面向各设备的密钥包裹（密文，含各纪元、已移出成员的设备与是否启用恢复托管，反映团队加入、移出的时间线）；取新改动的请求时刻（客户端在线时长轮询，反映电脑何时开机）；只限共享服务的短期凭据所含的租户、成员、席位与设备编号，本机 IP；签发共享服务凭据记入中软侧操作记录。设备被停用后，在共享服务刷新停用名单之前（通常 30 秒内、至多约 10 分钟）该设备仍可能取到新的密文",
+      sees: "每个团队事项的匿名编号（随机生成）；每次改动的同步记录与引用的材料块，均为按事项密钥加密的密文，切成不超过 4 MiB 的块、按密文的摘要存放，材料的确切字节数可见（负责人删除团队共享事项时由最先同步它的负责人的电脑删掉该事项在共享服务上的密文与登记记录，只留一条删除记录（匿名编号、时刻、删除人），中软每日备份里的旧副本 14 天内随备份轮换删除；其余保存到律所退约整体删除；关闭开关后已保存的仍在；共享服务上的事项状态异常时中软运营可按事项重置——删除该事项在共享服务上的密文，各成员的电脑随后（至多 6 小时，点“立即同步”即时）重新上传本机写入的内容，已不再使用的电脑写过的不再上传）；每条同步记录的编号、写入设备与写入成员编号、条数（行数）、事件序号区间、大小、时间与密钥纪元；能读取该事项的设备编号；同步记录明文部分里的写入设备证书（成员编号、角色、公钥——成员编号由律所设定，可能含姓名拼音）与面向各设备的密钥包裹（密文，含各纪元、已移出成员的设备与是否启用恢复托管，反映团队加入、移出的时间线）；取新改动的请求时刻（客户端在线时长轮询，反映电脑何时开机）；只限共享服务的短期凭据所含的租户、成员、席位与设备编号，本机 IP；签发共享服务凭据记入中软侧操作记录。设备被停用后，在共享服务刷新停用名单之前（通常 30 秒内、至多约 10 分钟）该设备仍可能取到新的密文",
       notSees: "事项名称、当事人、材料原文与文件名、成果、任务内容（都在律师电脑上按事项密钥加密，中软没有事项密钥）；材料明文的摘要（共享服务只按密文摘要寻址）。成员电脑先核验同步记录的设备签名与证书链再取材料，材料按“解开后的摘要 = 名称”核对后才放进本机：被攻破的共享服务换掉的内容会被拒收，但它可以扣留、延迟或丢弃改动",
     },
     {
@@ -1750,7 +1800,7 @@ function PolicyDraftForm({ busy, base = null, onSubmit }: { busy: boolean; base?
               </label>
               {relay && (
                 <span className="sg-help">
-                  开启后，团队事项会加密后经中软在同事电脑之间同步（中软打不开）；本机删除事项不会删除中软上的副本，关闭后已存的副本保留到律所停止使用。
+                  开启后，团队事项会加密后经中软在同事电脑之间同步（中软打不开）；负责人删除团队共享事项后，中软上的副本 7 天内彻底清除；关闭后已存的副本保留到律所停止使用。
                 </span>
               )}
             </span>

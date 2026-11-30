@@ -39,7 +39,9 @@ import { MaterialPicker } from "../components/MaterialPicker.tsx";
 import { ConfirmButton } from "../components/ConfirmButton.tsx";
 import { SafePreview } from "../components/SafePreview.tsx";
 import { AddColleaguesDialog, MatterMembersPanel, useRoster, useTeamKind } from "../components/TeamMatter.tsx";
-import { authzScopeReady, canOfferShare, isTeamShared, needsShareRefresh, reconfirmReason, REMOVED_ME_TEXT, removeLocalCopyLines, sharedMaterialNote, teamFaultText } from "../lib/team-matters.ts";
+import { authzScopeReady, canOfferShare, isTeamShared, needsShareRefresh, OWNER_DELETED_TEXT, reconfirmReason, RELAY_COPY_MISSING_TEXT, REMOVED_ME_TEXT, removeLocalCopyLines, sharedMaterialNote, teamFaultText } from "../lib/team-matters.ts";
+import { ShareBasisDialog, ShareSyncSection } from "../components/ShareBasis.tsx";
+import { shareBasisPrompt } from "../lib/share-basis.ts";
 import "../styles-materials.css";
 import "../styles-matter.css";
 
@@ -122,6 +124,8 @@ export function MatterPage({ matterId }: { matterId: string }) {
   const [sharing, setSharing] = useState(false);
   // 第二轮复评 T13（42）：被负责人移出后“从我的电脑移除…”（内核 matters.remove_local_copy）
   const [removingLocal, setRemovingLocal] = useState(false);
+  // 第 74 批（D-324）：补记共享依据（负责人）
+  const [recordingBasis, setRecordingBasis] = useState(false);
   // 第 73 批（11c T13）：内核删除后把事项名称换成占位——删除当时记下名称，回执标题用它（离开再回来就只写“已删除的事项”）
   const lastTitle = useRef<{ id: string; title: string } | null>(null);
   const [shareMsg, setShareMsg] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
@@ -367,10 +371,14 @@ export function MatterPage({ matterId }: { matterId: string }) {
   // 第 73 批（端到端验收 P3-3）：“只看”的事项成员——加材料、发起任务、关联案卷文件夹、改材料用途与授权一律收起，并说明一句（内核 matters.get.can_write；旧内核按 my_role）
   // 第 73 批（验收 P2-2）：负责人已把我移出这个事项（内核 removed_me / 成员视图 sync = removed）——一条说明、不再写“团队共享 · n 人”、写入口收起
   const removedMe = !!matter.removed_me || members?.removed_me === true || members?.sync === "removed";
+  // 第 74 批（D-320）：负责人已删除这个团队共享事项（中软上的副本已删；内核 deleted_by_owner / 成员视图 sync = deleted）——与“已被移出”同样转只读、可删本机副本
+  const ownerDeleted = !removedMe && (!!matter.deleted_by_owner || members?.deleted_by_owner === true || members?.sync === "deleted");
+  // 第 74 批（D-330 第 2 条）：中软说已删除、但没有负责人签名的删除记录——只告警（不转只读、不给“从我的电脑移除”），同步自动重试
+  const copyMissing = !removedMe && !ownerDeleted && (!!matter.relay_copy_missing || members?.relay_copy_missing === true || members?.sync === "copy_missing");
   // 11c T6（34）：“结案与删除”只给负责人（只有负责人能结案、删除；被移出的另有“从我的电脑移除…”，仍在事项里的同事没有删除本机副本的入口）
-  const canLifecycle = !removedMe && (matter.my_role ?? "owner") === "owner";
-  const viewOnly = !removedMe && (matter.can_write === false || (matter.can_write === undefined && matter.my_role === "viewer"));
-  const locked = closed || viewOnly || removedMe;
+  const canLifecycle = !removedMe && !ownerDeleted && (matter.my_role ?? "owner") === "owner";
+  const viewOnly = !removedMe && !ownerDeleted && (matter.can_write === false || (matter.can_write === undefined && matter.my_role === "viewer"));
+  const locked = closed || viewOnly || removedMe || ownerDeleted;
   const basis: MatterBasis = matter.basis ?? {
     engagement: matter.consent_status === "agreed" || matter.consent_status === "not_required" ? "confirmed" : "pending",
     personal_info: matter.consent_status === "agreed" || matter.consent_status === "not_required" ? "confirmed" : "pending",
@@ -427,7 +435,7 @@ export function MatterPage({ matterId }: { matterId: string }) {
           policy={policy}
           onParties={() => setTab("parties")}
           team={teamShared && !removedMe ? { view: members, error: membersErr } : null}
-          removed={removedMe}
+          removed={removedMe || ownerDeleted}
           viewer={viewOnly}
           onMembers={() => setTab("members")}
           {...(locked
@@ -452,9 +460,14 @@ export function MatterPage({ matterId }: { matterId: string }) {
             <button className="btn-link" onClick={() => setTab("lifecycle")}>结案与删除</button>
           </div>
         )}
-        {removedMe && (
+        {copyMissing && (
+          <div className="banner banner-orange banner-inline relay-copy-missing-note" role="alert">
+            <span>{RELAY_COPY_MISSING_TEXT}</span>
+          </div>
+        )}
+        {(removedMe || ownerDeleted) && (
           <div className="banner banner-gray banner-inline removed-me-note" role="note">
-            <span>{REMOVED_ME_TEXT}</span>
+            <span>{ownerDeleted ? OWNER_DELETED_TEXT : REMOVED_ME_TEXT}</span>
             <button type="button" className="btn-link" onClick={() => setRemovingLocal(true)}>
               从我的电脑移除…
             </button>
@@ -465,6 +478,20 @@ export function MatterPage({ matterId }: { matterId: string }) {
             你在这个事项里是“只看”：可以看材料、AI 记录和成果，不能加材料、发起任务或改动。要改动，请找负责人把你改为“一起办”。
           </div>
         )}
+        {/* 第 74 批（D-324）：第 73 批建的团队共享事项没有共享依据——不拦同步；负责人补记，同事只看到一句 */}
+        {(() => {
+          const pr = teamShared ? shareBasisPrompt(matter, { removed: removedMe, deleted: ownerDeleted }) : null;
+          return pr ? (
+            <div className="banner banner-gray banner-inline share-basis-note" role="note">
+              <span>{pr.text}</span>
+              {pr.canRecord && (
+                <button type="button" className="btn-link" onClick={() => setRecordingBasis(true)}>
+                  补记共享依据…
+                </button>
+              )}
+            </div>
+          ) : null;
+        })()}
         {!locked && (composerOpen || !!value.goal.trim()) && <div className="matter-composer has-text">
           <Composer
             autoFocus
@@ -524,7 +551,7 @@ export function MatterPage({ matterId }: { matterId: string }) {
                   </button>
                 )}
                 {/* 被移出的成员：只删这台电脑上的副本（负责人与同事那边不受影响）；“结案与删除”是负责人的事，不给 */}
-                {removedMe && (
+                {(removedMe || ownerDeleted) && (
                   <button role="menuitem" className="menu-item" onClick={() => { setRemovingLocal(true); setMoreOpen(false); }}>
                     <span className="menu-label">从我的电脑移除…</span>
                   </button>
@@ -768,16 +795,29 @@ export function MatterPage({ matterId }: { matterId: string }) {
         {tab === "deliverables" && <MatterDeliverables matterId={matterId} />}
         {tab === "facts" && <FactsPanel matterId={matterId} docs={docs} readOnly={locked} />}
         {tab === "parties" && <PartiesPanel matterId={matterId} onChanged={reload} readOnly={locked} />}
-        {tab === "egress" && <MatterEgress matterId={matterId} />}
+        {tab === "egress" && <MatterEgress matterId={matterId} matter={teamShared && !removedMe ? matter : null} onRecordBasis={matter.my_role === "owner" && !locked ? () => setRecordingBasis(true) : undefined} />}
         {tab === "lifecycle" && <MatterLifecyclePanel matter={matter} onChanged={reload} />}
         {tab === "members" && (teamShared ? (
           <MatterMembersPanel key={shareMsg?.text ?? "members"} matter={matter} view={members} error={membersErr} onReload={() => setMembersTick((t) => t + 1)} canEnable={ws.features.teamAdmin} initialMsg={shareMsg} />
         ) : (
           <p className="muted">这个事项只有你：要和同事共享，点右上角“⋯ → 改为团队共享…”。</p>
         ))}
+        {recordingBasis && (
+          <ShareBasisDialog
+            matter={matter}
+            onClose={() => setRecordingBasis(false)}
+            onDone={(text) => {
+              setRecordingBasis(false);
+              setMsg(text);
+              notifyDataChanged();
+              reload();
+            }}
+          />
+        )}
         {removingLocal && (
           <RemoveLocalCopyDialog
             matter={matter}
+            ownerDeleted={ownerDeleted}
             onClose={() => setRemovingLocal(false)}
             onDone={() => {
               setRemovingLocal(false);
@@ -907,6 +947,8 @@ function BasisDialog({ matter, basis, endpoint, onClose, onSave }: { matter: Mat
           processors={matter.subprocessors ?? defaults?.subprocessors ?? null}
           dataFlows={matter.data_flows ?? defaults?.data_flows ?? null}
           team={matter.collab_scope === "team"}
+          shareBasis={matter.share_basis !== undefined ? matter.share_basis : defaults?.share_basis}
+          isOwner={matter.my_role ? matter.my_role === "owner" : null}
           detail={detail}
           onDetail={setDetail}
           endpoint={endpoint}
@@ -945,7 +987,7 @@ function BasisDialog({ matter, basis, endpoint, onClose, onSave }: { matter: Mat
 }
 
 /** 被负责人移出的团队共享事项：只删这台电脑上的副本（第二轮复评 T13，内核 matters.remove_local_copy）。后果三条 + 输入事项名称确认。 */
-function RemoveLocalCopyDialog({ matter, onClose, onDone }: { matter: Matter; onClose: () => void; onDone: () => void }) {
+function RemoveLocalCopyDialog({ matter, ownerDeleted = false, onClose, onDone }: { matter: Matter; ownerDeleted?: boolean; onClose: () => void; onDone: () => void }) {
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -964,7 +1006,7 @@ function RemoveLocalCopyDialog({ matter, onClose, onDone }: { matter: Matter; on
   return (
     <Modal title={`从我的电脑移除「${matter.title}」`} onClose={() => !busy && onClose()}>
       <ul className="relay-lines">
-        {removeLocalCopyLines().map((l) => (
+        {removeLocalCopyLines(ownerDeleted).map((l) => (
           <li key={l}>{l}</li>
         ))}
       </ul>
@@ -989,7 +1031,11 @@ function RemoveLocalCopyDialog({ matter, onClose, onDone }: { matter: Matter; on
   );
 }
 
-function MatterEgress({ matterId }: { matterId: string }) {
+/**
+ * 事项的数据去向记录。第 74 批：团队共享事项顶部一段“同事之间同步”（同事电脑、中软作为同步服务方、共享依据四行、停止同步的边界）；
+ * 同事电脑上发起的任务留下的记录（foreign）只读——标出是谁的任务，结果不明的不要求在这台电脑上核对。
+ */
+function MatterEgress({ matterId, matter = null, onRecordBasis }: { matterId: string; matter?: Matter | null; onRecordBasis?: () => void }) {
   const [records, setRecords] = useState<EgressRecord[] | null>(null);
   const [unresolved, setUnresolved] = useState<any[]>([]);
   useEffect(() => {
@@ -999,6 +1045,7 @@ function MatterEgress({ matterId }: { matterId: string }) {
   if (!records) return <p className="muted">载入中…</p>;
   return (
     <section>
+      {matter && <ShareSyncSection flows={matter.data_flows} basis={matter.share_basis} isOwner={matter.my_role === "owner"} {...(onRecordBasis ? { onRecord: onRecordBasis } : {})} />}
       {unresolved.length > 0 && <div className="banner banner-orange">有 {unresolved.length} 条记录不确定是否已经发出（发送途中软件中断），请在下面逐条核实。</div>}
       {records.length === 0 && <p className="muted">本事项还没有发出过任何内容：原件与成果都在这台电脑上。</p>}
       {records.length > 0 && (
@@ -1016,10 +1063,14 @@ function MatterEgress({ matterId }: { matterId: string }) {
                 <tr key={r.record_id}>
                   <td className="nowrap" title={fmtTime(r.created_at)}>{fmtWhen(r.created_at)}</td>
                   <td>{DEST_LABELS[r.destination_kind] ?? r.destination_kind}</td>
-                  <td>{r.outcome === "blocked" ? "已拦截" : r.outcome === "failed" ? "失败" : r.outcome === "unknown" ? "结果不明" : "已发出"}</td>
+                  {/* 第 74 批：同事电脑上的记录——结果以他电脑上的为准（这台电脑收到时它可能还没补全，不当作“结果不明”要你核对） */}
+                  <td>{r.foreign && (r.outcome === "unknown" || r.completed === 0) ? "以同事电脑为准" : r.outcome === "blocked" ? "已拦截" : r.outcome === "failed" ? "失败" : r.outcome === "unknown" ? "结果不明" : "已发出"}</td>
                   <td>{r.chars.toLocaleString()}</td>
                   <td>{Object.values(r.pseudonym_counts ?? {}).reduce((a: number, b: any) => a + Number(b), 0)}</td>
-                  <td>{note.reason ? reasonLabel(note.reason) : note.purpose === "search" ? "检索" : note.purpose === "fetch" ? "抓取" : note.purpose === "model" ? "推理" : ""}</td>
+                  <td>
+                    {note.reason ? reasonLabel(note.reason) : note.purpose === "search" ? "检索" : note.purpose === "fetch" ? "抓取" : note.purpose === "model" ? "推理" : ""}
+                    {r.foreign ? `${note.reason || note.purpose ? " · " : ""}${r.by_name ? `${r.by_name}的任务` : "同事的任务"}（同事电脑上发出，只读）` : ""}
+                  </td>
                 </tr>
               );
             })}

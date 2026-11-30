@@ -47,6 +47,8 @@ export const EVENTS = {
   KERNEL_CONTENT_KEYS_DEV_DROPPED: { level: "warn", fields: { n: "int" } },
   /** 开通与成员入组（第 13 批）：只记发生了什么，不记码、律所或成员。 */
   KERNEL_ONBOARDING_REDEEM_FAILED: { level: "warn", fields: {} },
+  // 第 74 批（QB-7）：律所要求账号登录，开通码转去注册页（码没有用掉）
+  KERNEL_ONBOARDING_REDEEM_NEEDS_ACCOUNT: { level: "info", fields: {} },
   KERNEL_ONBOARDING_ACTIVATED: { level: "info", fields: {} },
   KERNEL_ONBOARDING_JOIN_REQUESTED: { level: "info", fields: {} },
   KERNEL_ONBOARDING_JOINED: { level: "info", fields: {} },
@@ -91,17 +93,31 @@ export const EVENTS = {
   // 第 73 批（V47，契约 02 §2.1）：同事名单没取成或没采用（fetch_failed = 连不上；cache_used = 改用本机缓存；invalid = 答复格式不对或不是本租户；
   // cache_failed = 本机缓存写不进）；reason 只记控制面通道的原因代码，不记姓名、成员标识与人数
   KERNEL_TEAM_ROSTER: { level: "warn", fields: { outcome: ["fetch_failed", "cache_used", "invalid", "cache_failed"], "reason?": "ident", ...ERR } },
+  // 第 74 批（V48，D-316）：交接计数上报（sent / failed）；reason 为触发原因（startup / timer / change / sync / manual）或控制面通道的原因代码——不记计数、事项与成员
+  KERNEL_HANDOVER_REPORT: { level: "info", fields: { outcome: ["sent", "failed"], reason: "ident" } },
+  // 第 74 批（D-325）：离开团队的团队空间——锁定（来源）、解锁、签名核对的结果（只有枚举）
+  KERNEL_DEPARTED_LOCK: { level: "info", fields: { action: ["locked", "unlocked", "due"], source: ["session", "directory", "hint", "login"] } },
+  KERNEL_DEPARTED_CHECK: { level: "info", fields: { outcome: ["purged", "waiting", "not_listed", "kept"], code: "ident" } },
+  KERNEL_DEPARTED_CHECK_FAILED: { level: "warn", fields: { reason: ["domain", "error"] } },
   // 第 73 批（D-309，契约 §2.6）：管理员开通 / 续期同事之间同步——发布了，还是等别的管理员签名；只记已签名人数与门限
   KERNEL_SHARE_RELAY_POLICY: { level: "info", fields: { action: ["enable", "renew"], outcome: ["published", "pending_second_signature"], signatures: "int", threshold: "int" } },
   // 第 72 批（A1 §2.4 T1）：一次控制面同步各段用时（register、五份文档、席位令牌）与结果；first = 启动后首轮（含退避重试）
   KERNEL_CP_SYNC: { level: "info", fields: { ms: "ms", register_ms: "ms", "docs_ms?": "ms", "seat_ms?": "ms", ok: "bool", register_ok: "bool", seat: ["accepted", "unchanged", "valid", "skipped", "rejected", "error", "none"], first: "bool" } },
   // 第 72 批：这个内核进程第一次持有有效席位令牌（AI 从此可用）；since_boot_ms = 内核进程启动以来
   KERNEL_AI_READY: { level: "info", fields: { since_boot_ms: "ms" } },
-  KERNEL_RUNS_RECOVERED: { level: "warn", fields: { count: "int", parked: "bool" } },
+  // 第 74 批（QB-5）：只取席位的重试（还没分到名额时按退避、名单显示有名额或问答时立即）
+  KERNEL_CP_SEAT_RETRY: { level: "info", fields: { seat: ["accepted", "unchanged", "valid", "skipped", "rejected", "error", "none"], ok: "bool" } },
+  // 第 74 批 FX4：foreign = 本机库里状态未结束、但是同事电脑上发起的任务条数（不恢复，只读）
+  KERNEL_RUNS_RECOVERED: { level: "warn", fields: { count: "int", parked: "bool", "foreign?": "int" } },
   KERNEL_CHECKPOINT_FAILED: { level: "warn", fields: { ...ERR } },
   KERNEL_SYNC_TIMER_FAILED: { level: "warn", fields: { ...ERR } },
   KERNEL_REMINDER_TICK_FAILED: { level: "warn", fields: { ...ERR } },
+  // 第 74 批 FX9（M6）：同步后检查“等你复核 / 被退回”通知失败（只记错误码，不记成果与人名）
+  KERNEL_REVIEW_NOTICE_FAILED: { level: "warn", fields: { ...ERR } },
   KERNEL_RELAY_PUSH_FAILED: { level: "warn", fields: { ...ERR } },
+  // 第 74 批（D-320）：负责人删除事项后，中软上的副本有了删除结果（只记结果种类，不记事项编号）；补发回执失败另记
+  KERNEL_RELAY_REMOTE_DELETE: { level: "info", fields: { outcome: ["deleted", "absent", "not_controller", "pending"] } },
+  KERNEL_RELAY_REMOTE_DELETE_RECEIPT_FAILED: { level: "warn", fields: { ...ERR } },
   /** 成员链自动处置（锚定、补轮换、补包裹、吊销标记）失败的事项数（第 12 批第三轮复核 S12B-40）。 */
   KERNEL_MEMBER_LOG_MAINTAIN_FAILED: { level: "warn", fields: { count: "int" } },
   /** 云端送来、核对不通过而丢弃的提醒条数（解不开、签名不符、发出设备已吊销等；第 10 批 S9）。 */
@@ -115,6 +131,11 @@ export const EVENTS = {
   EXECUTOR_MARK_RECONCILING_FAILED: { level: "error", fields: { run: "id", ...ERR } },
   EXECUTOR_LEASE_LOST: { level: "warn", fields: { attempt: "id", status: "ident", ...ERR } },
   QUEUE_WORKFLOW_ERROR: { level: "error", fields: { run: "id", ...ERR } },
+  // 第 74 批 FX4（P0-1）：同事电脑上发起、经同步收到的任务不在这台电脑上执行或改写；at = 在哪一处被挡下
+  // 第 74 批 FX4：启动时删除修前同事电脑写进本机任务的运行事件（count = 删了几条；失败只记异常名）
+  KERNEL_FOREIGN_RUN_EVENTS_REMOVED: { level: "warn", fields: { count: "int" } },
+  KERNEL_FOREIGN_RUN_EVENTS_PURGE_FAILED: { level: "warn", fields: { ...ERR } },
+  QUEUE_FOREIGN_RUN_SKIPPED: { level: "warn", fields: { run: "id", at: ["enqueue", "drain", "executor", "event", "terminal"] } },
   TOOLS_LOCK_UNAVAILABLE: { level: "error", fields: { ...ERR } },
   TOOLS_TOOL_HIDDEN: { level: "error", fields: { tool: "ident" } },
   // 文书与表格修改工具的结果分布（V13 第 38 批；V16 第 41 批加表格逐格修改）：只记写入几处、各类定位失败几处，不记任何文字——用于查“改了很多次只写进几次”的原因
@@ -155,13 +176,16 @@ export const EVENTS = {
   // 第 72 批（A1 S7）：关内核用了多久；how = exit（自己退出）/ timeout（等满 8 秒被强杀）
   MAIN_KERNEL_STOPPED: { level: "info", fields: { ms: "ms", how: ["exit", "timeout"] } },
   // 第 72 批（A1 H4、H5）：一次按身份重启（含排队补跑）的结果与总耗时；trigger = identity（激活 / 入组）、profile（换账号档案）、manual（界面请求重拉）
-  MAIN_KERNEL_RESTARTED: { level: "info", fields: { result: ["restarted", "skipped", "failed"], ms: "ms", trigger: ["identity", "profile", "manual"] } },
+  MAIN_KERNEL_RESTARTED: { level: "info", fields: { result: ["restarted", "skipped", "failed"], ms: "ms", trigger: ["identity", "profile", "manual", "departed"] } },
   MAIN_KERNEL_FATAL: { level: "error", fields: {} },
   MAIN_KERNEL_EXITED: { level: "warn", fields: { "code?": "int" } },
   /** 开通或入组完成：主进程按 activation.json 有序重启内核（第 13 批）。 */
   MAIN_KERNEL_IDENTITY_RESTART: { level: "info", fields: {} },
   // 第 68 批（D-294）：切换账号档案（换用那个档案的密钥后重启内核）；密钥格的归属变更与失败
   MAIN_PROFILE_SWITCH: { level: "info", fields: { kind: ["session", "auth"] } },
+  // 第 74 批（D-325）：主进程为已锁定的团队档案拉起签名核对、按结果删除它的数据库主密钥包裹（只有枚举）
+  MAIN_DEPARTED_CHECK: { level: "info", fields: { outcome: ["purged", "waiting", "not_listed", "kept", "failed", "timeout"], current: "bool" } },
+  MAIN_DEPARTED_HINT: { level: "info", fields: { outcome: ["noted", "ignored"] } },
   MAIN_KEY_SLOT_ADOPTED: { level: "info", fields: {} },
   MAIN_KEY_SLOT_FAILED: { level: "warn", fields: { reason: ["read_failed", "rename_failed", "invalid"] } },
   MAIN_KERNEL_IDENTITY_RESTART_FAILED: { level: "error", fields: {} },
