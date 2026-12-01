@@ -4,7 +4,7 @@
   "api": "kwl-cp/2",
   "monorepo": {
     "path": "platform/",
-    "commit": "657498d7efccc6f9dd74b96ba071fad33df69350",
+    "commit": "7a90a4ff80e1354a61c19f8143cd37aa9e38f376",
     "dirty": false
   },
   "shared_contract_packages": [
@@ -295,7 +295,7 @@
     "apps/desktop/src/lib/quota-notice.ts": "32036b389e30d0e21e808e963d5e2f0a6917a25023604ce95847cfd8f7170144",
     "apps/desktop/src/lib/recommend.ts": "e204e34b74262a8c5198144cedfbd11f941c2a212d305006cb498d7e2dec2ac3",
     "apps/desktop/src/lib/recovery-reminder.ts": "f54ab8f81d29b4e0b8eb842613d1fb56be85c797ebb9b70e934eb6b71949baeb",
-    "apps/desktop/src/lib/relay-text.ts": "ca1770df17e198449f95ac67ea70918faa8699a96bf7fc60db36e184807b3f9c",
+    "apps/desktop/src/lib/relay-text.ts": "76fb6eccce8f2955c1f5596b5f81fdcbb6553f558f7b4a76c95e6ab7dd0d4320",
     "apps/desktop/src/lib/reminders.ts": "baeb76e9697c127bdd78e0ac25528b6a2baffae77eefc69554c919daded1b9c8",
     "apps/desktop/src/lib/review-flow.ts": "35bb972001bf5a0d38c588dd9d317fbad455cdc313c3da0a58cc5e4ba04e452b",
     "apps/desktop/src/lib/review-suggestions.ts": "371c3b9e7f920f1a66c55797b67ea7504e463d6678c5f453ac0a70217bb59c49",
@@ -432,6 +432,7 @@
     "apps/desktop/test/b74-owner-transfer-ui.test.ts": "01e5ba92a28bfcc91e4199f33e91691d2c802de0c2cc34e0da54b6441c00fc16",
     "apps/desktop/test/b74-register-team-code.test.ts": "69371e785d9aeb240d5e8ff2b8dbb7f152682bd376681e6aa5b508251dd14673",
     "apps/desktop/test/b74-relay-delete-ui.test.ts": "af347a5cd1dbeed36459906bc7a0ea2acce27f3a877560090799438fa0e6daf0",
+    "apps/desktop/test/b74-relay-offline-line.test.ts": "943a1403ffeee0e5864ade337fb113081544c7c1a6993fcefcf89867ace6aaa0",
     "apps/desktop/test/b74-relay-reminders.test.ts": "56810bbe97229f65120b3ee61ce0976bc3af7d0f36d778e102cc843c541fa8f4",
     "apps/desktop/test/b74-review-flow-ui.test.ts": "b802fe28488ecd90452de31c52756dd3324dbb0c4119ef918cd4685a56e1d387",
     "apps/desktop/test/b74-seat-banner.test.ts": "ed5d102a45e6a58c75b59a10b798b1ac8010e7d93071ee33db7599ecf1c13a67",
@@ -1382,7 +1383,7 @@
     "scripts/e2e/fixtures/T1/欠款确认书（顾承志，2026-09-15）.txt": "75b350192cf0167493d49a772c24763f1d9eac88a45251fdddf574d11fadbf9e",
     "scripts/e2e/fixtures/T1/补充材料-微信催款截图文字（Windows律师补充）.txt": "fb9831d1b94d635d0b099b7eb4e3d6076cf68f7def80d3062834504a45b8c778",
     "scripts/e2e/mac-peer.mjs": "61d2e31a1d348dd8452092877afc0f6a2c6ac75da13a65159c215e78c895b8d9",
-    "scripts/e2e/ui.mjs": "eb88a65ffc2813317081e8430d25af5613246d35d712f54ba48b503474978dc6",
+    "scripts/e2e/ui.mjs": "b397780abb6d6b3c435a9feabad551c4f0dafcb451622c75064d42f65346d9bc",
     "scripts/e2e/win-save-dialog.ps1": "e6020a7d3b3ff7f88eb93caa8604e9401be3dfa066c7b617a80dc584297255e0",
     "scripts/endpoint-profile.mjs": "f8ca04208d10003348adddeaeab0114d6bcff7b02a5a928b5503862e0b166fd2",
     "scripts/fetch-mac-runtime.mjs": "f5863308e41205faa17b1913967521b80cb1928676bf261c9f1d232d6dbe14ec",
