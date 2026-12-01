@@ -4,7 +4,7 @@
   "api": "kwl-cp/2",
   "monorepo": {
     "path": "platform/",
-    "commit": "12ba728590cbdd16f4369799952a5ce322b0f9da",
+    "commit": "657498d7efccc6f9dd74b96ba071fad33df69350",
     "dirty": false
   },
   "shared_contract_packages": [
@@ -119,7 +119,7 @@
   "files": {
     ".gitattributes": "1309c620e43001ac690b3edf1aceca1ff5b43bed2d83e53aa4ceed573d830652",
     ".github/workflows/desktop-ci.yml": "374fb18e76e4619f61ac942b83d1997bfd257fa3c7eda8f9ec41ac9a4e1c2330",
-    ".github/workflows/windows-e2e.yml": "ee5d606915283797e472eb062a2496195aae8e5ed88e4beb6cbf4d7f122e47cf",
+    ".github/workflows/windows-e2e.yml": "72e0b9f273e6119894426580ec33f8a9dc4102d1865f2cbf9c8c4f517b31869d",
     ".gitignore": "4243ef378738e7246dfcea5e904d31272d7a11adc3a7605fd6fccff7b2acc306",
     ".nvmrc": "50b8995029fdebc8ca439031c6945518d38ab6ad38a3985c9ba386bfafebcb35",
     "apps/desktop/build/brand/Logomark_Light.svg": "a543446e0c6827bae262ec45e6bbc67cc0c9e9f446ebc86be916c082459aed25",
@@ -1381,8 +1381,8 @@
     "scripts/e2e/fixtures/L1/08-售后服务记录（3号机）.xlsx": "6a0184b762b25de548c04a25819df6cbef16cc8c3de8dc56bdf1f079446db233",
     "scripts/e2e/fixtures/T1/欠款确认书（顾承志，2026-09-15）.txt": "75b350192cf0167493d49a772c24763f1d9eac88a45251fdddf574d11fadbf9e",
     "scripts/e2e/fixtures/T1/补充材料-微信催款截图文字（Windows律师补充）.txt": "fb9831d1b94d635d0b099b7eb4e3d6076cf68f7def80d3062834504a45b8c778",
-    "scripts/e2e/mac-peer.mjs": "e87013d1a7f55fd3f6035715c00db3bcf876c67daaca9f742f7d48a2e9592cf8",
-    "scripts/e2e/ui.mjs": "d7d1afdbbbbc4fa0b3afe40359ec4f033acbfc4a0112c0239fb378eb4de8af7a",
+    "scripts/e2e/mac-peer.mjs": "61d2e31a1d348dd8452092877afc0f6a2c6ac75da13a65159c215e78c895b8d9",
+    "scripts/e2e/ui.mjs": "eb88a65ffc2813317081e8430d25af5613246d35d712f54ba48b503474978dc6",
     "scripts/e2e/win-save-dialog.ps1": "e6020a7d3b3ff7f88eb93caa8604e9401be3dfa066c7b617a80dc584297255e0",
     "scripts/endpoint-profile.mjs": "f8ca04208d10003348adddeaeab0114d6bcff7b02a5a928b5503862e0b166fd2",
     "scripts/fetch-mac-runtime.mjs": "f5863308e41205faa17b1913967521b80cb1928676bf261c9f1d232d6dbe14ec",
