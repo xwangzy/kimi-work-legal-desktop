@@ -4,7 +4,7 @@
   "api": "kwl-cp/2",
   "monorepo": {
     "path": "platform/",
-    "commit": "a3c932c44216ba9132b544a6a227664daa86a756",
+    "commit": "cb233414d53e590b9d12956416d4f9cf1eea46f0",
     "dirty": false
   },
   "shared_contract_packages": [
@@ -326,7 +326,7 @@
     "apps/desktop/src/lib/user-card.ts": "2e13784f5a48e844e52b5b61771e1b5d185bb9c145b56f942ddb29b47a73f173",
     "apps/desktop/src/lib/waiting.ts": "cb0a657885aa524bb3a524d49c59bcd573940e217f17519fe96a4ddcee776476",
     "apps/desktop/src/lib/welcome-steps.ts": "aaa4d8400c185798c34c865571964028e27fdd4fa80d8a1e4c1c91bb4c79ba0d",
-    "apps/desktop/src/lib/window-chrome.ts": "0a11904c56188255450ed1455e036ae876f805f1594fbb3aea5d3199fcc24f6d",
+    "apps/desktop/src/lib/window-chrome.ts": "1a00507f0de6ce3aa3ce9d64110665515139f7707da0a6c8743ba9e7b2591eae",
     "apps/desktop/src/lib/workbench.ts": "28c838ae9f2561401de8782af7d5e738db765b654552f78d24d27562275042ee",
     "apps/desktop/src/lib/workspace.ts": "b678b6a9bc1c92af8c552678eaa0b96d92549587fcd7c373549d2a3bc1a9b1be",
     "apps/desktop/src/main.tsx": "60b6da3114fff69d9f3116302ea45bf3478fc495dea9be530b30f7ceead81314",
