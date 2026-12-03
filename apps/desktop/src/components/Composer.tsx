@@ -8,7 +8,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, MATERIAL_ACCEPT, pickMaterials, type Matter, type MaterialFile, type MaterialImportResult, type RunPolicyView } from "../api.ts";
 import { MaterialPicker } from "./MaterialPicker.tsx";
 import { RolePills, type MaterialRole } from "./Select.tsx";
-import { ModelPicker, type ModelChoice } from "./ModelPicker.tsx";
+import { ModelPicker, type ModelCatalogProblem, type ModelChoice } from "./ModelPicker.tsx";
 import { Icon } from "./Icons.tsx";
 import { ModeSelector, type ModeChoice } from "./ModeSelector.tsx";
 import { clipTitle, SCENARIO_LABELS, stanceLabel } from "../lib/labels.ts";
@@ -58,6 +58,8 @@ export function Composer(props: {
   models?: ModelChoice[];
   model?: string | null;
   onModelChange?: (id: string) => void;
+  /** 第 75 批（V49，A1）：任务模型目录没有更新成功时的说明与重试。 */
+  modelProblem?: ModelCatalogProblem | null;
   onSubmit: () => void;
   busy?: boolean;
   /** 忙时“不能发送”的原因（第 51 批）：导入材料时写“正在导入材料…”，不再一律写“正在发起…”。 */
@@ -166,6 +168,7 @@ export function Composer(props: {
                 “+”= 往本事项加文件：打开材料面板并直接弹出选择文件，进度与逐份结果就在面板里（看得到存进了哪个事项）；
                 “@ 材料”= 选这次读哪些。没选事项时“+”先让律师选放进哪个事项 */}
             <button
+              data-tour="composer-add"
               className={`tool tool-plus${menu === "material" ? " open" : ""}`}
               title={props.matterId ? `添加材料到「${matter?.title ?? "本事项"}」` : "添加材料（先选放进哪个事项）"}
               aria-label="添加材料"
@@ -199,7 +202,7 @@ export function Composer(props: {
           <>
             {/* 模型（Kimi 输入框右下同位）：任务固定用 K3（子步骤用 K2.6），具体型号由律所的云端路由决定——只显示、不做假的下拉 */}
             {props.models && props.models.length > 0 && props.onModelChange ? (
-              <ModelPicker title="任务模型" choices={props.models} value={props.model ?? null} onChange={props.onModelChange} foot="任务的主要步骤用所选模型，辅助步骤用 K2.6；按实际用量计入你的额度。" />
+              <ModelPicker title="任务模型" choices={props.models} value={props.model ?? null} onChange={props.onModelChange} foot="任务的主要步骤用所选模型，辅助步骤用 K2.6；按实际用量计入你的额度。" problem={props.modelProblem ?? null} />
             ) : (
               <span className="model-label" title="任务由 Kimi K3 处理（辅助步骤用 K2.6）">K3</span>
             )}

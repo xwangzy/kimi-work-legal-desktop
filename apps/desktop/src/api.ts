@@ -791,6 +791,11 @@ export interface ModelCatalogView {
   selected_unavailable?: { id: string; label: string; reason: string; reason_text: string | null };
   /** 该入口的模型（按排序；含不可用的）。 */
   models: ModelOption[];
+  /**
+   * 第 75 批（V49，A1）：目录没有更新成功（最近一次向云端取失败）：原因代码、律师话说明、现在显示的这份是何时取到的（null = 内置列表）。
+   * 取到即没有这一项。界面在选择器里如实写出并给“重试”。
+   */
+  problem?: { code: string; at: string; cached_at: string | null; text: string };
 }
 
 /** 内核广播：要重新登录（第 44 批同步；第 47 批起模型请求被网关按身份拒绝时也立即广播）。 */
@@ -1507,7 +1512,7 @@ export const api = {
     }>("search.titles", { q, labels }),
   /** 上手清单（第 46 批）：自己建的事项、自己导入的材料、自己发起的任务与其成果的数目，以及“去做”直达的目标。 */
   guideProgress: () =>
-    invoke<{ firm: string | null; user: string | null; own_matters: number; created_matters?: number; shared_matters?: number; materials: number; runs: number; deliverables: number; latest_matter_id: string | null; latest_run: { run_id: string; matter_id: string } | null }>("guide.progress"),
+    invoke<{ firm: string | null; user: string | null; own_matters: number; created_matters?: number; shared_matters?: number; materials: number; runs: number; deliverables: number; method_runs?: number; delivered?: number; latest_matter_id: string | null; latest_run: { run_id: string; matter_id: string } | null }>("guide.progress"),
   recentRuns: (limit = 5) =>
     invoke<{ runs: { run_id: string; matter_id: string; matter_title: string; scenario: string; status: string; updated_at: string; goal: string; title?: string | null; skill?: string | null }[]; waiting: { run_id: string; matter_id: string }[] }>("runs.list_recent", { limit }),
 
