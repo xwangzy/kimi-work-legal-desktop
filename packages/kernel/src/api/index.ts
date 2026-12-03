@@ -4,7 +4,7 @@
  * 所内节点都走这同一份方法表。签发已接入设备签名（§6.3）；审计事件入签名 hash 链（§6.4）；
  * 策略事件的签发人角色签名在同步阶段接入（当前经审计事件上链留痕）。
  */
-import { accountMetaOf, inviteCodeOf, kindOf, personOf, teamNameOf, validAid, workspaceItems, WORKSPACE_ROLES, type AccountMeta } from "../services/workspaces.ts";
+import { accountMetaOf, GUIDE_STEP_KEYS, inviteCodeOf, kindOf, personOf, teamNameOf, validAid, workspaceItems, WORKSPACE_ROLES, type AccountMeta } from "../services/workspaces.ts";
 import { accountErrorText, accountFailure, controlPlaneErrorText, CP_RULE_REJECTIONS, maskedPhoneOrNull, onboardingStateText, seatBlockReason } from "../account-session.ts";
 import { fetchRegistrationMeta, loginBody, smsPhoneInput, smsSendResult } from "../services/onboarding.ts";
 import { diagnoseView } from "../services/cloud-connection.ts";
@@ -132,6 +132,7 @@ import { rankTitles, type TitleCandidate } from "../services/title-search.ts";
 import { latestVersionOf, withFileVersions } from "../services/artifact-lineage.ts";
 import { createMatterFolderApi, folderViewOf } from "../services/matter-folder.ts";
 import { materialCaseIndex } from "../services/case-provenance.ts";
+import { noteDeliverableApproved, noteDeliverableExported, noteNodeTaskStarted, noteTaskFinished, noteTaskStarted, type ActivityContext } from "../services/activity-outbox.ts";
 
 export interface ApiDeps {
   db: KernelDb;
@@ -171,6 +172,11 @@ export interface ApiDeps {
   governance?: FirmGovernance;
   /** 控制面客户端（配置了控制面时；请求经闸门代发）。 */
   controlPlane?: ControlPlaneClient | null;
+  /**
+   * 第 75 批（V49）：使用统计（4 种事件，只有时刻、枚举与小整数；services/activity-outbox.ts）的写入上下文——本账号档案的 activity_key。
+   * 为空 = 不写（所内节点、待激活形态、用例）。写入与业务状态变更同一事务。
+   */
+  activity?: ActivityContext | null;
   /** 第 44 批：本机的账号会话（令牌只在内核与闸门之间流转，不给渲染层）。 */
   account?: {
     session(): AccountSessionFile | null;
@@ -2069,22 +2075,25 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
       const models = catalog.list(scope).map((m) => ({ id: m.id, label: m.label, description: m.description, sort: m.sort, thinking: m.thinking, efforts: m.efforts, capabilities: m.capabilities, scopes: m.scopes, max_context: m.max_context, default: m.id === def, available: m.available, reason: m.available ? null : (m.reason ?? (catalog.check(m.id, scope) as { reason?: string }).reason ?? null), reason_text: m.reason_text }));
       const saved = selectedModelOf(db, id.tenantId, id.userId, scope);
       const savedView = saved ? models.find((m) => m.id === saved) : undefined;
-      const selected = savedView?.available ? saved! : def;
+      // 第 75 批（复评 #17）：还没核对过目录时，律师记住的模型照样显示为选中（不说“已改用缺省”——这时哪个都还不能发送）
+      const selected = savedView?.available || (st.unverified && savedView) ? saved! : def;
       // 第 75 批（V49，A1）：目录没有更新成功时如实给出原因与现在显示的是哪天的版本（界面写在选择器里并给“重试”）；
       // 这台电脑要重新验证时原因按账号状态写（重试没用）。不改变列表内容：不写死、不补任何模型
       // 这台电脑要重新验证时，即使这一刻没有再去取（5 秒节流内），目录也一定取不到——同样如实给出
       const reverify = deps.controlPlane && deps.account?.problem?.() === "device_reverify_required";
-      const cpb = catalog.problem() ?? (reverify ? { code: "device_reverify_required", at: new Date().toISOString(), cached_at: st.fetched_at } : null);
+      // 第 75 批（复评 #17）：从没取到过本所的目录（还在取、或还没去取）时同样如实给出——列出的内置两项只是占位，取到之前不能发送
+      const cpb = catalog.problem() ?? (reverify ? { code: "device_reverify_required", at: new Date().toISOString(), cached_at: st.fetched_at } : st.unverified ? { code: "catalog_unverified", at: new Date().toISOString(), cached_at: null } : null);
       const problemCode = cpb ? (reverify ? "device_reverify_required" : cpb.code) : null;
       return {
         scope,
         version: st.version,
         source: st.source,
         fetched_at: st.fetched_at,
-        ...(cpb && problemCode ? { problem: { code: problemCode, at: cpb.at, cached_at: cpb.cached_at, text: catalogProblemText(problemCode, cpb.cached_at) } } : {}),
+        unverified: st.unverified,
+        ...(cpb && problemCode ? { problem: { code: problemCode, at: cpb.at, cached_at: cpb.cached_at, text: catalogProblemText(problemCode, cpb.cached_at, { unverified: st.unverified }) } } : {}),
         default: def,
         selected,
-        ...(saved && !savedView?.available ? { selected_unavailable: { id: saved, label: modelLabel(saved), reason: savedView?.reason ?? "unknown", reason_text: savedView?.reason_text ?? catalogReasonText("unknown", scope) } } : {}),
+        ...(saved && !savedView?.available && !st.unverified ? { selected_unavailable: { id: saved, label: modelLabel(saved), reason: savedView?.reason ?? "unknown", reason_text: savedView?.reason_text ?? catalogReasonText("unknown", scope) } } : {}),
         models,
       };
     },
@@ -2412,6 +2421,9 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
       const usesModel = est.scenario === "a1.agent_task" || est.scenario === "s1.contract_review" || askedModel !== null;
       let runModel: string | null = null;
       if (usesModel) {
+        // 第 75 批（复评 #17）：从没取到过本所的模型目录时先取一次（与进行中的那次合并）；仍取不到，下面 check() 一律不通过（unverified），
+        // 如实拒绝——不拿内置的 K3 顶上（“未经验证的默认模型回退”）
+        if (catalog.unverified()) await catalog.ensureVerified("start_unverified");
         const taskDefault = catalog.defaultFor("task");
         let chosen: string;
         if (followup) {
@@ -2424,6 +2436,10 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
         }
         runModel = chosen;
         const c = catalog.check(chosen, "task");
+        if (!c.ok && c.reason === "unverified") {
+          const pb = catalog.problem();
+          throw validation(catalogProblemText(pb?.code ?? "catalog_unverified", null, { unverified: true }), { field: "model", reason: "unverified", model: chosen, model_unavailable: true, catalog_unverified: true });
+        }
         if (!c.ok) {
           void catalog.refresh("start_rejected", { minIntervalMs: 30_000 });
           throw validation(
@@ -2458,24 +2474,28 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
       }
 
       const runId = newId("run");
-      db.run(
-        `INSERT INTO runs (run_id, tenant_id, matter_id, scenario, workflow_version, status, idempotency_key,
-                           input_snapshot, budget_points, points_reserved, estimate_id, created_by, model)
-         VALUES (?,?,?,?,'v5.0.0-g0','queued',?,?,?,?,?,?,?)`,
-        [
-          runId,
-          id.tenantId,
-          matterId,
-          est.scenario,
-          String(p.idempotency_key),
-          JSON.stringify({ ...est.input, estimate_id: est.estimate_id, goal: p?.goal, ...(title ? { title } : {}), topic_hint: p?.topic_hint ?? est.input.topic_hint, ...(runOptions ? { run_options: runOptions } : {}), ...(skill ? { skill, ...skillSnapshot(deps.skills, skill, primaryOutput) } : {}), ...(skillArgs ? { skill_args: skillArgs } : {}), ...(rulesSnap ? { review_rules: rulesSnap } : {}), ...(prefsSnap ? { writing_prefs: prefsSnap } : {}), ...(followup ?? {}), ...(followup && p?.review_apply === true ? { review_apply: true } : {}) }),
-          Math.min(est.points, budgetCap),
-          Math.min(est.points, budgetCap),
-          est.estimate_id,
-          id.userId,
-          runModel,
-        ],
-      );
+      // 第 75 批（V49）：任务行与使用统计 task.started 同一事务（示例事项、幂等键 sample- 开头的不记；节点设备上下文为空不记）
+      db.tx(() => {
+        db.run(
+          `INSERT INTO runs (run_id, tenant_id, matter_id, scenario, workflow_version, status, idempotency_key,
+                             input_snapshot, budget_points, points_reserved, estimate_id, created_by, model)
+           VALUES (?,?,?,?,'v5.0.0-g0','queued',?,?,?,?,?,?,?)`,
+          [
+            runId,
+            id.tenantId,
+            matterId,
+            est.scenario,
+            String(p.idempotency_key),
+            JSON.stringify({ ...est.input, estimate_id: est.estimate_id, goal: p?.goal, ...(title ? { title } : {}), topic_hint: p?.topic_hint ?? est.input.topic_hint, ...(runOptions ? { run_options: runOptions } : {}), ...(skill ? { skill, ...skillSnapshot(deps.skills, skill, primaryOutput) } : {}), ...(skillArgs ? { skill_args: skillArgs } : {}), ...(rulesSnap ? { review_rules: rulesSnap } : {}), ...(prefsSnap ? { writing_prefs: prefsSnap } : {}), ...(followup ?? {}), ...(followup && p?.review_apply === true ? { review_apply: true } : {}) }),
+            Math.min(est.points, budgetCap),
+            Math.min(est.points, budgetCap),
+            est.estimate_id,
+            id.userId,
+            runModel,
+          ],
+        );
+        noteTaskStarted(db, deps.activity, runId);
+      });
       queue.enqueue(runId);
       if (followupModeRaised) audit(db, id, "run.followup_mode_raised", "run", runId, sha256Hex(followupModeRaised), keyctx);
       return { run_id: runId, status: "queued", points_reserved: Math.min(est.points, budgetCap), ...(runModel ? { model: runModel, model_label: modelLabel(runModel) } : {}) };
@@ -2556,14 +2576,18 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
       const existing = db.get<any>(`SELECT task_id, status FROM node_tasks WHERE task_id = ? AND tenant_id = ?`, [taskId, id.tenantId]);
       if (existing) return { task_id: existing.task_id, status: existing.status, idempotent_replay: true };
       const input = { scenario, ...(p?.input ?? {}) };
-      db.run(`INSERT INTO node_tasks (task_id, tenant_id, matter_id, scenario, input_json, status, created_by) VALUES (?,?,?,?,?,'queued',?)`, [
-        taskId,
-        id.tenantId,
-        matter.matter_id,
-        scenario,
-        JSON.stringify(input),
-        id.userId,
-      ]);
+      // 第 75 批（V49）：节点上代跑的任务由发起成员的电脑在入队时记 task.started（节点设备自己不记），与登记同一事务
+      db.tx(() => {
+        db.run(`INSERT INTO node_tasks (task_id, tenant_id, matter_id, scenario, input_json, status, created_by) VALUES (?,?,?,?,?,'queued',?)`, [
+          taskId,
+          id.tenantId,
+          matter.matter_id,
+          scenario,
+          JSON.stringify(input),
+          id.userId,
+        ]);
+        noteNodeTaskStarted(db, deps.activity, taskId, matter.matter_id, id.userId, idem);
+      });
       audit(db, id, "run.node_enqueue", "matter", matter.matter_id, scenario, keyctx);
       // 同步收敛窗口收窄：配置了共享目录时内联导出一次（幂等；失败不阻断转交）
       let inlineExported = false;
@@ -2685,7 +2709,11 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
             `UPDATE runs SET status = 'failed', status_version = status_version + 1, updated_at = ?, points_reserved = 0, terminal_reason = ? WHERE run_id = ? AND status = 'reconciling'`,
             [new Date().toISOString(), "人工对账完成：已生效的调用重试时按幂等键返回存档结果，不重复执行；可经 runs.retry 重新排队", runId],
           );
-          if (r.changes > 0) runStatus = "failed";
+          if (r.changes > 0) {
+            runStatus = "failed";
+            // 第 75 批（V49）：对账迁出 reconciling 进入终态——使用统计 task.finished 与迁移同一事务
+            noteTaskFinished(db, deps.activity, runId, "failed");
+          }
         }
         return { run_id: runId, tool_operation_id: opId, resolution, remaining_unresolved: remaining, run_status: runStatus };
       });
@@ -2732,11 +2760,16 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
       const expected = Number(p?.expected_version);
       if (!Number.isInteger(expected)) throw validation("需要 expected_version（乐观并发）");
       // 乐观并发：版本不符即拒绝，不静默覆盖（§4.4）
-      const r = db.run(
-        `UPDATE runs SET status = 'cancelled', cancel_reason = ?, status_version = status_version + 1, updated_at = ?
-          WHERE run_id = ? AND status_version = ? AND status NOT IN ('succeeded','partial','failed','cancelled','expired','timed_out','reconciling')`,
-        [String(p?.reason ?? "用户取消"), new Date().toISOString(), runId, expected],
-      );
+      // 第 75 批（V49）：取消生效时使用统计 task.finished（cancelled）与迁移同一事务
+      const r = db.tx(() => {
+        const u = db.run(
+          `UPDATE runs SET status = 'cancelled', cancel_reason = ?, status_version = status_version + 1, updated_at = ?
+            WHERE run_id = ? AND status_version = ? AND status NOT IN ('succeeded','partial','failed','cancelled','expired','timed_out','reconciling')`,
+          [String(p?.reason ?? "用户取消"), new Date().toISOString(), runId, expected],
+        );
+        if (u.changes > 0) noteTaskFinished(db, deps.activity, runId, "cancelled");
+        return u;
+      });
       if (r.changes === 0) {
         const cur = db.get(`SELECT status, status_version FROM runs WHERE run_id = ?`, [runId]) as any;
         if (cur?.status === "reconciling") {
@@ -3311,6 +3344,8 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
           db.run(`UPDATE artifact_versions SET status = 'approved' WHERE artifact_version_id = ?`, [art.artifact_version_id]);
           keyctx.signer.append({ kind: "approval", refId: approvalId, matterId: art.matter_id, type: "approval.signed", payloadHash: sha256B64(signedPayload) });
           if (team) reconcileArtifactStatus(chainDeps(id), art.matter_id, art.artifact_version_id);
+          // 第 75 批（V49）：使用统计 deliverable.approved（只在批准时；退回不记），与签发同一事务
+          noteDeliverableApproved(db, deps.activity, art.artifact_version_id);
         });
         audit(db, id, `artifact.${decision}`, "artifact", art.artifact_version_id, art.sha256, keyctx);
         return {
@@ -3474,14 +3509,21 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
             [deliveryId, art.artifact_version_id, id.tenantId, art.matter_id, audience, art.sha256, action, linkedApprovalId, id.userId, String(p?.note ?? ""), at, sig.signer_device_id, sig.signature, sig.signed_payload],
           );
           reconcileArtifactStatus(chainDeps(id), art.matter_id, art.artifact_version_id);
+          // 第 75 批（V49）：使用统计 deliverable.exported（external_send），与交付记录同一事务
+          noteDeliverableExported(db, deps.activity, deliveryId, art.artifact_version_id, action);
         });
         return { delivery_id: deliveryId, action, package_sha256: art.sha256, status: "issued" };
       }
-      db.run(
-        `INSERT INTO deliveries (delivery_id, artifact_version_id, tenant_id, matter_id, audience, package_sha256, action, approval_id, actor_id, note)
-         VALUES (?,?,?,?,?,?,?,?,?,?)`,
-        [deliveryId, art.artifact_version_id, id.tenantId, art.matter_id, audience, art.sha256, action, linkedApprovalId, id.userId, String(p?.note ?? "")],
-      );
+      // 第 75 批（V49）：使用统计 deliverable.exported（download / external_send；archive 不记），与交付记录同一事务。
+      // 界面上“下载 Word / 导出 PDF / 在 Word 中打开 / 下载这 n 份”都在保存成功后经这里登记 download（应用内预览 restore:false 不经这里）
+      db.tx(() => {
+        db.run(
+          `INSERT INTO deliveries (delivery_id, artifact_version_id, tenant_id, matter_id, audience, package_sha256, action, approval_id, actor_id, note)
+           VALUES (?,?,?,?,?,?,?,?,?,?)`,
+          [deliveryId, art.artifact_version_id, id.tenantId, art.matter_id, audience, art.sha256, action, linkedApprovalId, id.userId, String(p?.note ?? "")],
+        );
+        noteDeliverableExported(db, deps.activity, deliveryId, art.artifact_version_id, action);
+      });
       return { delivery_id: deliveryId, action, package_sha256: art.sha256, status: action === "external_send" ? "issued" : art.status };
     },
 
@@ -6762,15 +6804,27 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
           deps.account?.noteMeta?.(j);
         }
         const ob = deps.account?.meta?.()?.onboarding ?? null;
-        return { supported: true, completed_at: ob?.completed_at ?? null, dismissed_at: ob?.dismissed_at ?? null };
+        // 第 75 批（复评 P1-4）：五步按账号记（steps）、看过导览按账号记（tour_seen_at）；旧云端不给这两项（steps_supported: false）
+        return { supported: true, completed_at: ob?.completed_at ?? null, dismissed_at: ob?.dismissed_at ?? null, steps_supported: Array.isArray(ob?.steps), steps: ob?.steps ?? [], tour_seen_at: ob?.tour_seen_at ?? null };
       },
       "account.onboardingMark": async (p) => {
         const cp = requireCpAccount();
-        const body = { ...(p?.completed === true ? { completed: true } : {}), ...(p?.dismissed === true ? { dismissed: true } : {}) };
-        if (Object.keys(body).length === 0) throw validation("请给 completed: true 或 dismissed: true");
+        // 第 75 批（复评 P1-4）：steps（五步中本机已完成的键）与 tour_seen（看过导览）——只有步骤名，没有事项、文件或内容
+        const steps = Array.isArray(p?.steps) ? GUIDE_STEP_KEYS.filter((k) => (p.steps as unknown[]).includes(k)) : [];
+        const body = {
+          ...(p?.completed === true ? { completed: true } : {}),
+          ...(p?.dismissed === true ? { dismissed: true } : {}),
+          ...(p?.tour_seen === true ? { tour_seen: true } : {}),
+          ...(steps.length > 0 ? { steps } : {}),
+        };
+        if (Object.keys(body).length === 0) throw validation("请给 completed / dismissed / tour_seen: true，或 steps");
         if (!(await has("onboarding_state"))) return unsupported({ ok: false });
-        const r = await accountCp(() => cp.account("POST", "/v1/me/onboarding", body));
-        // 应答带回两个时间戳时记下；不带时按本次动作在本机补记（只置不清）
+        // 旧云端（没有 onboarding_steps）只认完成 / 关闭：另两项不发，免得被拒
+        const extra = await has("onboarding_steps");
+        const sent = extra ? body : { ...(body.completed ? { completed: true } : {}), ...(body.dismissed ? { dismissed: true } : {}) };
+        if (Object.keys(sent).length === 0) return { ok: false, supported: false };
+        const r = await accountCp(() => cp.account("POST", "/v1/me/onboarding", sent));
+        // 应答带回时间戳时记下；不带时按本次动作在本机补记（只置不清）
         const prev = deps.account?.meta?.()?.onboarding ?? { completed_at: null, dismissed_at: null };
         const now = new Date().toISOString();
         deps.account?.noteMeta?.(accountMetaOf(r) ? r : { account_onboarding: { completed_at: prev.completed_at ?? (body.completed ? now : null), dismissed_at: prev.dismissed_at ?? (body.dismissed ? now : null) } });

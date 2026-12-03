@@ -7,8 +7,11 @@ import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
+  accountUsedElsewhere,
+  deviceLineVisible,
   deviceNoticeText,
   deviceNoticeVisible,
+  stepsToReport,
   doneCount,
   guideTourSteps,
   HINT_TEXT,
@@ -29,7 +32,7 @@ const kernel = () => readFileSync(fileURLToPath(new URL("../../../packages/kerne
 
 const P = (o: Partial<OnboardProgress> = {}): OnboardProgress => ({ own_matters: 0, materials: 0, runs: 0, deliverables: 0, method_runs: 0, delivered: 0, latest_matter_id: null, latest_run: null, ...o });
 const L = (o: Partial<LocalOnboarding> = {}): LocalOnboarding => ({ tourSeen: false, minimized: false, reopened: false, ...o });
-const V = (o: { progress?: OnboardProgress | null; account?: { supported: boolean; completed_at?: string | null; dismissed_at?: string | null } | null; local?: LocalOnboarding; onHome?: boolean }) =>
+const V = (o: { progress?: OnboardProgress | null; account?: { supported: boolean; completed_at?: string | null; dismissed_at?: string | null; steps_supported?: boolean; steps?: string[]; tour_seen_at?: string | null } | null; local?: LocalOnboarding; onHome?: boolean }) =>
   onboardVerdict({ progress: o.progress === undefined ? P() : o.progress, account: o.account ?? { supported: true }, local: o.local ?? L(), onHome: o.onHome ?? true, loginRequired: false });
 
 test("五步：建事项 → 加材料 → 选法律方法 → 发起任务 → 复核并交付成果；只看真实数据", () => {
@@ -60,7 +63,12 @@ test("“去做”去到真实位置，并在目标旁弹情境提示；提示�
   assert.deepEqual(onboardAction("method", P()), { kind: "home", hint: "scenarios" });
   assert.deepEqual(onboardAction("task", P()), { kind: "home", hint: "composer" });
   assert.deepEqual(onboardAction("deliver", P({ latest_run: { run_id: "run_1", matter_id: "mat_1" } })), { kind: "nav", path: "/run/run_1/mat_1" });
-  assert.deepEqual(onboardAction("deliver", P()), { kind: "nav", path: "/deliverables", hint: "nav-deliverables" });
+  assert.deepEqual(onboardAction("deliver", P({ runs: 2 })), { kind: "nav", path: "/deliverables", hint: "nav-deliverables" });
+  // 第 75 批第二轮评审 N8：这台电脑上还没有任务（换了电脑）——不跳到空的成果页，在输入框旁就地说明
+  // 第三轮复核 R7：账号在别的电脑上发起过任务才说“到做过任务的电脑上交付”；从没发起过的先发起一件
+  assert.deepEqual(onboardAction("deliver", P(), ["matter", "material", "method", "task"]), { kind: "home", hint: "composer#deliver-elsewhere" });
+  assert.deepEqual(onboardAction("deliver", P()), { kind: "home", hint: "composer#deliver-first" });
+  assert.match(src("components/GuideCoach.tsx"), /data-tour="\$\{anchor\.split\("#"\)\[0\]\}"/, "“锚点#说法”按锚点找目标");
   assert.match(src("components/Composer.tsx"), /data-tour="composer"/);
   assert.match(src("components/Composer.tsx"), /data-tour="composer-add"\s+className=\{`tool tool-plus/);
   assert.match(src("pages/Home.tsx"), /data-tour="scenarios"/);
@@ -112,24 +120,26 @@ test("本机状态按律所与成员分键（键里只有摘要），换账号�
   const store = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
   writeLocal(store, a, "tour", true);
   writeLocal(store, a, "min", true);
-  assert.deepEqual(readLocal(store, a), { tourSeen: true, minimized: true, reopened: false, deviceAck: false });
-  assert.deepEqual(readLocal(store, onboardKey("firm-a", "lawyer-2")), { tourSeen: false, minimized: false, reopened: false, deviceAck: false });
+  assert.deepEqual(readLocal(store, a), { tourSeen: true, minimized: true, reopened: false, deviceAck: false, inviteSkipped: false });
+  assert.deepEqual(readLocal(store, onboardKey("firm-a", "lawyer-2")), { tourSeen: false, minimized: false, reopened: false, deviceAck: false, inviteSkipped: false });
   writeLocal(store, a, "min", false);
   assert.equal(readLocal(store, a).minimized, false);
   const broken = { getItem: () => { throw new Error("x"); }, setItem: () => { throw new Error("x"); } };
-  assert.deepEqual(readLocal(broken, a), { tourSeen: false, minimized: false, reopened: false, deviceAck: false });
+  assert.deepEqual(readLocal(broken, a), { tourSeen: false, minimized: false, reopened: false, deviceAck: false, inviteSkipped: false });
   assert.doesNotThrow(() => writeLocal(broken, a, "tour", true));
 });
 
-test("导览按角色：个人律师五步；团队管理员多一步“团队”；团队成员第二步说团队共享事项会同步给同事", () => {
+test("导览按角色：与上手五步同一顺序（复评 P2-13）；团队管理员多一步“团队”；团队成员第二步说团队共享事项会同步给同事；欢迎卡按实际步数说“认识几个位置”", () => {
   const personal = guideTourSteps("personal");
-  assert.deepEqual(personal.map((s) => s.key), ["welcome", "matter", "task", "method", "review"]);
-  assert.deepEqual(personal.map((s) => s.anchors), [[], ["nav-matters"], ["composer"], ["scenarios"], ["nav-deliverables", "nav-reminders"]]);
+  assert.deepEqual(personal.map((s) => s.key), ["welcome", "matter", "material", "method", "task", "review"]);
+  assert.deepEqual(personal.map((s) => s.anchors), [[], ["nav-matters"], ["composer-add"], ["scenarios"], ["composer"], ["nav-deliverables", "nav-reminders"]]);
+  assert.match(personal[0]!.body, /认识五个位置/);
   const admin = guideTourSteps("team_admin");
   assert.equal(admin.at(-1)!.key, "keep");
   assert.match(admin.at(-1)!.body, /邀请同事/);
+  assert.match(admin[0]!.body, /认识六个位置/);
   const member = guideTourSteps("team_member");
-  assert.equal(member.length, 5);
+  assert.equal(member.length, 6);
   assert.match(member[1]!.body, /团队共享的事项会同步给一起办的同事/);
   assert.ok(!member.some((s) => /名额|邀请/.test(s.body)), "团队成员不出现邀请与名额");
   for (const s of [...admin, ...member]) assert.doesNotMatch(`${s.title}${s.body}`, /执行域|出站闸门|令牌|Agent|点数/);
@@ -151,11 +161,20 @@ test("界面：首页不再嵌上手清单；App 挂上手宿主（OPEN_GUIDE �
   // 自动导览只在取到账号级状态之后判定一次（免得老律师新电脑先弹一下）
   assert.match(host, /if \(autoTried\.current \|\| !verdict\.autoTour \|\| acct === null\) return;/);
   // 只在 Work 的首页、事项、成果、方法库、期限页显示；执行、复核、问答、设置页让位
-  assert.match(host, /const COACH_PAGES: ReadonlySet<Route\["page"\]> = new Set\(\["home", "matters", "matter", "deliverables", "methods", "reminders"\]\);/);
+  assert.match(host, /const COACH_PAGES: ReadonlySet<Route\["page"\]> = new Set\(\["home", "matters", "matter", "deliverables", "methods", "reminders", "run", "review"\]\);/);
+  // 复评 P2-11：任务执行与复核页只显示收起的圆点；复评 P1-10：收成圆点用向下箭头（× 只留给“不再显示”）
+  // 第二轮评审 N10：成果页也只留圆点（展开的浮标盖住预览右下角）
+  assert.match(host, /const COMPACT_PAGES: ReadonlySet<Route\["page"\]> = new Set\(\["run", "review", "deliverables"\]\);/);
+  // 第三轮复核 R5 / R8：“开始第一件工作”等导览卸载后再聚焦输入框；上面开着弹窗时 Esc 不连带收起上手面板
+  assert.match(host, /if \(then === "compose"\) setTimeout\(focusComposer, 80\)/);
+  assert.match(host, /if \(panelClosesOnEscape\(e, !!document\.querySelector\("\.modal-mask"\)\)\) setOpen\(false\);/);
+  assert.match(host, /title="收成圆点（上手指南不会关闭）" aria-label="收成圆点" onClick=\{\(\) => onMinimize\(true\)\}>\s*<Icon\.down \/>/);
   const tour = src("components/GuideTour.tsx");
   assert.match(tour, /开始第一件工作/);
   assert.match(tour, /if \(hasMatters\) onFinish\("done", "compose"\);/);
   assert.match(tour, /steps = GUIDE_STEPS/);
+  // 第三轮复核 R6：打开导览时焦点在 body（头像菜单关了焦点没处去）——关导览不“还给 body”，走浮标兜底
+  assert.match(tour, /if \(back && back !== document\.body && back\.isConnected\) back\.focus\(\);\s*else \{/);
 });
 
 test("视觉：浮标固定在主区右下角、不进版面流；层级低于模态框与导览；两套主题只用令牌；减少动效与打印时不出现", () => {
@@ -188,7 +207,75 @@ test("内核 guide.progress：补“带法律方法的任务数”与“签发�
 test("真实走查补（12-03）：导入材料后即时广播数据变更（上手进度不等定时刷新）；导览说明卡随窗口尺寸重排", () => {
   const mp = src("components/MaterialPicker.tsx");
   assert.match(mp, /p\.onImported\?\.\(out\);\s*\/\/[^\n]*\n\s*if \(out\.some\(\(o\) => o\.ok !== false\)\) notifyDataChanged\(\);/);
-  assert.match(src("components/GuideCoach.tsx"), /const off = onDataChanged\(load\);/);
+  // 数据变更即刷新进度；第二轮评审 N7 起角色（升级成团队后出“邀请同事”）也随之重读
+  assert.match(src("components/GuideCoach.tsx"), /const off = onDataChanged\(\(\) => \{\s*load\(\);\s*loadRole\(\);\s*\}\);/);
   const tour = src("components/GuideTour.tsx");
   assert.match(tour, /const on = \(\) => \{\s*measure\(\);\s*setViewTick\(\(t\) => t \+ 1\);\s*\};\s*window\.addEventListener\("resize", on\);/);
+});
+
+test("第 75 批复评 P1-4：上手按账号算——别的电脑上做过的步骤算数、看过导览不再重弹；这台电脑做完的步骤上报（只有步骤名）", () => {
+  const acct = { supported: true, steps_supported: true, steps: ["matter", "material"], tour_seen_at: "2026-12-03T06:00:00Z" };
+  // 第二台电脑：本机空，账号做过前两步 → 2/5，不自动弹导览，浮标照常
+  const steps = onboardSteps(P(), "personal", acct.steps);
+  assert.deepEqual(steps.map((s) => s.done), [true, true, false, false, false]);
+  assert.deepEqual(V({ account: acct }), { autoTour: false, coach: true, retire: false });
+  // 账号做过步骤 → 不按“老用户”悄悄记完成（老用户规则只在账号没有上手记录时用）
+  assert.equal(V({ account: { ...acct, tour_seen_at: null }, progress: P({ own_matters: 2, materials: 3, runs: 1 }) }).retire, false);
+  // 上报：本机做完、云端没记的；旧云端（不支持 steps）不报
+  assert.deepEqual(stepsToReport(P({ own_matters: 1, materials: 1, runs: 1, method_runs: 1 }), acct), ["method", "task"]);
+  assert.deepEqual(stepsToReport(P({ own_matters: 1 }), acct), []);
+  assert.deepEqual(stepsToReport(P({ own_matters: 1 }), { supported: true }), [], "旧云端");
+  assert.deepEqual(stepsToReport(P({ own_matters: 1 }), { supported: true, steps_supported: true, steps: [] }), ["matter"]);
+});
+
+test("第 75 批复评 P1-4：设备级提示不再漏掉“关闭过上手”与“还没做完”的账号；浮标在时并进浮标面板一行", () => {
+  const dismissed = { supported: true, dismissed_at: "2026-12-01T00:00:00Z" };
+  const midway = { supported: true, steps_supported: true, steps: ["matter"] };
+  assert.equal(accountUsedElsewhere(dismissed), true);
+  assert.equal(accountUsedElsewhere(midway), true);
+  assert.equal(accountUsedElsewhere({ supported: true, steps_supported: true, steps: [] }), false, "全新账号：走上手浮标");
+  assert.equal(deviceNoticeVisible({ progress: P(), account: dismissed, local: L() }), true, "关闭过上手的老律师换空电脑：出设备提示");
+  assert.equal(V({ account: dismissed }).coach, false, "同时不出上手浮标");
+  // 还没做完的：浮标照常（账号级），面板里另起一行“这台电脑是新的”
+  assert.equal(V({ account: midway }).coach, true);
+  assert.equal(deviceLineVisible({ progress: P(), account: midway }), true);
+  assert.equal(deviceLineVisible({ progress: P({ own_matters: 1 }), account: midway }), false, "这台电脑已有事项");
+  assert.equal(deviceLineVisible({ progress: P(), account: { supported: true, steps_supported: true, steps: [] } }), false);
+  const host = src("components/GuideCoach.tsx");
+  assert.match(host, /account\.onboardingMark\(\{ steps: todo \}\)/);
+  assert.match(host, /account\.onboardingMark\(\{ tour_seen: true \}\)/);
+  assert.match(host, /这台电脑是新的：下面打勾的是你在别的电脑上做过的/);
+  // 团队管理员：面板顶部“邀请同事”一行（可跳过，不计入五步；D-331 §6）
+  assert.match(host, /invite=\{role === "team_admin" && !local\.inviteSkipped\}/);
+  assert.match(host, /邀请同事（可选）/);
+});
+
+test("第 75 批复评 P1-9：导览焦点锁在说明卡里，关闭后焦点还回原处", () => {
+  const t = src("components/GuideTour.tsx");
+  assert.match(t, /e\.key === "Tab"[\s\S]*?querySelectorAll<HTMLElement>\("button:not\(\[disabled\]\)"\)[\s\S]*?e\.preventDefault\(\)/);
+  assert.match(t, /document\.addEventListener\("focusin", keep\)/);
+  assert.match(t, /const back = before\.current;[\s\S]*?back\.focus\(\)/);
+});
+
+test("第四轮复核 P2-1（R8）：弹窗与上手面板都在 window 上听 Esc——不论谁先注册，按一次 Esc 只关弹窗、面板不收（真实事件派发）", async () => {
+  const { modalEscape, panelClosesOnEscape } = await import("../src/lib/escape-keys.ts");
+  for (const order of ["modal-first", "panel-first"] as const) {
+    const win = new EventTarget();
+    let modalMounted = true;
+    let panelOpen = true;
+    // 弹窗关闭时同步卸载（React 在两次监听之间提交）：之后再查“上面有没有弹窗”就查不到了
+    const modal = (e: Event) => modalEscape(e as Event & { key: string }, modalMounted, () => (modalMounted = false));
+    const panel = (e: Event) => {
+      if (panelClosesOnEscape(e as Event & { key: string }, modalMounted)) panelOpen = false;
+    };
+    if (order === "modal-first") (win.addEventListener("keydown", modal), win.addEventListener("keydown", panel));
+    else (win.addEventListener("keydown", panel), win.addEventListener("keydown", modal));
+    const esc = () => Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" });
+    win.dispatchEvent(esc());
+    assert.equal(modalMounted, false, `${order}：弹窗关了`);
+    assert.equal(panelOpen, true, `${order}：面板还开着`);
+    // 再按一次：上面没有弹窗了，面板才收起
+    win.dispatchEvent(esc());
+    assert.equal(panelOpen, false, `${order}：第二次 Esc 收起面板`);
+  }
 });

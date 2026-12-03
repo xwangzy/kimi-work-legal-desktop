@@ -2,8 +2,9 @@
  * 模型选择器（第 66 批 V40 P0-4）：首页任务输入框与问答共用。选项来自云端模型目录（内核 models.list：按套餐与路由算出的
  * 可用 / 不可用及原因），客户端不写死模型名；不可用的置灰并写原因，不能选。具体上游型号与密钥不下发、不显示。
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "./Icons.tsx";
+import { useDismiss } from "./useDismiss.ts";
 import { api, onKernelEvent, type ModelCatalogView, type ModelScope } from "../api.ts";
 
 export interface ModelChoice {
@@ -32,20 +33,11 @@ export function ModelPicker({ choices, value, onChange, title = "选择模型", 
   problem?: ModelCatalogProblem | null;
 }) {
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", esc);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", esc);
-    };
-  }, [open]);
+  // 第 75 批（评审 §4 第 5 条）：菜单开着时 Esc 只收起菜单——开始面板里按 Esc 原来连面板一起关掉、已填的内容全丢
+  const ref = useDismiss<HTMLDivElement>(open, () => setOpen(false));
   if (choices.length === 0 && !problem) return null;
-  const cur = choices.find((c) => c.id === value && c.available) ?? choices.find((c) => c.isDefault && c.available) ?? choices.find((c) => c.available) ?? choices[0] ?? null;
+  // 第 75 批（D-340）：目录还没与云端核对时一个都不可用——照样显示律师选中的那一个（不跳到第一项），原因写在菜单里
+  const cur = choices.find((c) => c.id === value && c.available) ?? choices.find((c) => c.isDefault && c.available) ?? choices.find((c) => c.available) ?? choices.find((c) => c.id === value) ?? choices[0] ?? null;
   // 只有一个可选项、且目录是最新的时只显示名称，不做假的下拉；目录没有更新成功时（第 75 批）即使只有一项也要能点开看原因、重试——
   // 原来这时只剩一个不可点的“K3”，律师以为“选不了模型”，看不到任何原因
   if (choices.length === 1 && !problem && cur) return <span className="model-label" title={cur.description ?? undefined}>{cur.label}</span>;

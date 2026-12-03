@@ -769,7 +769,7 @@ export interface ModelOption {
   default: boolean;
   /** 现在能不能选（套餐不含、未定价、无线路、已停用、不支持工具调用时为 false；界面置灰并显示 reason_text）。 */
   available: boolean;
-  /** 不可用原因代码：not_in_plan / unpriced / no_route / disabled / no_tool_use / not_in_scope；可用时为 null。 */
+  /** 不可用原因代码：not_in_plan / unpriced / no_route / disabled / no_tool_use / not_in_scope；第 75 批起还有 unverified（这台电脑还没取到本所的模型目录，取到之前不能发送）；可用时为 null。 */
   reason: string | null;
   /** 不可用原因的中文说明（直接显示）；可用时为 null。 */
   reason_text: string | null;
@@ -783,6 +783,8 @@ export interface ModelCatalogView {
   /** cloud = 本次运行中从云端取到；cache = 上次取到的（离线时）；builtin = 从未取到 / 没有云端（开发形态、试用版）。 */
   source: "cloud" | "cache" | "builtin";
   fetched_at: string | null;
+  /** 第 75 批（复评 #17）：有云端来源却从没取到过本所的目录——列出的内置两项只是占位，一律不可用，取到之前不能发送（problem 写原因）。 */
+  unverified?: boolean;
   /** 这个入口的缺省模型编号。 */
   default: string;
   /** 现在应选中的：律师记住的（仍可用时）否则缺省。 */
@@ -1797,14 +1799,14 @@ export const account = {
   // 第 63 批：手机号 + 短信验证码登录（同一个内核方法，结果与密码登录相同）
   loginByPhone: (phone: string, smsCode: string) => invoke<any>("account.login", { phone, sms_code: smsCode }),
   /** 第 71 批（V45）：这台已登记的电脑上重新登录——验证码发到这个账号绑定的手机号（不用再输手机号；应答里只有打码号）。 */
-  smsSendRelogin: () => invoke<{ ok: true; phone: string | null; resend_after_s: number; expires_in_s: number; code_length: number; dry_run?: true; debug_code?: string }>("account.sms_send", { purpose: "login", relogin: true }),
+  smsSendRelogin: () => invoke<{ ok: true; phone: string | null; resend_after_s: number; expires_in_s: number; code_length: number; dry_run?: true; debug_code?: string; delivery?: "unconfirmed" }>("account.sms_send", { purpose: "login", relogin: true }),
   /** 第 71 批：用上面发到绑定手机号的验证码重新登录（结果同 login）。 */
   loginRelogin: (smsCode: string) => invoke<any>("account.login", { relogin: true, sms_code: smsCode }),
   resetRequest: (email: string) => invoke<{ ok: boolean; channel: "email" | "admin"; message?: string }>("account.reset_request", { email }),
   resetConfirm: (email: string, code: string, password: string) => invoke<{ ok: true }>("account.reset_confirm", { email, code, password }),
   // 第 62 批：注册策略（旧云端回 legacy）、短信验证码、用手机号找回密码
   registrationMeta: () => invoke<RegistrationMeta>("account.registration_meta"),
-  smsSend: (phone: string, purpose: SmsPurpose) => invoke<{ ok: true; phone: string | null; resend_after_s: number; expires_in_s: number; code_length: number; dry_run?: true; debug_code?: string }>("account.sms_send", { phone, purpose }),
+  smsSend: (phone: string, purpose: SmsPurpose) => invoke<{ ok: true; phone: string | null; resend_after_s: number; expires_in_s: number; code_length: number; dry_run?: true; debug_code?: string; delivery?: "unconfirmed" }>("account.sms_send", { phone, purpose }),
   resetConfirmByPhone: (phone: string, code: string, password: string) => invoke<{ ok: true }>("account.reset_confirm", { phone, code, password }),
   // 第 63 批：绑定手机号（账号还没有手机号）；更换手机号另要当前密码。结果里的手机号已打码
   bindPhone: (o: { phone: string; sms_code: string; password?: string }) => invoke<{ ok: true; phone: string | null }>("account.bind_phone", o),
@@ -1813,8 +1815,9 @@ export const account = {
    * 第 72 批（D-302，契约 02 §7）：账号级上手状态（只有两个时间戳，不含任何案卷信息）。
    * 内核或云端还不支持时返回 supported:false（旧内核没有这个方法会抛错——这里接住，按不支持处理，界面只用本机状态）。
    */
-  onboarding: () => invoke<{ supported: boolean; completed_at?: string | null; dismissed_at?: string | null }>("account.onboarding").catch(() => ({ supported: false as const })),
-  onboardingMark: (o: { completed?: true; dismissed?: true }) => invoke<{ ok: boolean }>("account.onboardingMark", o).catch(() => ({ ok: false })),
+  /** 第 75 批复评 P1-4：另带 steps（账号在任一电脑上做完的步骤）、tour_seen_at（看过导览）；旧云端 steps_supported 为 false。 */
+  onboarding: () => invoke<{ supported: boolean; completed_at?: string | null; dismissed_at?: string | null; steps_supported?: boolean; steps?: string[]; tour_seen_at?: string | null }>("account.onboarding").catch(() => ({ supported: false as const })),
+  onboardingMark: (o: { completed?: true; dismissed?: true; tour_seen?: true; steps?: string[] }) => invoke<{ ok: boolean }>("account.onboardingMark", o).catch(() => ({ ok: false })),
   logout: () => invoke<{ ok: true }>("account.logout"),
   me: () => invoke<AccountMe>("account.me"),
   changePassword: (current: string, next: string) => invoke<{ ok: true; other_sessions_revoked: number }>("account.change_password", { current, next }),

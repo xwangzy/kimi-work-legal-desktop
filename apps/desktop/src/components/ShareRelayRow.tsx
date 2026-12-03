@@ -10,8 +10,10 @@
  * 合伙人等不能管理的角色只读（can_manage 由内核按这台电脑判定）。旧内核没有这个方法时整行不出现。
  */
 import { useEffect, useState } from "react";
-import { api, teamMatters, type ShareRelayStatus } from "../api.ts";
+import { api, recovery, teamMatters, type ShareRelayStatus } from "../api.ts";
 import { carriedLine, dayOnly, relayExpiringText, renewPromptDue, renewPromptLines, renewPromptOf, shareRelayDoneText, shareRelayCloseLines, shareRelayEnableLines, shareRelayRenewLines, shareRelayRow, teamFaultText } from "../lib/team-matters.ts";
+import { FIRM_ROOT_ACTION, RECOVERY_CHANGED, ROOT_BACKUP_FIRST_TEXT, ROOT_BACKUP_FIRST_TITLE, clearRelayResume, enableNeedsRootBackup, firmRootOf, markRelayExport, takeRelayBack, type FirmRootStatus } from "../lib/firm-root.ts";
+import { startRecoveryExport } from "./FirmRootBackup.tsx";
 import { Icon } from "./Icons.tsx";
 import { Modal } from "./Modal.tsx";
 import { SettingRow } from "./SettingRow.tsx";
@@ -49,8 +51,39 @@ function useShareRelay(refreshOnOpen = false): [ShareRelayStatus | null | undefi
   return [s, setS];
 }
 
+/** 第 75 批（S-3 方案 A）：这台电脑的律所根备份状态（内核 backup.status.firm_root；导出恢复包后重读）。旧内核或读不到为 null。 */
+function useFirmRootStatus(): FirmRootStatus | null {
+  const [f, setF] = useState<FirmRootStatus | null>(null);
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      void recovery
+        .backupStatus()
+        .then((st: unknown) => live && setF(firmRootOf(st)))
+        .catch(() => undefined);
+    load();
+    window.addEventListener(RECOVERY_CHANGED, load);
+    return () => {
+      live = false;
+      window.removeEventListener(RECOVERY_CHANGED, load);
+    };
+  }, []);
+  return f;
+}
+
+/** 开通确认框里的“先导出整机恢复包”（必做的第一步；做完才出现“开通”按钮）。 */
+function RootBackupFirst() {
+  return (
+    <div className="relay-backup-first" role="note">
+      <strong>{ROOT_BACKUP_FIRST_TITLE}</strong>
+      <span>{ROOT_BACKUP_FIRST_TEXT}</span>
+    </div>
+  );
+}
+
 export function ShareRelayRow() {
   const [s, setS] = useShareRelay(true);
+  const root = useFirmRootStatus();
   // 云端还没有同事名单能力（team.roster 回 not_supported）时这一行只说“需要中软把云端升级后才能使用”（不说“暂时连不上”、不给按钮）
   const roster = useRoster(true);
   const [asking, setAsking] = useState<"enable" | "renew" | "close" | null>(null);
@@ -63,6 +96,15 @@ export function ShareRelayRow() {
     const t = setTimeout(() => setMsg(null), msg.text.length > 12 ? 9000 : 4000);
     return () => clearTimeout(t);
   }, [msg]);
+  // 第 75 批（评审 §4 第 18 条）：从开通确认框去导出整机恢复包、在备份页点了“回去开通同事之间同步”——读到状态后重新打开开通确认框
+  // （第一步已解锁，主按钮回到“开通”）；状态已变（别人开通了等）没有“开通”按钮时不弹，只清掉这一笔
+  useEffect(() => {
+    if (s === undefined || !takeRelayBack()) return;
+    if (shareRelayRow(s, Date.now(), roster).actions.some((a) => a.kind === "enable")) {
+      setAsking("enable");
+      document.getElementById("row-share-relay")?.scrollIntoView({ block: "center" });
+    }
+  }, [s, roster]);
   if (s === null && roster?.reason !== "not_supported") return null;
   const row = shareRelayRow(s ?? null, Date.now(), roster);
   const run = async (kind: "enable" | "renew") => {
@@ -74,6 +116,7 @@ export function ShareRelayRow() {
       const r = kind === "renew" ? await teamMatters.shareRelayRenew(undefined, draftId) : await teamMatters.shareRelayEnable(undefined, draftId);
       setS(r);
       setAsking(null);
+      clearRelayResume();
       setMsg({ text: shareRelayDoneText(r, kind === "renew"), ok: true });
       window.dispatchEvent(new Event(SHARE_RELAY_CHANGED));
       // 11c T8（20b）：续期 / 开通后侧栏底部“同事之间同步 n 天后到期”跟着重读（原来要换页才消失）
@@ -97,6 +140,8 @@ export function ShareRelayRow() {
   // 过期续期写明一并恢复的放宽项（内核 carry_relaxations.renew）；开通写明同时仍允许的（carry_relaxations.enable）
   const carried = asking === "renew" ? carriedLine(s?.carry_relaxations?.renew, expired ? "restore" : "renew") : asking === "enable" ? carriedLine(s?.carry_relaxations?.enable) : null;
   const title = asking === "close" ? "关闭同事之间同步" : asking === "renew" ? "续期同事之间同步" : "开通同事之间同步";
+  // 第 75 批（S-3 方案 A）：持根、没导出过整机恢复包——开通前先导出（主按钮换成“导出整机恢复包…”）
+  const backupFirst = asking === "enable" && enableNeedsRootBackup(root);
   return (
     <SettingRow label="同事之间同步" id="row-share-relay" hint="团队共享事项在同事电脑之间加密同步。">
       {s === undefined && row.state !== "upgrade" ? (
@@ -135,6 +180,7 @@ export function ShareRelayRow() {
       )}
       {asking && s && (
         <Modal title={title} onClose={() => !busy && setAsking(null)}>
+          {backupFirst && <RootBackupFirst />}
           <ul className="relay-lines">
             {lines.map((l) => (
               <li key={l}>{l}</li>
@@ -155,6 +201,19 @@ export function ShareRelayRow() {
                 }}
               >
                 去起草规则
+              </button>
+            ) : backupFirst ? (
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => {
+                  // 记一笔：导出并收起恢复码后，备份页给“回去开通同事之间同步”（第 75 批，评审 §4 第 18 条）
+                  markRelayExport();
+                  setAsking(null);
+                  startRecoveryExport();
+                }}
+              >
+                {FIRM_ROOT_ACTION}
               </button>
             ) : (
               <button type="button" className="btn-primary" disabled={busy} aria-busy={busy || undefined} onClick={() => void run(asking)}>
@@ -221,6 +280,7 @@ function markPromptSeen(key: string): void {
  */
 export function ShareRelayRenewPrompt() {
   const [s, setS] = useState<ShareRelayStatus | null>(null);
+  const root = useFirmRootStatus();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [open, setOpen] = useState(false);
@@ -252,6 +312,8 @@ export function ShareRelayRenewPrompt() {
   const lines = renewPromptLines(p.lead, p.kind === "renew" ? shareRelayRenewLines(s.threshold ?? 1, p.second, p.expired, p.second ? s.pending : null) : shareRelayEnableLines(s.threshold ?? 1, p.second, p.second ? s.pending : null));
   const carried = p.kind === "renew" ? carriedLine(s.carry_relaxations?.renew, p.expired ? "restore" : "renew") : carriedLine(s.carry_relaxations?.enable);
   const what = p.kind === "renew" ? "续期" : "开通";
+  // 第 75 批（S-3 方案 A）：确认另一位管理员发起的开通，而这台电脑持根、没导出过整机恢复包——先导出
+  const backupFirst = p.kind !== "renew" && enableNeedsRootBackup(root);
   const go = async () => {
     setBusy(true);
     setMsg(null);
@@ -270,6 +332,7 @@ export function ShareRelayRenewPrompt() {
   return (
     <Modal title={p.title} onClose={() => !busy && setOpen(false)}>
       <p className="relay-carried">{p.lead}</p>
+      {backupFirst && !msg?.ok && <RootBackupFirst />}
       <ul className="relay-lines">
         {lines.map((l) => (
           <li key={l}>{l}</li>
@@ -292,9 +355,24 @@ export function ShareRelayRenewPrompt() {
             <button type="button" className="btn-ghost" disabled={busy} onClick={() => setOpen(false)}>
               以后再说
             </button>
-            <button type="button" className="btn-primary" disabled={busy} aria-busy={busy || undefined} onClick={() => void go()}>
-              {busy ? "正在确认…" : `确认${what}`}
-            </button>
+            {backupFirst ? (
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => {
+                  // 第 75 批（评审 §4 第 18 条）：导出并收起恢复码后，备份页给“回去开通同事之间同步”（回到团队页那一行确认）
+                  markRelayExport();
+                  setOpen(false);
+                  startRecoveryExport();
+                }}
+              >
+                {FIRM_ROOT_ACTION}
+              </button>
+            ) : (
+              <button type="button" className="btn-primary" disabled={busy} aria-busy={busy || undefined} onClick={() => void go()}>
+                {busy ? "正在确认…" : `确认${what}`}
+              </button>
+            )}
           </>
         )}
       </div>

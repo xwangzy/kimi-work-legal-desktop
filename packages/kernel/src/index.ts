@@ -16,6 +16,7 @@ import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:f
 import { signSyncWith, SoftwareSigner, verifyBytes, verifyDeviceCertificate } from "@zr-legal/keys";
 import { collectRecoveryContent, openRecoveryPackage, peekRecoveryPackage, sealRecoveryPackage } from "./services/recovery-package.ts";
 import { cleanupRestoreStaging, configureBackup, markPrunePending, readBackupState, RESTORED_MARKER, restoreFromBackup, runBackup, type BackupDeps } from "./services/backup.ts";
+import { ActivityOutbox, loadOrCreateActivityKey, noteTaskFinished, pruneActivity, type ActivityContext } from "./services/activity-outbox.ts";
 import { writeExportFile } from "./services/export-file.ts";
 
 import { EgressGate, type DestinationKind } from "@zr-legal/egress";
@@ -44,7 +45,7 @@ import type { DepartedReason } from "@zr-legal/firm-trust";
 import { activationInfo, dropActivationClaim, membersApi, OnboardingService, ONBOARDING_METHODS, readActivationClaim, reconcilePendingRestore, removePendingWorkspace, writeJoinFailure, writePendingActivation } from "./services/onboarding.ts";
 import { FirmGovernance, localDevPolicyBody, firmPolicyInputOf, type FirmPolicyInput } from "./control-plane/governance.ts";
 import { ControlPlaneClient } from "./control-plane/client.ts";
-import { firmBundleBytes, parsePublicKeyMap } from "@zr-legal/firm-trust";
+import { firmBundleBytes, firmRootHeldBytes, parsePublicKeyMap } from "@zr-legal/firm-trust";
 import { appendAuditEvent, createLedgerSigner, rowPayloadHash } from "./ledger-signer.ts";
 import { AsyncMutex, Semaphore } from "./mutex.ts";
 import { materializeSkillsBundle } from "./skills-bundle.ts";
@@ -68,7 +69,7 @@ import { EgressApprovalStore } from "./services/egress-approvals.ts";
 import { screenSearchQuery } from "@zr-legal/egress-gate";
 import { createGateProvider, mockProvider, thinkingParams, thinkingControlOf } from "@zr-legal/model-broker";
 import { abortableChunks, collectStreamText, QaChatService } from "./services/qa-chat.ts";
-import { isModelRejection, ModelCatalogService } from "./services/model-catalog.ts";
+import { catalogProblemText, isModelRejection, ModelCatalogService } from "./services/model-catalog.ts";
 import { selectedModelOf } from "./services/model-prefs.ts";
 import { ReminderService } from "./services/reminders.ts";
 import { ShareRelaySync } from "./services/share-relay.ts";
@@ -290,11 +291,24 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
   const device = ensureDevice(db, keysDir, identity, { firmSlug: config.firmSlug, userSlug: config.userSlug, ...(config.activation?.device_id ? { deviceId: config.activation.device_id } : {}) }, { promoteSole: !config.activation });
   const signer = createLedgerSigner({ db, deviceId: device.deviceId, signer: device.signer, tenantId: identity.tenantId });
   bootPhase("identity_device");
+  // 第 75 批（V49）：使用统计（4 种事件，services/activity-outbox.ts）。每个账号档案一把本机随机钥（keys/activity-key.json，封装、不进备份）；
+  // 所内节点（证书角色 node：代跑的任务由发起成员的电脑记）与待激活形态不记。本批缺省开启（待拍板是否给律所管理员关闭开关）
+  let activity: ActivityContext | null = null;
+  if (device.cert.role !== "node" && !config.onboarding) {
+    try {
+      activity = { key: loadOrCreateActivityKey(keysDir), selfDeviceId: device.deviceId };
+      pruneActivity(db);
+    } catch (e) {
+      slog.event("KERNEL_ACTIVITY_UNAVAILABLE", errFields(e));
+    }
+  }
   // 从备份恢复后的第一次正常启动（复核 R2A-14）：在恢复出的账本里记一条审计（本设备何时从备份恢复），界面据此提醒“原电脑丢失请联系管理员”
   {
     const marker = join(config.workspaceDir, RESTORED_MARKER);
     if (existsSync(marker)) {
       appendAuditEvent(db, signer, { tenantId: identity.tenantId, actorId: identity.userId, action: "device.restored_from_backup", kind: "device", objectId: device.deviceId, matterId: null });
+      // 第 75 批（V49）：恢复出的账本里的使用统计发件箱是原电脑记的（原电脑的随机钥），不由这台电脑代发，清空
+      db.run(`DELETE FROM activity_outbox`);
       rmSync(marker, { force: true });
     }
   }
@@ -780,6 +794,8 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
       broadcastRef.current?.({ type: "kernel.departed_due" });
     }
   };
+  // 第 75 批（V49，S-4）：持根上报（这台电脑握着律所根、导出过几份带律所根的恢复包）——函数在下面恢复包一节定义后赋值
+  let firmRootReportRef: (() => { packaged: number; sig: string } | null) | null = null;
   // 控制面客户端（只在配置了控制面时）：请求经闸门代发，内核本身不联网
   const controlPlane =
     governance.mode === "control_plane" && !config.onboarding
@@ -807,8 +823,11 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
               return null;
             }
           },
+          firmRootReport: () => firmRootReportRef?.() ?? null,
           // 客户端版本（主进程从安装包取，经 ZR_APP_VERSION 给内核）：随登记请求上报，控制面只做版本分布统计
           clientVersion: env.ZR_APP_VERSION ?? null,
+          // 第 75 批（V49）：使用统计发件箱——设备登记成功后随同步发出（POST /v1/devices/activity，同一设备签名通道），不另开定时器与连接
+          activity: activity ? new ActivityOutbox(db) : null,
           // 第 13 批：经开通码激活的创始设备首次登记根公钥时出示认领凭据，登记成功即删除暂存
           activationClaim: () => readActivationClaim(keysDir),
           onEnrolled: () => dropActivationClaim(keysDir),
@@ -1002,7 +1021,7 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
   // 第 58 批（D-235）：独立复核与回看缺省高强度推理（第 57 批两卡对照：high 都抓到评分认定的头号问题，low 都漏了；每单多约 1.5～5.5 分钟、0.1～0.15 元）。
   // ZR_REVIEW_EFFORT=low 可调回低强度（例如额度紧张时）
   const reviewEffort = env.ZR_REVIEW_EFFORT === "low" ? ("low" as const) : ("high" as const);
-  const workflowDeps = { db, blobs, selfDeviceId: device.deviceId, broker, agentClient, lawdb, signer, tokens, agentWorkLimitMs, agentWallMs, skillPrimaryOf, independentReview, reviewLimitMs, reviewRetryWaitMs, reviewFixLimitMs, redlineLimitMs, reviewEffort, vouchKnownOnly: (rid: string, text: string) => gate.vouchKnownOnly(rid, text), onAgentFailure: (error: string | null) => onModelRejection(error), modelSpecOf: (id: string) => { const m = modelCatalog.find(id); return m ? { capabilities: [...m.capabilities], max_context: m.max_context, thinking: m.thinking } : null; } };
+  const workflowDeps = { db, blobs, selfDeviceId: device.deviceId, activity, broker, agentClient, lawdb, signer, tokens, agentWorkLimitMs, agentWallMs, skillPrimaryOf, independentReview, reviewLimitMs, reviewRetryWaitMs, reviewFixLimitMs, redlineLimitMs, reviewEffort, vouchKnownOnly: (rid: string, text: string) => gate.vouchKnownOnly(rid, text), onAgentFailure: (error: string | null) => onModelRejection(error), modelSpecOf: (id: string) => { const m = modelCatalog.find(id); return m ? { capabilities: [...m.capabilities], max_context: m.max_context, thinking: m.thinking } : null; } };
   queue.register("legalRun", createLegalWorkflow(workflowDeps));
 
   const ocrModelPaths = {
@@ -1028,6 +1047,8 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
     thinkingOf: (alias) => thinkingControlOf(broker.resolveRoute(alias)),
     // 第 66 批：可选模型、显示名与缺省读云端模型目录（ZR_QA_ROUTE 只作开发覆盖）；律师在问答里记住的模型按本人存在本机
     catalog: () => modelCatalog.models(),
+    // 第 75 批（复评 #17）：从没取到过本所的目录时先取一次；仍取不到不发送，说明原因（取不到的代码见 catalogProblemText）
+    catalogGate: async () => ((await modelCatalog.ensureVerified("qa_unverified")) ? null : catalogProblemText(modelCatalog.problem()?.code ?? "catalog_unverified", null, { unverified: true })),
     selectedRoute: (tid, uid) => selectedModelOf(db, tid, uid, "qa"),
     defaultRoute: () => env.ZR_QA_ROUTE ?? modelCatalog.defaultFor("qa"),
     ask: async (input) => {
@@ -1039,7 +1060,8 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
       if (route.provider === "mock") return collectStreamText(abortableChunks((await mockProvider.chatStream(route, req)).chunks, input.signal), input.onDelta, input.onReasoning);
       // 第 74 批（QB-5）：本机没有席位令牌（还没分到名额、刚分到还没取）时先立即取一次（至多等 4 秒、节流 10 秒）——管理员刚分配了名额，律师一问即可用
       if (governance.mode === "control_plane" && !governance.seatToken() && !governance.exitMode()) await controlPlaneRef.current?.seatHint({ wait: true, waitMs: 4_000 }).catch(() => false);
-      const meta = { nonce: randomUUID(), clientIdempotencyId: `qa_${randomUUID()}`, task: { tid: input.tenantId, uid: input.userId, mid: "qa", rid: input.conversationId }, routePrefix: `/q/${encodeURIComponent(input.conversationId)}` };
+      const meta = { nonce: randomUUID(), clientIdempotencyId: `qa_${randomUUID()}`, task: { tid: input.tenantId, uid: input.userId, mid: "qa", rid: input.conversationId }, routePrefix: `/q/${encodeURIComponent(input.conversationId)}`, ...(input.signal ? { signal: input.signal } : {}) };
+      // 第 75 批：停止信号也交给闸门请求本身（undici 中止即断开连接）——流正卡在等下一段时 return() 要等下一段到来才生效，信号不用等
       return collectStreamText(abortableChunks((await qaGate.chatStream(route, req, meta)).chunks, input.signal), input.onDelta, input.onReasoning);
     },
     onPartial: (streamId, text, conversationId) => broadcastRef.current?.({ type: "chat.delta", stream_id: streamId, text, ...(conversationId ? { conversation_id: conversationId } : {}) }),
@@ -1260,6 +1282,7 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
     matterPolicy: (mid) => kapMatterPolicy(db, mid, firmPolicy()),
     governance,
     controlPlane,
+    activity,
     ...(controlPlane ? { account: accountDeps } : {}),
     reminders,
     shareRelay,
@@ -1328,11 +1351,16 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
           [matter_id, device.deviceId],
         )) {
           const why = all ? "本设备已被吊销" : "你已被移出该事项";
-          const changed = db.run(
-            `UPDATE runs SET status = 'cancelled', cancel_reason = ?, status_version = status_version + 1, updated_at = ?
-              WHERE run_id = ? AND status NOT IN ('succeeded','partial','failed','cancelled','expired','timed_out','reconciling')`,
-            [why, new Date().toISOString(), r.run_id],
-          ).changes;
+          // 第 75 批（V49）：内核自身的终止也是进入终态——使用统计 task.finished（cancelled）与迁移同一事务
+          const changed = db.tx(() => {
+            const n = db.run(
+              `UPDATE runs SET status = 'cancelled', cancel_reason = ?, status_version = status_version + 1, updated_at = ?
+                WHERE run_id = ? AND status NOT IN ('succeeded','partial','failed','cancelled','expired','timed_out','reconciling')`,
+              [why, new Date().toISOString(), r.run_id],
+            ).changes;
+            if (n > 0) noteTaskFinished(db, activity, r.run_id, "cancelled");
+            return n;
+          });
           revokeRun(r.run_id);
           // 内核自身的终止上签名链（复核 C-A20：不经状态机接口，也要留痕）
           if (changed > 0) {
@@ -1676,6 +1704,44 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
       const anyMark = db.get(`SELECT 1 AS x FROM audit_events WHERE action = 'recovery.firm_root_packaged' AND tenant_id = ? LIMIT 1`, [identity.tenantId]);
       return { held: true, packaged_at: anyMark ? null : (packageStats().recent[0] ?? null) };
     };
+    /** 第 75 批（S-4）：这台电脑导出过几份带当前律所根的恢复包（与 firmRootBackup 同一口径：没有任何标记的旧记录按生成过的恢复包份数算）。 */
+    const firmRootPackagedCount = (pem: string): number => {
+      const mine = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM audit_events WHERE action = 'recovery.firm_root_packaged' AND tenant_id = ? AND detail_hash = ?`, [identity.tenantId, firmRootMark(pem)])!.n;
+      if (mine > 0) return mine;
+      const anyMark = db.get(`SELECT 1 AS x FROM audit_events WHERE action = 'recovery.firm_root_packaged' AND tenant_id = ? LIMIT 1`, [identity.tenantId]);
+      return anyMark ? 0 : packageStats().created;
+    };
+    // 第 75 批（V49，S-4）：持根上报——律所根签名证明“这台电脑握着律所根” + 导出份数（只有计数，不含内容）。不持有律所根的电脑不报
+    firmRootReportRef = () => {
+      let r: { publicKeyPem: string; privateKeyPem: string };
+      try {
+        r = getFirmRootPrivateKey(keysDir);
+      } catch {
+        return null;
+      }
+      const packaged = Math.min(999, firmRootPackagedCount(r.publicKeyPem));
+      return { packaged, sig: new SoftwareSigner(r.privateKeyPem).signSync(firmRootHeldBytes(identity.tenantId, device.deviceId, packaged)) };
+    };
+    /**
+     * 第 75 批（V49，S-3 方案 A）：开通“同事之间同步”前，持有律所根的这台电脑必须先导出过一份带律所根的整机恢复包——
+     * 同步一旦开通，续期要管理员签名、新电脑要律所根确认；律所根只在这台电脑上，丢了只能请中软“重置开通”。
+     * 只拦“开通”（含第二位管理员在持根电脑上确认开通）；续期不拦（拦了会让同步暂停）；不持根的管理员电脑查不到持根电脑的备份，不拦（运营控制台按持根上报提示）。
+     */
+    {
+      const enable = api["firm_policy.share_relay_enable"];
+      const status = api["firm_policy.share_relay_status"];
+      if (enable && status)
+        api["firm_policy.share_relay_enable"] = async (p, id) => {
+          const fr = firmRootBackup();
+          if (fr.held && !fr.packaged_at) {
+            // 不是管理员、中软还没部署共享通道、已开通：交给原流程如实回（别让“先导出”盖过真正的原因）
+            const st = (await status(p, id)) as { state?: string; can_manage?: boolean; relay_configured?: boolean } | null;
+            if (st?.state !== "allowed" && st?.can_manage !== false && st?.relay_configured !== false)
+              throw new DomainError("conflict", "开通同事之间同步前，请先在这台电脑上导出整机恢复包：律所根只在这台电脑上，这台电脑丢失或损坏后，全所将无法续期规则、无法确认新电脑。", 409, { reason: "firm_root_backup_required" });
+          }
+          return enable(p, id);
+        };
+    }
     api["recovery.create_package"] = (p) => {
       notRevoked();
       const target = String(p?.path ?? "");

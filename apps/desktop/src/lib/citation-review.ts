@@ -196,6 +196,24 @@ export interface FactMarkView {
   status: "confirmed" | "proposed";
   /** decided_by_name / decided_by_me：第 74 批（D9）——团队事项里事实的确认人（同事在他的电脑上确认、随同步过来的，写“某某确认”）。 */
   facts: { fact_id: string; statement: string; status: "confirmed" | "proposed"; filename: string | null; quote: string | null; decided_by_name?: string | null; decided_by_me?: boolean }[];
+  /** 第 75 批复评 P0：段内写了、已确认的事实里却没有的具体内容（推算的日期、金额等）；有则整段“未确认事实”。 */
+  unmatched?: string[];
+  /** 第 75 批第二轮评审 N3：所在段落序号（旧内核没有）。预览每段一枚角标，汇总按段数。 */
+  para?: number;
+}
+
+/**
+ * 事实角标按段计数（第 75 批第二轮评审 N3）：预览每段只画一枚角标，汇总原来按“处”（日期出现次数）数，
+ * 律师看到 7 枚角标、汇总却写“8 处”。同段各处状态相同，按段去重；旧内核没有 para 时每处当一段。纯函数。
+ */
+export function factParaCounts(marks: readonly FactMarkView[] | null | undefined): { total: number; confirmed: number } {
+  const seen = new Map<string, FactMarkView["status"]>();
+  (marks ?? []).forEach((m, i) => {
+    const k = typeof m.para === "number" ? `p${m.para}` : `i${i}`;
+    if (!seen.has(k) || m.status !== "confirmed") seen.set(k, m.status);
+  });
+  const all = [...seen.values()];
+  return { total: all.length, confirmed: all.filter((s) => s === "confirmed").length };
 }
 
 /** 一条事实在角标悬停里的确认情况：未确认 →“（未确认）”；同事确认的 →“（某某确认）”；本人确认的或不知道是谁不另写。纯函数。 */
@@ -216,14 +234,25 @@ export function previewFactMarks(marks: readonly FactMarkView[] | null | undefin
     mark: m.status === "confirmed" ? "已确认事实" : "未确认事实",
     tone: m.status === "confirmed" ? ("confirmed" as const) : ("orange" as const),
     fact: m.status,
-    title: plain(m.facts.map((f) => `· ${f.statement}${factConfirmNote(f)}${f.filename ? `\n  出处《${f.filename}》${f.quote ? `：“${f.quote.slice(0, 60)}${f.quote.length > 60 ? "…" : ""}”` : ""}` : ""}`).join("\n")),
+    title: plain(
+      [
+        ...m.facts.map((f) => `· ${f.statement}${factConfirmNote(f)}${f.filename ? `\n  出处《${f.filename}》${f.quote ? `：“${f.quote.slice(0, 60)}${f.quote.length > 60 ? "…" : ""}”` : ""}` : ""}`),
+        ...unmatchedLines(m.unmatched),
+      ].join("\n"),
+    ),
   }));
 }
 
-/** 事实角标的一行汇总：“文中 4 处写到事项事实：已确认 3 · 未确认 1”；没有时为空。 */
+/**
+ * 段内写了、已确认的事实里却没有的具体内容（第 75 批复评 P0）：每处一行，说明为什么整段是“未确认事实”、律师该怎么处理。纯函数。
+ */
+export function unmatchedLines(unmatched: readonly string[] | null | undefined): string[] {
+  return (unmatched ?? []).map((u) => `· 段内“${u}”不在已确认的事实里（可能是推算或尚未核对的内容）：属实的话，到事项“事实”里补上或改正后确认`);
+}
+
+/** 事实角标的一行汇总：“文中 4 段写到事项事实：已确认 3 · 未确认 1”（按段数，与预览里的角标枚数一致）；没有时为空。 */
 export function factMarksSummary(marks: readonly FactMarkView[] | null | undefined): string {
-  const list = marks ?? [];
-  if (list.length === 0) return "";
-  const ok = list.filter((m) => m.status === "confirmed").length;
-  return `文中 ${list.length} 处写到事项事实：${[ok ? `已确认 ${ok}` : "", list.length - ok ? `未确认 ${list.length - ok}` : ""].filter(Boolean).join(" · ")}`;
+  const { total, confirmed: ok } = factParaCounts(marks);
+  if (total === 0) return "";
+  return `文中 ${total} 段写到事项事实：${[ok ? `已确认 ${ok}` : "", total - ok ? `未确认 ${total - ok}` : ""].filter(Boolean).join(" · ")}`;
 }

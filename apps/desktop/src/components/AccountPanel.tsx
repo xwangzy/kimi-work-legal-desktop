@@ -16,7 +16,7 @@ import { LoginMethodTabs, SmsCodeFields, useLoginMethod, useRegistrationMeta, us
 import { DeviceLimitList } from "./DeviceLimitList.tsx";
 import { useWorkspace } from "./WorkspaceSwitch.tsx";
 import { currentProfileMark, isSwitchResult, waitForProfileSwitch } from "../lib/account-switch.ts";
-import { accountWho, recentLoginRows, canRenameDevices, checkDeviceName, DEVICE_NAME_MAX, deviceName, deviceState, maskPhoneTight, passwordIdOk, reloginSmsFailure, resetIdKind, switchingText, type AccountDevice } from "../lib/account.ts";
+import { accountWho, otherSessions, recentLoginRows, canRenameDevices, checkDeviceName, DEVICE_NAME_MAX, deviceName, deviceState, maskPhoneTight, passwordIdOk, reloginSmsFailure, resetIdKind, smsHintClass, smsHintWarn, smsSentHint, switchingText, type AccountDevice } from "../lib/account.ts";
 
 /** 账号状态变了（登录、退出）：App 顶部横幅据此立即刷新。 */
 export const ACCOUNT_CHANGED = "kwl:account-changed";
@@ -276,6 +276,7 @@ function ReloginCodeFields(p: { knownPhone: string | null; code: string; setCode
   // 发码前就显示内核给的打码号；发出后以云端这次回的为准
   const masked = sent ?? (p.knownPhone ? maskPhoneTight(p.knownPhone) : null);
   const [hint, setHint] = useState("");
+  const [hintWarn, setHintWarn] = useState(false);
   const codeRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (wait <= 0) return;
@@ -292,7 +293,9 @@ function ReloginCodeFields(p: { knownPhone: string | null; code: string; setCode
       const r = await account.smsSendRelogin();
       if (r.phone) setSent(maskPhoneTight(r.phone));
       setWait(r.resend_after_s || p.resendSeconds);
-      setHint(r.dry_run && r.debug_code ? `测试环境：验证码是 ${r.debug_code}（正式环境会发到手机）` : `验证码已发送，${Math.round((r.expires_in_s || 600) / 60)} 分钟内有效`);
+      // 第 75 批（O-2）：上面一栏已写发到哪个号，这里不重复号码；短信平台超时写“可能已发出”
+      setHint(smsSentHint(r, null));
+      setHintWarn(smsHintWarn(r));
       codeRef.current?.focus();
     } catch (e) {
       if (reloginSmsFailure(e) === "fallback") return p.onUnavailable();
@@ -336,7 +339,7 @@ function ReloginCodeFields(p: { knownPhone: string | null; code: string; setCode
             {sending ? "正在发送…" : wait > 0 ? `${wait} 秒后重新获取` : sent ? "重新获取" : "获取验证码"}
           </button>
         </span>
-        {hint && <span className="muted sms-hint">{hint}</span>}
+        {hint && <span className={smsHintClass(hintWarn)} role="status">{hint}</span>}
       </label>
     </>
   );
@@ -357,6 +360,7 @@ export function ResetPasswordForm({ meta, prefill = "", page = true, onBack, onD
   const [sending, setSending] = useState(false);
   const [wait, setWait] = useState(0);
   const [hint, setHint] = useState("");
+  const [hintWarn, setHintWarn] = useState(false);
   const [err, setErr] = useState("");
   const codeRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -377,10 +381,12 @@ export function ResetPasswordForm({ meta, prefill = "", page = true, onBack, onD
       if (kind === "phone") {
         const r = await account.smsSend(id.trim(), "reset");
         setWait(r.resend_after_s || f.resendSeconds);
-        setHint(r.dry_run && r.debug_code ? `测试环境：验证码是 ${r.debug_code}（正式环境会发到手机）` : `验证码已发送到 ${r.phone ? maskPhoneTight(r.phone) : "你的手机"}，${Math.round((r.expires_in_s || 600) / 60)} 分钟内有效`);
+        setHint(smsSentHint(r, r.phone ? maskPhoneTight(r.phone) : "你的手机"));
+        setHintWarn(smsHintWarn(r));
       } else {
         const r = await account.resetRequest(id.trim());
         setWait(60);
+        setHintWarn(false);
         setHint(r.channel === "admin" && f.phoneReset && !r.message ? "这个邮箱没有开通邮件验证码：可改填注册时验证过的手机号，或向律所管理员、客服要一个重置码填在下面。" : resetNextText(r));
       }
       codeRef.current?.focus();
@@ -457,7 +463,7 @@ export function ResetPasswordForm({ meta, prefill = "", page = true, onBack, onD
             {sending ? "正在发送…" : wait > 0 ? `${wait} 秒后重新获取` : "获取验证码"}
           </button>
         </span>
-        {hint && <span className="muted sms-hint">{hint}</span>}
+        {hint && <span className={smsHintClass(hintWarn)} role="status">{hint}</span>}
       </label>
       <PasswordField label="新密码" value={pw} onChange={setPw} rules email={kind === "email" ? id.trim() : ""} placeholder="设置新密码" />
       {err && (
@@ -788,6 +794,8 @@ export function AccountSection({ firm }: { firm: string | null }) {
   const deviceLimit = typeof (me?.account as { device_limit?: unknown } | undefined)?.device_limit === "number" ? (me!.account as { device_limit: number }).device_limit : null;
   const renamable = canRenameDevices(devices);
   const canSignout = devices.some((d) => typeof d.state === "string");
+  // 第 75 批（U-2）：电脑的登录已在“登录过的电脑”里，“仍有效的登录”只列其余的（网页上的登录等）
+  const otherLogins = otherSessions(sessions, devices);
   return (
     <>
       {msg && <div className="banner">{msg}</div>}
@@ -800,7 +808,8 @@ export function AccountSection({ firm }: { firm: string | null }) {
             <div>
               <b>{a?.name ?? st.account?.name}</b>
               {/* 第 72 批：个人工作室里你就是唯一的成员，不写“管理员”。设计评分 C8：只在确知是团队空间时写角色（账号详情还没取到、或旧云端没给 personal 时不先写一个“管理员”再收回） */}
-              {(ws.kind === "team" || (ws.kind === null && me?.personal === false)) && <span className="pill pill-gray">{roleLabel(a?.role ?? st.account?.role)}</span>}
+              {/* 第 75 批（U-2）：上面“工作空间”一节已写角色（云端支持工作空间时），这里不再重复 */}
+              {!ws.list?.supported && (ws.kind === "team" || (ws.kind === null && me?.personal === false)) && <span className="pill pill-gray">{roleLabel(a?.role ?? st.account?.role)}</span>}
               {/* 设计评分第四轮 C8：能打开设置就说明已登录，不再写“登录中”；标签只留中性灰底与状态点两种 */}
             </div>
             <div className="muted">{a?.email ?? st.account?.email}</div>
@@ -814,10 +823,13 @@ export function AccountSection({ firm }: { firm: string | null }) {
                 }}
               />
             )}
-            <div className="muted">
-              {a?.org?.name ?? firm ?? "本所"}
-              {me?.session ? ` · 本次登录 ${dayLabel(me.session.created_at)}起，不使用到 ${dayLabel(me.session.idle_expires_at)}会自动退出` : ""}
-            </div>
+            {/* 第 75 批（U-2，设计评分第四轮 C8 第 5 条）：上面“工作空间”一节已写当前工作空间名，这里不再重复，只写本次登录 */}
+            {(() => {
+              const org = ws.list?.supported ? null : (a?.org?.name ?? firm ?? "本所");
+              const login = me?.session ? `本次登录 ${dayLabel(me.session.created_at)}起，不使用到 ${dayLabel(me.session.idle_expires_at)}会自动退出` : null;
+              const line = [org, login].filter(Boolean).join(" · ");
+              return line ? <div className="muted">{line}</div> : null;
+            })()}
           </div>
         </div>
         {meErr && <div className="muted">暂时取不到账号详情（{meErr}）。</div>}
@@ -948,10 +960,10 @@ export function AccountSection({ firm }: { firm: string | null }) {
           </ul>
         </SettingRow>
       )}
-      {me && (
-        <SettingRow label="仍有效的登录" hint="这些电脑和网页现在仍处于登录状态。不认识的请马上下线，并修改密码。">
+      {me && otherLogins.length > 0 && (
+        <SettingRow label="仍有效的登录" hint={canSignout ? "网页等其他地方的登录（电脑的登录见上面“登录过的电脑”）。不认识的请马上下线，并修改密码。" : "这些电脑和网页现在仍处于登录状态。不认识的请马上下线，并修改密码。"}>
           <ul className="account-list">
-            {sessions.map((s) => {
+            {otherLogins.map((s) => {
               const l = sessionLine(s, Date.now(), devices);
               return (
                 <li key={s.sid}>
