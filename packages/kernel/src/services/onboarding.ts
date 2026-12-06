@@ -10,7 +10,7 @@
  *
  * 秘密（认领凭据、设备私钥、取回的证书）只进按数据库主密钥封装的 keys/ 文件；activation.json / onboarding.json 只有编号、显示名与状态。
  */
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { rm as rmAsync } from "node:fs/promises";
 import { join } from "node:path";
@@ -55,6 +55,8 @@ const ROLES: readonly Role[] = ["admin", "partner", "lawyer", "assistant"];
 /** 证书角色 → 本机成员角色（memberships.role）。 */
 const MEMBERSHIP_ROLE: Record<Role, string> = { admin: "firm_admin", partner: "partner", lawyer: "lawyer", assistant: "paralegal" };
 const ROLE_OF_MEMBERSHIP: Record<string, Role> = { firm_admin: "admin", partner: "partner", lawyer: "lawyer", paralegal: "assistant" };
+/** 角色的中文名（错误说明用）。 */
+const ROLE_TEXT: Record<string, string> = { admin: "管理员", partner: "合伙人", lawyer: "律师", assistant: "助理" };
 
 /** 成员机等待批准期间的状态（<数据根>/onboarding.json；无秘密）。 */
 interface OnboardingFile {
@@ -90,6 +92,14 @@ interface JoinPending {
 }
 
 const ONBOARDING_FILE = "onboarding.json";
+/** 第 76 批（D-351）：别的账号接手这台电脑后，原账号的“等批准”申请移进它自己的工作区（只有本人再登录才取回）。 */
+const PARKED_FILE = "onboarding-parked.json";
+/**
+ * 第 76 批第四轮评分 9-10：账号新电脑经管理员批准入组后，打开工作区前要请律师把团队识别码与原来那台电脑上的逐位比对（D-186，
+ * 设备一侧唯一的核对）。原来只在等批准页自己查到“已批准”时显示；本人回来取回已批准的申请（D-351，登录与交接两条路）时，内核 300 ms 后
+ * 按新身份重启，界面直接进了工作区。现在批准时在新工作区写这个标记，界面启动时见到就先显示核对页，律师点“一致，打开”才清掉——三条路同一道核对。
+ */
+export const JOIN_CONFIRM_FILE = "join-confirm.json";
 
 function writeJsonAtomic(path: string, value: unknown): void {
   const tmp = `${path}.tmp-${process.pid}`;
@@ -212,6 +222,120 @@ export class OnboardingService {
     return f && f.v === 1 && f.stage === "member_pending" && MEMBER_SLUG_PATTERN.test(f.member_slug) && firmOk && wsOk ? f : null;
   }
 
+  /**
+   * 第 76 批（D-351，对抗式审查 R2-F1）：等批准的申请属于发起它的账号，不属于这台电脑。
+   * 原来申请记录放在数据根下、不分账号：P 在共用电脑上等批准时 Z 登录回自己的档案，P 的申请原样留着；之后这台电脑再进入待激活
+   * （换账号交接没走完、应用被关），激活页显示 P 的姓名与核对码，15 秒定时器取回批准、写 P 的激活记录并重启——下次启动就是“已登录的 P”。
+   * 现在别的账号接手（登录回自己的档案、交接来的新账号）时，把申请移进 P 自己的工作区：不再显示、不再自动取回；P 本人再登录时取回。
+   */
+  private parkPending(p: OnboardingFile, why: string): void {
+    const dir = join(this.root, p.workspace ?? p.firm_slug);
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      renameSync(join(this.root, ONBOARDING_FILE), join(dir, PARKED_FILE));
+    } catch {
+      // 移不动（只读盘等）：宁可丢掉这份申请（P 再登录会重新申请），也不让它留在数据根下被别人自动取回
+      rmSync(join(this.root, ONBOARDING_FILE), { force: true });
+    }
+    this.stop();
+    slog.event("KERNEL_ONB_PARKED", { why });
+  }
+
+  private static sameAccount(p: Pick<OnboardingFile, "tid" | "member_slug">, j: Record<string, any> | null | undefined): boolean {
+    const acc = j?.account ?? {};
+    const tid = String(acc.tid ?? j?.onboarding?.tid ?? "");
+    const slug = String(acc.member_slug ?? j?.onboarding?.member?.slug ?? "");
+    return tid === p.tid && slug === p.member_slug;
+  }
+
+  /**
+   * 第 76 批（D-351）：升级前留下的旧状态——数据根下的申请创建之后，这台电脑上别的档案又被用过（账本 / 档案记录更新过），
+   * 说明申请人早已离开。待激活内核启动时把它移进申请人自己的工作区，不在别人面前自动取回。
+   */
+  private parkIfStale(): void {
+    const p = this.pending();
+    if (!p) return;
+    const since = Date.parse(p.created_at);
+    if (!Number.isFinite(since)) return;
+    const mine = p.workspace ?? p.firm_slug;
+    let names: string[] = [];
+    try {
+      names = readdirSync(this.root, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== mine && e.name !== PENDING_WORKSPACE_SLUG)
+        .map((e) => e.name);
+    } catch {
+      return;
+    }
+    for (const n of names)
+      for (const f of ["ledger.db", "ledger.db-wal", PROFILE_FILE]) {
+        try {
+          if (statSync(join(this.root, n, f)).mtimeMs > since + 60_000) {
+            this.parkPending(p, "stale_boot");
+            return;
+          }
+        } catch {
+          // 没有这个文件
+        }
+      }
+  }
+
+  /**
+   * 第 76 批（D-351）：申请人本人回来登录——取回先前移走的申请，先看管理员是否已批准（批准了就按本人身份打开，不必再批一次），
+   * 还在等就接着等；失效了才撤回并按这次登录重新申请。返回 null = 没有可取回的申请，照常登记。
+   */
+  private async resumeParked(j: Record<string, any>): Promise<Record<string, unknown> | null> {
+    const acc = j.account ?? {};
+    const tid = String(acc.tid ?? "");
+    const slug = String(acc.member_slug ?? "");
+    if (!/^ten_[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(tid) || !MEMBER_SLUG_PATTERN.test(slug) || typeof j.session_token !== "string") return null;
+    if (existsSync(join(this.root, ONBOARDING_FILE))) return null;
+    // 移走时放在申请记录自己的工作区目录里：逐个工作区找属于这个账号的那一份
+    let parked: string | null = null;
+    try {
+      for (const e of readdirSync(this.root, { withFileTypes: true })) {
+        if (!e.isDirectory() || e.name.startsWith(".")) continue;
+        const cand = join(this.root, e.name, PARKED_FILE);
+        if (!existsSync(cand)) continue;
+        const f = readJson<OnboardingFile>(cand);
+        if (f && f.tid === tid && f.member_slug === slug && (f.workspace ?? f.firm_slug) === e.name) {
+          parked = cand;
+          break;
+        }
+      }
+    } catch {
+      return null;
+    }
+    if (!parked) return null;
+    // 第 76 批第三轮评分 9-4：取回的申请属于这次登录的本人，不再走“开机时的陈旧检查”（原来交接路径上取回后，
+    // start() 第一次运行的 parkIfStale 见“申请之后别的档案被用过”——D-351 的场景里总是成立——又把它移走，已批准的申请作废、另起新申请）
+    this.staleChecked = true;
+    renameSync(parked, join(this.root, ONBOARDING_FILE));
+    const p = this.pending();
+    if (!p) {
+      rmSync(join(this.root, ONBOARDING_FILE), { force: true });
+      return null;
+    }
+    slog.event("KERNEL_ONB_UNPARKED", {});
+    // 先前暂存的会话可能已失效（本人在别处登录过）：换成这次登录的会话
+    const keysDir = this.keysDirFor(p.workspace ?? p.firm_slug);
+    writeAccountSession(keysDir, { token: j.session_token, aid: String(acc.aid ?? ""), email: String(acc.email ?? ""), name: String(p.member_name ?? acc.name ?? ""), tid, role: p.role, ...(maskedPhoneOrNull(acc.phone) ? { phone: String(acc.phone) } : {}) });
+    const view = { account: { email: String(acc.email ?? ""), name: String(p.member_name ?? acc.name ?? ""), role: p.role }, firm: { name: p.firm_name } };
+    let c: Record<string, unknown> | null = null;
+    try {
+      c = await this.doCheck();
+    } catch {
+      c = null;
+    }
+    if (c?.next === "restart") return { ...view, ...c };
+    if (c && (c.last_check === "pending" || c.last_check === "unreachable")) {
+      this.start();
+      return { ...view, kind: "member", next: "wait", member: { name: p.member_name, role: p.role }, check_code: p.check_code, ...(p.via_account ? { via_account: true } : {}) };
+    }
+    // 被拒、过期、核对不过：撤回并清掉，按这次登录重新申请
+    await this.reset();
+    return null;
+  }
+
   /** 第 68 批：暂存与激活后的工作区按目录名（同一律所的另一位成员不与已有档案共用目录）。 */
   private keysDirFor(workspace: string): string {
     const dir = keysDirOf(join(this.root, workspace));
@@ -253,12 +377,24 @@ export class OnboardingService {
     if (h.kind !== "auth") return;
     // 第 72 批（A1 H1）：上一次留下的失败记录已过时——不删的话激活页第一次轮询就报 E2，后台却还在继续登记
     this.dropStaleFailure();
+    // 第 76 批（D-351）：交接来的是另一个账号——数据根下别人的申请先移进申请人自己的工作区（不在新账号面前显示、不被自动取回）
+    const other = this.pending();
+    if (other && !OnboardingService.sameAccount(other, h.auth as Record<string, any>)) this.parkPending(other, "handoff_other");
     // 进行中：激活页据此显示“正在登记这台电脑…”并等结果（登记成功会直接按新身份重启）
     this.handoffResult = { next: "working" };
     let done: (() => void) | null = null;
     try {
       // 安全复核 P-4：与登录、注册、就地移除互斥（各自写激活记录）
       done = this.exclusive();
+      // 第 76 批（独立审查 R4-05）：交接来的就是申请人本人（在别人的档案里“登录别的账号”回来）——先取回他暂存的申请
+      // （已批准就按本人身份打开，还在等就接着等），不另起一次登记（原来另起新编号 D3，已批准的 D2 用不上、暂存成了孤儿）
+      if (!this.pending()) {
+        const back = await this.resumeParked(h.auth as Record<string, any>);
+        if (back) {
+          this.handoffResult = back;
+          return;
+        }
+      }
       this.handoffResult = await this.afterAuth(h.auth as Record<string, any>, null);
     } catch (e) {
       this.handoffResult = { next: "error", message: (e as Error).message || "没有完成，请重新登录" };
@@ -286,8 +422,21 @@ export class OnboardingService {
     return { ...j, onboarding: o.json.onboarding ?? onb, account: o.json.account ?? j.account };
   }
 
+  private staleChecked = false;
+
+  /**
+   * 开机时的陈旧检查（D-351）：只看开机那一刻数据根下已有的申请，只做一次。第 76 批第三轮评分 9-4：
+   * 内核启动时先做它，再接交接来的登录（原来交接先跑、取回了本人的申请，之后的 start() 才做检查，把刚取回的申请当成旧的移走）。
+   */
+  checkStaleAtBoot(): void {
+    if (this.staleChecked) return;
+    this.staleChecked = true;
+    this.parkIfStale();
+  }
+
   /** 待批准时定时取结果（每 15 秒；不阻止进程退出）。 */
   start(): void {
+    this.checkStaleAtBoot();
     if (this.timer) return;
     this.timer = setInterval(() => {
       if (this.pending() && !this.checking) void this.check().catch(() => {});
@@ -423,7 +572,7 @@ export class OnboardingService {
 
   async redeem(p: { code?: unknown }): Promise<Record<string, unknown>> {
     if (this.restarting) throw new DomainError("conflict", "正在完成激活，请稍候", 409);
-    if (this.pending()) throw new DomainError("conflict", "这台电脑正在等待管理员批准；如要改用别的邀请码，请先点“重新输入”", 409);
+    if (this.pending()) throw new DomainError("conflict", "这台电脑正在等待管理员批准：要改用别的邀请码，请先回到等待页点“重新输入邀请码”或“撤回这个申请”", 409);
     const input = splitInvitationInput(p.code);
     if (!input) throw new DomainError("validation", "开通码是 20 位、邀请码是 36 位字母与数字（可带连字符），请核对后重新输入", 400);
     rmSync(join(this.root, JOIN_FAILED_FILE), { force: true });
@@ -676,13 +825,21 @@ export class OnboardingService {
   /** 第 71 批：等批准期间登录了另一个账号（这台电脑上还没有它的档案）——那次登录的答复只在内存里，律师确认“放弃那个申请”后接着登记，不必再收一次验证码。 */
   private pendingOther: { j: Record<string, any>; at: number; aid: string } | null = null;
 
-  /** 第 71 批：放弃这台电脑上正在等批准的申请（撤回云端申请、清本机暂存），接着按刚才那次登录登记另一个账号。 */
+  /**
+   * 第 71 批：这台电脑正在为另一个账号等批准时，接着按刚才那次登录登记另一个账号。
+   * 第 76 批（独立审查 R4-13 第 3 条，与 D-351 同一原则）：申请属于发起它的账号——不再替他撤回云端申请、清本机暂存，
+   * 而是移进他自己的工作区（不在新账号面前显示、不被自动取回）；他本人再登录这台电脑时取回（已批准的不必再批一次）。
+   */
   async abandonPendingAndContinue(): Promise<Record<string, unknown>> {
     const po = this.pendingOther;
     // 安全审查 S-07：只在报出 pending_other 之后 2 分钟内、且其间没有别的登录 / 注册 / 重新输入时有效（共用电脑时下一个人用不上前一个人的会话）
     this.pendingOther = null;
     if (!po || Date.now() - po.at > 2 * 60_000) throw new DomainError("conflict", "这次登录已过期：请重新登录", 409);
-    await this.reset();
+    const other = this.pending();
+    if (other) {
+      if (OnboardingService.sameAccount(other, po.j)) await this.reset();
+      else this.parkPending(other, "pending_other_continue");
+    }
     const done = this.exclusive();
     try {
       return await this.afterAuth(po.j, null);
@@ -863,7 +1020,7 @@ export class OnboardingService {
     const done = this.exclusive();
     try {
       this.pendingOther = null;
-      if (this.pending()) throw new DomainError("conflict", "这台电脑正在等待批准；如要改用别的账号，请先点“重新输入”", 409);
+      if (this.pending()) throw new DomainError("conflict", "这台电脑正在等待批准：要注册新账号，请先回到等待页撤回那个申请（“撤回这个申请”或“重新输入邀请码”）", 409);
       const hasCode = typeof p.code === "string" && p.code.trim() !== "";
       const input = hasCode ? (splitInvitationInput(p.code) ?? registrationInviteInput(p.code)) : null;
       // 第 74 批（10a F-1）：团队管理员发的团队邀请码（16 位，XXXX-XXXX-XXXX-XXXX）——凭它注册即进入这个团队（云端 team_invite_code，契约 V46 §3.3）
@@ -897,9 +1054,18 @@ export class OnboardingService {
       } finally {
         slog.event("KERNEL_ONB_STEP", { step: "login", ms: Date.now() - t0 });
       }
+      // 第 76 批（D-351）：本人回来——取回先前因别的账号接手而移走的申请
+      if (!waiting) {
+        const back = await this.resumeParked(j);
+        if (back) return back;
+      }
       if (waiting) {
         const ex = this.switchToExisting(j);
-        if (ex) return ex;
+        if (ex) {
+          // 别的账号登录回自己的档案：等批准的申请移进申请人自己的工作区（原来原样留在数据根下，之后会在别人面前被自动取回）
+          if (!OnboardingService.sameAccount(waiting, j)) this.parkPending(waiting, "switch_existing");
+          return ex;
+        }
         const acc = j.account ?? {};
         // 第 71 批（V45）：同一个账号在等批准时再登录——云端签发新认领时已把原来那次申请撤回（同一账号同一种类只留一份），
         // 原来这里仍报“正在等待批准”，界面上留着一张已作废的核对码、管理员那边却看不到申请（死路）。改为清掉本机作废的暂存，按这次登录重新走一遍
@@ -910,7 +1076,7 @@ export class OnboardingService {
         }
         // 别的账号：这台电脑正在为另一个账号等批准（共用电脑时不替别人撤申请）——记下这次登录，由律师确认“放弃那个申请”后一步继续
         this.pendingOther = { j, at: Date.now(), aid: String(acc.aid ?? "") };
-        throw new DomainError("conflict", `这台电脑正在为${waiting.member_name ? `「${waiting.member_name}」` : "另一个账号"}等待批准。放弃那个申请后，即可用这个账号继续`, 409, { reason: "pending_other" });
+        throw new DomainError("conflict", `这台电脑正在为${waiting.member_name ? `「${waiting.member_name}」` : "另一个账号"}等待批准。把那个申请留给他本人（他再登录这台电脑时取回）后，即可用这个账号继续`, 409, { reason: "pending_other" });
       }
       return await this.afterAuth(j, null);
     } finally {
@@ -952,6 +1118,10 @@ export class OnboardingService {
     if (!existsSync(pendingPath)) throw new DomainError("conflict", "本机的申请记录丢失，请点“重新输入”后用邀请码重新申请", 409);
     const st = readSecretFile<JoinPending>(pendingPath);
     const r = await cpPost(this.d.relay, `/v1/join-requests/${p.join_request_id}/fetch`, { tid: p.tid, claim_secret: st.claim_secret });
+    // 第 76 批（独立审查 R4-09）：等云端期间申请可能已被移走（别的账号登录回自己的档案、档案交接）或换了一份——
+    // 返回后不再按开头读到的那份写激活记录（否则 Z 面前仍会变成“已登录的 P”，P 的暂存也会因 join-pending 被删而取不回）
+    const still = this.pending();
+    if (!still || still.join_request_id !== p.join_request_id || this.restarting) return this.status();
     if (!r.ok) return { ...this.status(), last_check: "unreachable", message: cpErrorText(r.code) };
     const status = String(r.json.status ?? "");
     if (status === "pending") return { ...this.status(), last_check: "pending" };
@@ -961,7 +1131,7 @@ export class OnboardingService {
         ...this.status(),
         last_check: "rejected",
         message: p.via_account
-          ? "这次申请已失效（管理员拒绝、超过 7 天，或这个账号在别的新电脑上又登录过）。请点“改用别的账号”重新登录，会生成新的申请和新的核对码"
+          ? "这次申请已失效（管理员拒绝、超过 7 天、成员身份或角色有变化，或这个账号在别的新电脑上又登录过）。请点“重新登录”，用这个账号再登录一次，会生成新的申请和新的核对码"
           : "管理员没有批准这次申请（或申请已超过 7 天）。可以请管理员重新发邀请码后点“重新输入”",
       };
     if (status !== "approved") return { ...this.status(), last_check: "unknown" };
@@ -990,6 +1160,8 @@ export class OnboardingService {
       throw new DomainError("provider_unavailable", "收到的批准结果核对不通过，没有采用。请联系管理员重新批准；如反复出现请联系客服", 502);
     }
     writeStagedSecret(join(keysDir, "join-approved.json"), { cert, root_public_key_pem: rootPub, recovery_public_key_pem: fb!.recovery_public_key_pem, keys: st.keys });
+    // 第 76 批第四轮评分 9-10：账号新电脑（没有邀请码本机段可核）——打开前要律师比对团队识别码，标记写进新工作区（重启后界面据此显示核对页）
+    if (p.via_account) writeJsonAtomic(join(this.root, p.workspace ?? p.firm_slug, JOIN_CONFIRM_FILE), { v: 1, join_request_id: p.join_request_id, approved_at: new Date().toISOString() });
     const role = (ROLES.includes(cert.role as Role) ? cert.role : "lawyer") as Role;
     this.writeActivation({ tid: p.tid, firm_slug: p.firm_slug, firm_name: p.firm_name, member_slug: p.member_slug, member_name: p.member_name, role, kind: "member", ...(p.device_id !== expectedJoinDeviceId(p.firm_slug, p.member_slug) ? { device_id: p.device_id } : {}) }, p.workspace ?? p.firm_slug);
     rmSync(pendingPath, { force: true });
@@ -1019,6 +1191,20 @@ export class OnboardingService {
     this.stop();
     return this.status();
   }
+}
+
+/** 第 76 批第四轮评分 9-10：账号新电脑入组后还没比对团队识别码——返回要比对的号码；已比对或不是这种入组返回 null。 */
+export function joinConfirmInfo(config: KernelConfig, firm: FirmIdentityRow, identity: Identity): { firm_check_code: string; firm_name: string | null } | null {
+  if (config.onboarding || !config.activation || !existsSync(join(config.workspaceDir, JOIN_CONFIRM_FILE))) return null;
+  return { firm_check_code: firmCheckCode(identity.tenantId, firm.rootPublicKeyPem), firm_name: config.activation.firm_name ?? null };
+}
+
+/** 律师在核对页点了“一致，打开”：清掉标记（之后不再显示核对页）。返回是否清掉了一份。 */
+export function clearJoinConfirm(config: KernelConfig): boolean {
+  const f = join(config.workspaceDir, JOIN_CONFIRM_FILE);
+  if (!existsSync(f)) return false;
+  rmSync(f, { force: true });
+  return true;
 }
 
 /** 正常模式：律所核对码与激活信息（设置页显示，成员可与管理员核对）。 */
@@ -1057,6 +1243,13 @@ function requireCp(d: MembersDeps): SignedCall {
 }
 
 function cpFail(r: { ok: false; error: string }): never {
+  // 第 76 批（第三轮评分环境准备发现）：申请已失效的几种云端答复原来落到“没有完成，请稍后重试”，管理员会一直重试；如实说明，按冲突报
+  const gone: Record<string, string> = {
+    member_inactive: "这位成员已被移出或停用：这份申请已失效，不能再批准（刷新后不再显示）",
+    role_changed: "这位成员的角色在提交申请后改过：这份申请已失效，不能再批准（刷新后不再显示）；他重新登录后会按现在的角色重新申请",
+    upgrade_stale: "这台电脑或它所属的成员身份已变化：这份申请已失效（刷新后不再显示）",
+  };
+  if (gone[r.error]) throw new DomainError("conflict", gone[r.error]!, 409, { reason: r.error });
   const map: Record<string, string> = {
     admin_required: "只有律所管理员能做这件事",
     join_unknown: "这个申请已处理或已过期，请刷新",
@@ -1101,11 +1294,13 @@ interface LocalInvite {
 /** 正常模式的成员管理（管理员设备）。 */
 export const membersApi = (d: MembersDeps) => {
   const snapshots = new Map<string, JoinSnapshot>();
+  /** 第 76 批（N1）：角色与本机记录不一致的账号新电脑申请 → 本机记录的角色（批准须 accept_role 与申请一致）。 */
+  const roleAck = new Map<string, Role>();
   // 侧栏提醒的上次结果（B-3 余项）：60 秒内复用（失败也缓存，复核 RB16B-18）；批准、拒绝、刷新成员页后作废
   let attentionCache: { at: number; n: number } | null = null;
   const ATTENTION_TTL_MS = 60_000;
   /** 一份入组申请能不能在这台电脑上批准（成员页与侧栏提醒同一判定，复核 RB16B-19）：本机发出的有效邀请、成员与角色一致、设备编号合规、HMAC 核对通过。 */
-  const checkJoin = (x: any): { local: LocalInvite | undefined; snap: JoinSnapshot; verified: boolean } => {
+  const checkJoin = (x: any): { local: LocalInvite | undefined; snap: JoinSnapshot; verified: boolean; roleMismatch?: { local: Role } } => {
     const local = inviteOf(String(x.activation_id));
     const snap: JoinSnapshot = {
       id: String(x.id),
@@ -1137,8 +1332,12 @@ export const membersApi = (d: MembersDeps) => {
       // 账号新设备（D-186）：成员须是本所已有成员、角色与本机记录一致（控制面不能借此提权）、设备编号属于这位成员（_D2～_D9）
       const m = d.db.get<{ role: string }>(`SELECT role FROM memberships WHERE tenant_id = ? AND user_id = ?`, [d.identity.tenantId, `usr_${d.config.firmSlug}_${snap.member_slug}`]);
       const base = expectedJoinDeviceId(d.config.firmSlug, snap.member_slug);
-      const ok = !!m && ROLE_OF_MEMBERSHIP[m.role] === snap.role && MEMBER_SLUG_PATTERN.test(snap.member_slug) && /^_D(?:[2-9]|[1-9]\d{1,2})$/.test(snap.device_id.slice(base.length)) && snap.device_id.startsWith(base);
-      return { local: undefined, snap, verified: ok };
+      const structural = !!m && ROLES.includes(snap.role) && MEMBER_SLUG_PATTERN.test(snap.member_slug) && /^_D(?:[2-9]|[1-9]\d{1,2})$/.test(snap.device_id.slice(base.length)) && snap.device_id.startsWith(base);
+      const localRole = m ? ROLE_OF_MEMBERSHIP[m.role] : undefined;
+      // 第 76 批第二轮评分 N1：角色与本机记录不一致不是“传送中被改动”——在团队页改过角色、或以新角色重新邀请后换电脑都会这样
+      // （团队的角色只在云端改，本机成员表不跟）。照旧不当作核对通过（控制面不能悄悄提权），但如实报“角色不一致”，由管理员核对后明确按申请的角色确认
+      if (structural && localRole && localRole !== snap.role) return { local: undefined, snap, verified: false, roleMismatch: { local: localRole } };
+      return { local: undefined, snap, verified: structural && localRole === snap.role };
     }
     const verified =
       !!local &&
@@ -1250,9 +1449,15 @@ export const membersApi = (d: MembersDeps) => {
         return { activation_id: x.activation_id, name: local?.display_name ?? null, role: local?.role ?? x.member?.role, status: x.status, created_at: x.created_at, expires_at: x.expires_at, local: !!local };
       });
       snapshots.clear();
+      roleAck.clear();
       const requests = (jr.json.join_requests as any[]).map((x) => {
-        const { local, snap, verified } = checkJoin(x);
+        const { local, snap, verified, roleMismatch } = checkJoin(x);
         if (verified) snapshots.set(snap.id, snap);
+        // 角色不一致的账号新电脑：快照留着，但只有带上“按申请的角色确认”（accept_role）才批准
+        if (roleMismatch) {
+          snapshots.set(snap.id, snap);
+          roleAck.set(snap.id, roleMismatch.local);
+        }
         // 账号新电脑：本机成员表的姓名；本机记的只是成员标识（创始管理员的旧记录）时，用控制面账号上的姓名（第 47 批真实走查：显示成了“admin”）
         const localName = snap.via === "account" || snap.via === "upgrade" ? (d.db.get<{ display_name: string }>(`SELECT display_name FROM users WHERE tenant_id = ? AND user_id = ?`, [d.identity.tenantId, `usr_${d.config.firmSlug}_${snap.member_slug}`])?.display_name ?? null) : null;
         const accountName = typeof x.account?.name === "string" && x.account.name.trim() ? String(x.account.name).trim().slice(0, 40) : null;
@@ -1273,9 +1478,11 @@ export const membersApi = (d: MembersDeps) => {
           local_invite: !!local || snap.via === "account" || snap.via === "upgrade",
           // 申请在传送中被改动过（HMAC、设备编号或角色核对不通过）：不要批准
           verified,
+          // 第 76 批（N1）：只是角色与本机记录不一致（其余核对通过）——界面如实写，管理员核对后可按申请的角色确认
+          ...(roleMismatch ? { role_mismatch: { requested: snap.role, local: roleMismatch.local } } : {}),
         };
       });
-      attentionCache = { at: Date.now(), n: requests.filter((x) => x.verified).length };
+      attentionCache = { at: Date.now(), n: requests.filter((x) => x.verified || !!x.role_mismatch).length };
       return { invitations, join_requests: requests, firm_check_code: firmCheckCode(d.identity.tenantId, d.firm.rootPublicKeyPem) };
     },
 
@@ -1301,18 +1508,25 @@ export const membersApi = (d: MembersDeps) => {
         attentionCache = { at: Date.now(), n: attentionCache?.n ?? 0 };
         return { pending_joins: attentionCache.n };
       }
-      const n = (r.json.join_requests as any[]).filter((x) => checkJoin(x).verified).length;
+      const n = (r.json.join_requests as any[]).filter((x) => {
+        const c = checkJoin(x);
+        return c.verified || !!c.roleMismatch;
+      }).length;
       attentionCache = { at: Date.now(), n };
       return { pending_joins: n };
     },
 
     /** 批准：只用列表时核对过的快照（复核 A-01）；成员编号与角色取本机邀请记录；证书 + 律所公钥包 + 用秘密段对批准结果做的 HMAC。 */
-    async approve(p: { join_request_id?: unknown; check_code?: unknown }): Promise<Record<string, unknown>> {
+    async approve(p: { join_request_id?: unknown; check_code?: unknown; accept_role?: unknown }): Promise<Record<string, unknown>> {
       const call = requireCp(d);
       const id = String(p.join_request_id ?? "");
       const snap = snapshots.get(id);
       if (!snap) throw new DomainError("conflict", "请先刷新成员页、核对数字后再批准（只能批准核对通过的申请）", 409);
       if (snap.via === "upgrade") return approveUpgrade(call, snap, p.check_code);
+      // 第 76 批（N1）：角色与本机记录不一致的申请，须明确按申请里的角色确认（accept_role 与申请一致），否则不批
+      const ackFrom = roleAck.get(id);
+      if (ackFrom !== undefined && p.accept_role !== snap.role)
+        throw new DomainError("conflict", `这份申请里的角色（${ROLE_TEXT[snap.role] ?? snap.role}）与这台电脑记录的（${ROLE_TEXT[ackFrom] ?? ackFrom}）不一致：请先与本人核对，再按申请的角色确认`, 409);
       const viaAccount = snap.via === "account";
       const local = viaAccount ? undefined : inviteOf(snap.activation_id);
       if (!viaAccount && (!local || local.status !== "open" || local.member_slug !== snap.member_slug || local.role !== snap.role)) throw new DomainError("conflict", "这个邀请已处理过，或不是在这台电脑上发出的", 409);
@@ -1350,10 +1564,14 @@ export const membersApi = (d: MembersDeps) => {
       d.db.tx(() => {
         if (!viaAccount) d.db.run(`UPDATE member_invitations SET status = 'approved', device_id = ?, decided_at = ? WHERE activation_id = ?`, [snap.device_id, new Date(now).toISOString(), snap.activation_id]);
         d.db.run(`INSERT OR IGNORE INTO memberships (membership_id, tenant_id, user_id, role) VALUES (?, ?, ?, ?)`, [`membership_${snap.member_slug}`, d.identity.tenantId, userId, MEMBERSHIP_ROLE[role]]);
+        // 管理员核对后按申请的角色确认：本机成员表随之更正（这位成员下一台电脑不再报不一致）。本机自己的成员行不动——它跟本机证书走（启动时按证书同步）
+        if (ackFrom !== undefined && userId !== d.identity.userId) d.db.run(`UPDATE memberships SET role = ? WHERE tenant_id = ? AND user_id = ?`, [MEMBERSHIP_ROLE[role], d.identity.tenantId, userId]);
       });
       snapshots.delete(id);
+      roleAck.delete(id);
       attentionCache = null;
       d.audit(viaAccount ? "member.device_approve" : "member.join_approve", "device", snap.device_id);
+      if (ackFrom !== undefined) d.audit("member.device_approve_role_accepted", "user", userId);
       return { ok: true, status: "approved" };
     },
 

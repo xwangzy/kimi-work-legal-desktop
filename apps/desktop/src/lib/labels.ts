@@ -329,6 +329,8 @@ export const PARSE_FLAG_TEXT: Record<string, string | ((n: string) => string)> =
   tables_as_rows: "表格按行读取（合并单元格可能错位）",
   list_numbers_rendered: "",
   comments_revisions_ignored: "批注与修订没有读取",
+  comments_ignored: "批注没有读取",
+  tracked_changes_listed: "修订痕迹已逐处列在正文之后",
   xlsx_values_only: "只读了表格里的值，公式没有计算",
   xlsx_truncated: "表格太大，只读了前一部分",
   xlsx_dates_raw: "部分日期显示为数字",
@@ -420,6 +422,15 @@ export function materialsLine(n: number, names?: string[]): string {
 export function materialStateLabel(d: { quarantined_at?: string | null; quarantine_reason?: string | null }): string | null {
   if (!d.quarantined_at) return null;
   return d.quarantine_reason === "removed_by_lawyer" ? "已移除（律师移除）" : "已隔离（国家秘密标志）";
+}
+
+/**
+ * 团队共享事项里移除一份材料，确认框最后一句（第 76 批 R4-08/R4-12，D-355 待拍板的保守默认）：只有事项负责人或这份材料的导入者
+ * 的移除随同步传到同事电脑——由内核按材料给出 removal_reaches_team（不在界面猜）。能传播的写明同事要用新版本（旧版本不认识移除记录）；
+ * 不能的如实写只从本机移除。没有这个字段（旧内核）按不传播说，宁可少承诺。
+ */
+export function removalTeamNote(d: { removal_reaches_team?: boolean | null }): string {
+  return d.removal_reaches_team === true ? "同事电脑上的副本会在他们下次同步时一并移除（同事的 Kimi Work 须为 0.15 或更新版本）；已离开团队的同事电脑上已有的副本收不回。" : "只从你这台电脑移除；导入它的同事和负责人的电脑上仍保留。";
 }
 
 /**

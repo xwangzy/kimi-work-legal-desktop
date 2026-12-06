@@ -13,6 +13,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { modKeyLabel } from "../lib/platform.ts";
+import { LOGOUT_CONFIRM } from "../lib/account.ts";
 import { newTaskHref } from "../lib/nav-target.ts";
 import { account, api, members, onKernelEvent, recovery, workspaces, type Matter, type QuotaStatus } from "../api.ts";
 import { firmRootOf, firmRootPromptDue, RECOVERY_CHANGED } from "../lib/firm-root.ts";
@@ -30,7 +31,11 @@ import { runName } from "../lib/labels.ts";
 import { NARROW_QUERY, sidebarState } from "../lib/sidebar-state.ts";
 import { matterMark } from "../lib/team-matters.ts";
 import { MatterMarkBadge } from "./TeamMatter.tsx";
-/** 第 72 批（C16）：被移出 / 退出团队后在另一个工作空间提示一次（登记在 docs/privacy/residency.json；键须是本文件里的字面量）。 */
+import { currentProfileScope, scopedKey } from "../lib/profile-scope.ts";
+/**
+ * 第 72 批（C16）：被移出 / 退出团队后在另一个工作空间提示一次（登记在 docs/privacy/residency.json；键须是本文件里的字面量）。
+ * 第 76 批：按档案分键（lib/workspace.ts rememberLeftNotice 写给切换到的那个档案）——没有档案标识时不读，免得把别的账号的提示显示出来。
+ */
 const LEFT_NOTICE_KEY = "kwl.ws.left-notice";
 
 interface Item {
@@ -504,9 +509,10 @@ function UserCard(props: {
   const flow = useSwitchFlow();
   const [switchingTo, setSwitchingTo] = useState<string | null>(null);
   // 第 72 批评分 C16 第 5 条：被移出 / 退出团队、重新登录落到另一个工作空间后，在账号区上方说一次（显示即从本机清掉）
+  const scoped = !!currentProfileScope();
   const [leftNote, setLeftNote] = useState(() => {
     try {
-      return parseLeftNotice(localStorage.getItem(LEFT_NOTICE_KEY));
+      return scoped ? parseLeftNotice(localStorage.getItem(scopedKey(LEFT_NOTICE_KEY))) : null;
     } catch {
       return null;
     }
@@ -517,24 +523,40 @@ function UserCard(props: {
     if (showLeft) setNoticeSlot(document.getElementById(SHELL_NOTICE_SLOT));
   }, [showLeft]);
   useEffect(() => {
-    if (!showLeft) return;
+    if (!showLeft || !scoped) return;
     try {
-      localStorage.removeItem(LEFT_NOTICE_KEY);
+      localStorage.removeItem(scopedKey(LEFT_NOTICE_KEY));
     } catch {
       // 清不掉下次再说一次，无害
     }
-  }, [showLeft]);
+  }, [showLeft, scoped]);
   const footTone = foot.tone;
   const [open, setOpen] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [logoutMsg, setLogoutMsg] = useState("");
   const ref = useRef<HTMLDivElement>(null);
+  // 第 76 批第三轮评分 2-5：取消退出确认后焦点回“退出登录”菜单项；Esc 关菜单时回头像按钮（原来都落到 body）
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const logoutRowRef = useRef<HTMLButtonElement>(null);
+  const backToLogoutRow = useRef(false);
+  useEffect(() => {
+    if (!confirmLogout && backToLogoutRow.current) {
+      backToLogoutRow.current = false;
+      logoutRowRef.current?.focus();
+    }
+  }, [confirmLogout]);
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const active = document.activeElement;
+      const wasInside = !active || active === document.body || !!ref.current?.contains(active);
+      setOpen(false);
+      if (wasInside) triggerRef.current?.focus();
+    };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", esc);
     return () => {
@@ -688,7 +710,7 @@ function UserCard(props: {
           <div className="menu-sep" role="separator" />
           {confirmLogout ? (
             <div className="user-menu-confirm" role="alertdialog" aria-label="退出登录">
-              <p>退出后这台电脑的 AI 处理会暂停，直到你重新登录；本机的事项、文件和成果照常保留。</p>
+              <p>{LOGOUT_CONFIRM}</p>
               <div className="user-menu-confirm-acts">
                 <button
                   className="btn-danger btn-sm"
@@ -704,14 +726,22 @@ function UserCard(props: {
                 >
                   退出登录
                 </button>
-                <button className="btn-ghost btn-sm" onClick={() => setConfirmLogout(false)}>
+                {/* 第 76 批第二轮评分 2-3：确认条替换了打开它的菜单项，焦点原来落到 body——放到“取消”（较安全的一项） */}
+                <button
+                  className="btn-ghost btn-sm"
+                  autoFocus
+                  onClick={() => {
+                    backToLogoutRow.current = true;
+                    setConfirmLogout(false);
+                  }}
+                >
                   取消
                 </button>
               </div>
               {logoutMsg && <p className="user-menu-err" role="alert">{logoutMsg}</p>}
             </div>
           ) : (
-            <button className="menu-row" role="menuitem" onClick={() => setConfirmLogout(true)}>
+            <button ref={logoutRowRef} className="menu-row" role="menuitem" onClick={() => setConfirmLogout(true)}>
               <span className="nav-icon">{Icon.logout()}</span>
               <span className="menu-row-text">退出登录</span>
             </button>
@@ -719,6 +749,7 @@ function UserCard(props: {
         </div>
       )}
       <button
+        ref={triggerRef}
         className={`sidebar-foot${open || props.settingsActive ? " active" : ""}`}
         onClick={() => {
           if (!open) props.onOpen();

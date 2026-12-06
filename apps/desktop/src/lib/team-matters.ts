@@ -202,7 +202,12 @@ export function memberName(m: Pick<MatterMemberRow, "name" | "user_id">): string
  * 成员行的小字（D-308）：已离开团队 / 电脑还不能接收（长句）；自己、能接收的不写。纯函数。
  * 所内没开通同步时那一句在列表上方说（syncNotice），这里不重复。
  */
-export function memberRowNote(m: Pick<MatterMemberRow, "departed" | "can_receive" | "is_me" | "seat"> & Partial<Pick<MatterMemberRow, "matter_role" | "departed_confirmed">>): { text: string; tone: "off" | "quiet"; /** 没有名额：看页面的人是团队管理员时给“去分配 →”。 */ assign?: boolean } | null {
+export function memberRowNote(
+  m: Pick<MatterMemberRow, "departed" | "can_receive" | "is_me" | "seat"> & Partial<Pick<MatterMemberRow, "matter_role" | "departed_confirmed">>,
+  /** 第 76 批（真实两端联调）：看页面的人能不能调整成员；不能时已离开的行不再叫他“移出”（他做不了），只说已有的收不回。缺省按能（旧调用不变）。 */
+  manage = true,
+): { text: string; tone: "off" | "quiet"; /** 没有名额：看页面的人是团队管理员时给“去分配 →”。 */ assign?: boolean } | null {
+  if (m.departed && !manage) return { text: "他已离开团队：他电脑上已有的这个事项的内容不会被收回。", tone: "off" };
   // 第 74 批（K-3）：已离开的负责人——中软还没确认他离开时如实说要等确认（确认后行尾才有“从事项移出…”）
   if (m.departed && m.matter_role === "owner" && m.departed_confirmed === false) return { text: "他已离开团队：这台电脑收到中软的确认后，就能把他从事项移出。", tone: "off" };
   // 设计评分第一轮 T10：已离开的行补一句后果（他现在收不到新内容的前提是移出；已有的不收回）
@@ -309,10 +314,17 @@ export function canManageMembers(v: { is_owner: boolean; can_manage?: boolean },
   return v.is_owner && !closed && v.can_manage !== false;
 }
 
-/** 非负责人看到的表尾：要加人或移出找谁。纯函数。 */
-export function ownerHint(rows: readonly Pick<MatterMemberRow, "matter_role" | "name" | "user_id" | "is_me">[]): string {
-  const owners = rows.filter((r) => r.matter_role === "owner" && !r.is_me).map(memberName);
-  return owners.length > 0 ? `要加人或移出，请找负责人${owners.slice(0, 2).join("、")}。` : "要加人或移出，请找这个事项的负责人。";
+/**
+ * 非负责人看到的表尾：要加人或移出找谁。纯函数。
+ * 第 76 批（真实两端联调）：已离开团队的负责人不再列为“去找谁”——管理员“放弃交接”移出唯一负责人后，
+ * 原来仍写“请找负责人某某”（他已离开）；负责人都已离开时如实说：成员不能再调整，已在里面的同事照常办理。
+ */
+export function ownerHint(rows: readonly (Pick<MatterMemberRow, "matter_role" | "name" | "user_id" | "is_me"> & Partial<Pick<MatterMemberRow, "departed">>)[]): string {
+  const owners = rows.filter((r) => r.matter_role === "owner" && !r.is_me);
+  const active = owners.filter((r) => !r.departed).map(memberName);
+  if (active.length > 0) return `要加人或移出，请找负责人${active.slice(0, 2).join("、")}。`;
+  if (owners.length > 0) return `负责人${owners.slice(0, 2).map(memberName).join("、")}已离开团队、没有交接：这个事项不能再加人或移出；已在里面的同事照常办理。要让新同事参与，请新建事项。`;
+  return "要加人或移出，请找这个事项的负责人。";
 }
 
 /** 移出前原位确认的一句（D-308）。纯函数。 */
@@ -340,7 +352,7 @@ export function removeDepartedOwnerResult(name: string): string {
 
 /**
  * 第 74 批（U-3，D-315）：负责同步的同事已离开团队、我是负责人——“由你接手同步管理…”一步确认。不能接手（不是负责人、结案、内核没给）为 null。
- * 律师层不讲中继、控制成员、纪元：只说“同事之间同步由谁管理”“接手后在你的电脑上做”。纯函数。
+ * 律师层不讲中继、控制成员、纪元：只说“同事之间同步由谁负责”“接手后在你的电脑上做”。纯函数。
  */
 export function takeoverOffer(
   v: { is_owner: boolean; takeover?: { available: boolean; controller_user_id: string; controller_name: string | null; confirmed: boolean } | null; members: readonly Pick<MatterMemberRow, "user_id" | "name">[] },
@@ -350,11 +362,12 @@ export function takeoverOffer(
   if (!v.is_owner || closed || !t?.available) return null;
   const row = v.members.find((m) => m.user_id === t.controller_user_id);
   const named = (t.controller_name ?? "").trim();
-  const who = named && !/^usr_/.test(named) ? named : row ? memberName(row) : "负责同步的同事";
+  const known = named && !/^usr_/.test(named) ? named : row ? memberName(row) : null;
+  const who = known ?? "负责同步的同事";
   return {
-    text: `这个事项的同事之间同步由${who}管理，他已离开团队：由你接手后，就能在你的电脑上加人、改角色或移出。`,
-    action: "由你接手同步管理…",
-    question: `由你接手同步管理？之后这个事项的加人、移出、换新密钥都在你的电脑上做；${who}已离开团队，接手后可以把他从事项移出。`,
+    text: `${known ? `这个事项的同事之间同步由${known}负责，他` : "这个事项负责同步的同事"}已离开团队：改由你负责同步后，就能在你的电脑上加人、改角色或移出。`,
+    action: "改由你负责同步…",
+    question: `改由你负责同步这个事项？之后这个事项的加人、移出、换新密钥都在你的电脑上做；${who}已离开团队，接手后可以把他从事项移出。`,
     confirm: "确定接手",
   };
 }
@@ -383,7 +396,7 @@ export function departedItemQuestion(name: string, reason: DepartedItemReason | 
 }
 
 export function takeoverResult(name: string | null): string {
-  return name ? `已由你接手同步管理：现在可以把${name}从事项移出。` : "已由你接手同步管理：现在可以在这台电脑上加人、改角色或移出。";
+  return name ? `已改由你负责同步这个事项：现在可以把${name}从事项移出。` : "已改由你负责同步这个事项：现在可以在这台电脑上加人、改角色或移出。";
 }
 
 /**
@@ -539,7 +552,7 @@ export function teamFaultText(e: unknown): string {
   // 同事名单由别人管理（经中软同步的事项，只有最先同步它的负责人能调整成员）：写“由某某管理”，与成员页表尾同一说法
   if (f.reason === "relay_controller_other" && f.manager) return `这个事项的同事名单由${f.manager}管理：要加人、改角色或移出，请找他。`;
   // 第 74 批（U-3）：负责同步的同事已离开团队——指向“由你接手同步管理”，不叫人去找已离开的人、不叫联系客服
-  if (f.reason === "relay_controller_departed") return `这个事项的同事之间同步由${f.manager ?? "一位已离开团队的同事"}管理，他已离开团队：请先在事项成员里点“由你接手同步管理…”。`;
+  if (f.reason === "relay_controller_departed") return `${f.manager ? `这个事项的同事之间同步由${f.manager}负责，他` : "这个事项负责同步的同事"}已离开团队：请先在事项成员里点“改由你负责同步…”。`;
   if (f.reason && DEPARTED_REASON_TEXT[f.reason]) return DEPARTED_REASON_TEXT[f.reason]!;
   // 其余已知原因：内核原句就是律师层的话（仍过一遍兜底替换）
   if (f.reason && (KERNEL_LAWYER_REASONS.has(f.reason) || f.reason === "relay_controller_other") && f.message) return lawyerize(null, f.message);
@@ -870,6 +883,30 @@ export function carriedLine(codes: readonly string[] | null | undefined, mode: "
 export function relayExpiringText(daysLeft: number | null | undefined): string | null {
   if (typeof daysLeft !== "number" || !Number.isFinite(daysLeft) || daysLeft > 7) return null;
   return daysLeft <= 0 ? "同事之间同步今天到期" : `同事之间同步 ${daysLeft} 天后到期`;
+}
+
+/**
+ * 第 76 批（T-9）：团队页顶部（管理员）同事之间同步的提醒横幅。门限 2 的律所里一位管理员发起续期、等另一位确认时如实说：
+ * - 已过期后发起（内核 state = pending_second_signature、pending.kind = renew）：原来横幅整条消失、同步其实仍暂停，律师以为已恢复——
+ *   改为“已发起续期，等另一位管理员确认；确认前同步仍暂停”；
+ * - 生效中、7 天内到期时发起（state 仍 allowed、等签名在 pending 里）：说已发起、等确认，到期前没确认就会暂停。
+ * 别人发起、我还没确认：说“等你确认”，按钮“去确认 →”；自己发起的按钮只是“查看 →”。不能管理、服务没开通、没有要提醒的为 null。纯函数。
+ */
+export function relayBannerOf(s: ShareRelayStatus | null | undefined, now = Date.now()): { text: string; action: string } | null {
+  if (!s || !s.can_manage || !s.relay_configured) return null;
+  const p = s.pending?.kind === "renew" ? s.pending : null;
+  const mine = !!p && (p.signed_by_me || (p.signatures ?? 0) < 1);
+  const more = Math.max(1, (s.threshold || 2) - (s.signatures || p?.signatures || 0));
+  const started = mine ? `已发起续期，${more > 1 ? `等另外 ${more} 位管理员确认` : "等另一位管理员确认"}` : "另一位管理员已发起续期，等你确认";
+  const action = mine ? "查看 →" : "去确认 →";
+  if (s.state === "pending_second_signature") return p ? { text: `同事之间同步已过期：${started}；确认前同步仍暂停，各人电脑上的内容不受影响。`, action } : null;
+  if (s.state === "expired") return { text: "同事之间同步已过期，已暂停：续期后恢复，各人电脑上的内容不受影响。", action: "去续期 →" };
+  if (s.state !== "allowed") return null;
+  const soon = relayExpiringText(s.days_left);
+  if (!soon) return null;
+  const until = s.expires_at ? `（${dayOnly(s.expires_at, now)}前有效）` : "";
+  if (p) return { text: `${soon}${until}：${started}；到期前没确认，团队共享事项会暂停同步。`, action };
+  return { text: `${soon}${until}：到期后，团队共享事项暂停同步，各人电脑上的内容不受影响。`, action: "去续期 →" };
 }
 
 /**

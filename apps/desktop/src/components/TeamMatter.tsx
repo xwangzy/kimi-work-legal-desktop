@@ -511,7 +511,7 @@ export function MatterMembersPanel({ matter, view, error, onReload, canEnable, i
         </div>
       )}
       {takeover && askTakeover && (
-        <div className="mm-confirm" role="alertdialog" aria-label="由你接手同步管理">
+        <div className="mm-confirm" role="alertdialog" aria-label="改由你负责同步这个事项">
           <p>{takeover.question}</p>
           <span className="mm-confirm-acts">
             <button
@@ -617,7 +617,7 @@ export function MatterMembersPanel({ matter, view, error, onReload, canEnable, i
       <ul className="mm-list" aria-label="事项成员">
         {rows.map((m) => {
           const name = memberName(m);
-          const note = memberRowNote(m);
+          const note = memberRowNote(m, manage);
           // 已离开团队的人不能再改角色（内核也拒：名单里不是在用）——只留“移出”（实拍发现）
           const editable = manage && !m.is_me && !m.departed && roleEditable(m.matter_role);
           // 第 74 批（U-2，K-3）：已离开团队、中软已确认的负责人也可以“从事项移出…”（移出即换新密钥）；在用的负责人照旧不能移出

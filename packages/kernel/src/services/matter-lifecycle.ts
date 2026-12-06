@@ -185,7 +185,7 @@ export function relayCopyOf(r: { outcome: "deleted"; already?: boolean } | { out
         status: "pending",
         note:
           r.error === "delete_cooldown"
-            ? "本机的事项密钥与收发件目录已删除；这个事项的同步管理是你接手的，接手满 7 天后中软上的加密副本才能删除，到时这台电脑会自动删除"
+            ? "本机的事项密钥与收发件目录已删除；这个事项的同步是你接手负责的，接手满 7 天后中软上的加密副本才能删除，到时这台电脑会自动删除"
             : `本机的事项密钥与收发件目录已删除；中软上的加密副本这次没删成，会自动重试${r.error && /not_allowed/.test(r.error) ? "（同事之间同步暂停期间删不了：本所规则续期或重新开通后自动删除）" : ""}`,
       };
     case "planned":
@@ -295,6 +295,10 @@ export async function purgeMatter(
     d.db.run(`DELETE FROM matter_parties WHERE matter_id = ?`, [matterId]);
     d.db.run(`DELETE FROM matter_suspect_reviews WHERE matter_id = ?`, [matterId]);
     d.db.run(`DELETE FROM document_roles WHERE matter_id = ?`, [matterId]);
+    // 第 76 批（U-8）：律师移除材料的同步记录（只有编号与移除的人）
+    d.db.run(`DELETE FROM material_removals WHERE matter_id = ?`, [matterId]);
+    // 第 76 批 R4-10：等材料登记到了再生效的移除
+    d.db.run(`DELETE FROM material_removals_pending WHERE matter_id = ?`, [matterId]);
     d.db.run(`DELETE FROM risk_cards WHERE matter_id = ?`, [matterId]);
     d.db.run(`DELETE FROM matter_facts WHERE matter_id = ?`, [matterId]);
     // 第 74 批（D9）：事实行的补发记录（只在本机）

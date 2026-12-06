@@ -1004,6 +1004,7 @@ export interface AccountStatus {
   /** 上次登录的账号（退出登录后仍记得，只有邮箱、姓名、角色；没有令牌）。 */
   last_account?: { email: string; name: string; role: string } | null;
   login_required: boolean;
+  device_authorization?: { state: "pending"; reason: string };
   reason: string | null;
   message: string | null;
 }
@@ -1776,6 +1777,8 @@ export const onboarding = {
   status: () => invoke<any>("onboarding.status"),
   redeem: (code: string) => invoke<any>("onboarding.redeem", { code }),
   check: () => invoke<any>("onboarding.check"),
+  /** 第 76 批第四轮评分 9-10：账号新电脑入组后，律师比对团队识别码一致（清掉内核的 join_confirm 标记）。 */
+  confirmJoin: () => invoke<{ ok: true; cleared: boolean }>("onboarding.confirm_join"),
   reset: () => invoke<any>("onboarding.reset"),
   /** 第 66 批（V40）：个人账号新电脑自动登记被风控暂停后，用账号绑定手机号的短信验证码（account.smsSend(phone, "login")）确认再登记。 */
   deviceConfirm: (phone: string, smsCode: string) => invoke<any>("onboarding.device_confirm", { phone, sms_code: smsCode }),
@@ -1854,7 +1857,7 @@ export const members = {
   attention: () => invoke<{ pending_joins: number }>("members.attention"),
   invite: (name: string, role: string) => invoke<any>("members.invite", { name, role }),
   /** 第 72 批（U-2）：“接收团队共享事项”的确认要带对方念出的 12 位核对码（内核逐位核对，不一致不签发）。 */
-  approve: (joinRequestId: string, checkCode?: string) => invoke<any>("members.approve", { join_request_id: joinRequestId, ...(checkCode ? { check_code: checkCode } : {}) }),
+  approve: (joinRequestId: string, checkCode?: string, acceptRole?: string) => invoke<any>("members.approve", { join_request_id: joinRequestId, ...(checkCode ? { check_code: checkCode } : {}), ...(acceptRole ? { accept_role: acceptRole } : {}) }),
   reject: (joinRequestId: string) => invoke<any>("members.reject", { join_request_id: joinRequestId }),
   revokeInvitation: (activationId: string) => invoke<any>("members.revoke_invitation", { activation_id: activationId }),
   // 成员离所（B-10）：成员列表、移出前提醒、移出律所（停用全部电脑 + 释放席位）、停用一台电脑
@@ -2004,6 +2007,8 @@ export interface MaterialRemoveResult {
   reason: string;
   storage_mode?: string;
   affected_artifacts: number;
+  /** 团队共享事项：这次移除是否随同步传到同事电脑（第 76 批 R4-08：负责人或导入者才会；个人事项没有这个字段）。 */
+  shared_with_team?: boolean;
   note?: string;
 }
 

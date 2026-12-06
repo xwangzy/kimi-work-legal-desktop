@@ -18,7 +18,7 @@ import { termIssues } from "./term-check.ts";
 import { REPEAT_FIX, repeatIssues } from "./repeat-check.ts";
 import { CASE_NOT_IN_MATERIALS_FIX, CASE_PLACEHOLDER_FIX, CASE_QUOTE_FIX, COURT_QUOTE_FIX, QUOTE_COLUMN_FIX, caseProvenance, caseQuoteIssues, courtQuoteIssues, placeholderCaseRefs, quoteColumnIssues, type CaseIndex } from "./case-provenance.ts";
 import { topicArticleIssues } from "./topic-article.ts";
-import { claimsConsistencyIssues } from "./claims-consistency.ts";
+import { claimsConsistencyIssues, type ClaimsIssue } from "./claims-consistency.ts";
 import { preservationAmountIssues } from "./preservation-check.ts";
 
 export interface DeliverableSection {
@@ -55,6 +55,9 @@ interface Para {
   /** 所在节的序号（从 0 起）与节标题。 */
   section: number;
   heading: string;
+  /** 表格行：各列的表头与单元格（text 是用“ | ”连起来的整行）。 */
+  columns?: string[];
+  cells?: string[];
 }
 
 const MAX_ISSUES = 30;
@@ -67,7 +70,7 @@ const MAX_ISSUES = 30;
 export const UI_TERM_RE = /审查工作台|任务页|开始面板|风险卡\s*(?:序号|编号|第?\s*\d{1,3}(?![\d年月日号元万%．.]))|(?:提交|对应|用于|见|在|于)(?:了)?\s*(?:\d{1,3}\s*张\s*)?(?:工作台(?:的)?)?风险卡|工作台(?:中|里|上)?(?:逐(?:项|张|条|卡)(?:接受|处理|确认)|(?:处理|接受)[^。；\n]{0,6}卡|生成(?:修订稿|清洁稿))|可在工作台生成|(?:到|在|进入|(?:未|另行)?提交(?:到|至)?)\s*事实时间线|(?<![《〈])事实时间线(?:中|里|上)?(?:逐条)?(?:确认|查看|核对)|(?<![《〈])事实时间线(?:中|里|上)?(?:原|尚|目前|暂|现)?(?:无|没有|未有)(?:经)?律师(?:确认|核对)/g;
 
 /** 工具名、内部编号、工具参数名与系统用语：不该出现在给律师、客户或法院的文书里。 */
-const INTERNAL_PATTERNS: { re: RegExp; fix: string }[] = [
+const INTERNAL_PATTERNS: { re: RegExp; fix: string; status?: true }[] = [
   { re: /mcp__legal__\w+/g, fix: "删去工具名，改用律师的说法" },
   { re: /\b(?:riskcards|facts|outline|materials|citations|law|calc|docx|xlsx|table|rules)[._](?:submit|list|get|search|get_version|get_article|verify|interest|deadline|labor|court_fee|render_report|render_table|revise|read_excerpt|fill|propose)\b/g, fix: "删去工具名，改用律师的说法（如“经法规库核验”“经计算复核”）" },
   // V14 第 39 批：前缀补全到 domain/ids.ts 的全部编号（代理词附表 D 整列是事实编号 fct_…）
@@ -76,18 +79,21 @@ const INTERNAL_PATTERNS: { re: RegExp; fix: string }[] = [
   { re: /快照\s*\d{2,}|材料记载[，,]\s*待核实/g, fix: "改用律师的说法：写材料名称，未核实的写“材料显示……，尚待核实”" },
   { re: /\b[a-z]{2,}(?:_[a-z]{2,})+\b/g, fix: "删去工具参数名（如 amount_yuan），改写成中文说明" },
   { re: /演示数据|演示库|演示法规|SKILL\.md|rubric|quality=ok/gi, fix: "删去系统内部用语" },
+  // 第 76 批 L 回归（审合同三卡的意见书都有）：方法里的内部叫法“本所覆盖层”、材料的“文本快照”进了给客户法务看的意见书
+  // 第三轮评分（L-cr3、L-cr6）：方法改写前的说法也有“无适用的特别覆盖规则”“本次未适用本所覆盖规则”
+  { re: /本所覆盖层|覆盖层|(?:本所|特别|特殊|适用的?)覆盖规则|(?:文本|材料)快照/g, fix: "改用律师的说法：本所的审查规则写“本所审查规则”（没有适用的不写）；材料写材料名称，不写“快照”" },
   // 第 57 批全量验收：任务提示里【开工前已知】的份数、条数被写进庭审提纲与研究备忘录（“本次指定材料为 0 份”“本事项现有律师确认事实 0 条”）；
   // 引用核验的内部结论进了备忘录（“来源与适用版本已核，条文原文已对照”逐段挂）
   { re: /本次指定(?:的)?材料(?:为|共)?\s*\d+\s*份|(?:本事项)?(?:现有)?(?:律师)?已?确认(?:的)?事实(?:为|共)?\s*(?:\d+\s*条|零)|待确认(?:的)?事实(?:为|共)?\s*\d+\s*条/g, fix: "删去这句：份数、条数是系统给你安排工作用的信息，不是案情；要说明事实尚未经律师确认的，直接写“以下事实出自材料，尚待确认”" },
   // 第 57 批全量验收（尽调清单、接案记录、交割清单、企业法务审核）：界面动作、系统状态与方法里的填表指令进了成果
-  { re: /需补勾|补勾后|律师导入的|代号按材料原样保留|系统未做冲突判断|条文正文未采集|[（(][^（）()]{0,12}必填[）)]|工具结果|卡的类型|判断依据来源/g, fix: "改用律师的说法或删去：材料没有提供的写“尚未提供”，系统状态、界面操作与填表说明不写进文件（需要律师做什么，写在最终答复里）" },
+  { re: /需补勾|补勾后|律师导入的|代号按(?:材料|原文|原件)(?:原样)?保留|系统未做冲突判断|条文正文未采集|[（(][^（）()]{0,12}必填[）)]|工具结果|卡的类型|判断依据来源/g, fix: "改用律师的说法或删去：材料没有提供的写“尚未提供”，系统状态、界面操作与填表说明不写进文件（需要律师做什么，写在最终答复里）" },
   // 第 58 批（根因复盘，法律意见书、尽调）：正式文书回避写代号，把签字人写成“同一自然人”、关键主体写成角色称呼，读者对不上是谁
   // 第 58 批（庭审提纲）：解释代号的话（“受托方住所为原告同一代号地址的3幢”）——还原后读者看到的是“同一代号地址”
   { re: /同一代号|代号地址|代号相同|相同代号|代号一致的(?:地址|主体|人)/g, fix: "直接写出地址或主体（照抄代号，导出时系统还原为原文），用“与原告住所为同一门牌”这类说法表达关系，不提“代号”" },
   { re: /同一自然人|该自然人|某自然人|上述自然人/g, fix: "直接写这个人的姓名（材料里是代号的照抄代号，导出时系统还原为真名），不用“同一自然人”“该自然人”指代" },
   // 第 58 批（C6）：方法正文原先要求逐处标的计算与核验状态（尽调报告 15 处“手工计算，请复核”、解除前评估“以下均为工具计算”“未读取范围不存在”、争点矩阵每格“基于未确认事实”）
   { re: /工具计算|(?:以下|上述|均为|均系|系由?)工具(?:计算|算出|核算)|手工计算[，,、]?\s*请复核|未(?:能)?读取(?:的)?范围|基于未确认事实[：:]?/g, fix: "删去这类计算与核验状态的标注：交付件里写出算式与口径即可；人工核算的数、没有读到的页，在最终答复里列明请律师复核；事实未经确认的，在“事实状态”一列或说明里写一次" },
-  { re: /来源与适用版本已核|(?:条文)?(?:来源|原文)[、与和及](?:适用)?版本(?:及原文)?已核(?:验)?|(?:均)?已核对原文(?:并核验(?:适用)?版本)?|(?:条文)?原文已对照|已逐条对照原文|按固定对照组|条文内容支持(?:上述|本)/g, fix: "改用律师的说法：需要说明核验情况的，在引用处写“原文已核”或在文末统一说明一次，不要逐段挂核验状态" },
+  { re: /来源与适用版本已核|(?:条文)?(?:来源|原文)[、与和及](?:适用)?版本(?:及原文)?已核(?:验)?|(?:均)?已核对原文(?:并核验(?:适用)?版本)?|(?:条文)?原文已对照|已逐条对照原文|按固定对照组|条文内容支持(?:上述|本)/g, fix: "改用律师的说法：需要说明核验情况的，在引用处写“原文已核”或在文末统一说明一次，不要逐段挂核验状态" , status: true },
   { re: /(?:金额|计算|法律|文书|表格|检索|修订|费用|期限|期间|利息|测算|核验|法条)工具|由计算功能(?:核算|计算|算出)/g, fix: "改用律师的说法（如“经核算”“经法规库核验”）" },
   // 隐私代号的说明是写给助手的（V14 第 39 批独立评分：争点矩阵里出现“称呼与全名代号按任务说明通常指同一人”）
   // 上诉状核对清单（同批评分）：“住所代号、统一社会信用代码代号”“依据：律师任务说明；”
@@ -100,8 +106,12 @@ const INTERNAL_PATTERNS: { re: RegExp; fix: string }[] = [
   // V18 首轮 B1：产品界面上的对象名进了成果（意见书“律师在审查工作台逐项接受……”“风险卡 12”，案卷整理“未提交事实时间线”）。
   // 来源是方法自己的输出规格，已改；这里兜底。只认界面专名与“界面名 + 界面动作”的组合：合同条文里单独的“工作台”（“乙方提供运维工作台”）、
   // 文件名《事实时间线》不报
+  // 第 76 批第四轮重跑评分：答辩书标题“仅认可截至分析日已到期的9月部分”（m25-L-2）；意见书“未发现识别不全提示”“法律依据不存在核验拦截”（L-cr4）——
+  // 计算与材料、引用核验工具结果里的说法。“分析截止日”是规章制度审查意见等方法规定的前提项，不报
+  { re: /分析日(?!期)|识别不全提示|核验拦截/g, fix: "改用律师的说法：写具体日期（如“截至2026年11月9日”），不写“分析日”；材料识别、引用核验的情况写进给律师的最终答复，文书里不写工具结果的说法" },
   { re: UI_TERM_RE, fix: "改用律师的说法（问题序号、事实清单）：文件里不写产品界面上的名称；修订稿怎么生成、下一步在哪里处理，写在给律师的答复里，不写进文件" },
-  { re: /(?:称呼|全名|姓名|自然人|当事人|住所|地址|信用代码|证件号?|身份证号?|账号|电话|手机号?|联系方式)(?:与全名|和全名)?代号|代号(?:说明|一致|不一致|对应|形态|原样)|原样保留代号|(?:买方|卖方|甲方|乙方|人员|员工|签字人|签字栏)[^。；，,]{0,4}代号|代号照(?:材料|原样)|照材料保留代号|其余代号|不另作代号|按任务说明|(?:律师|本次|原)任务说明|任务说明(?:中|里|所载|载明|所述|所列|所给|提供|指定|写明|列明|要求|[；;，,。:：]|$)|本机(?:离线)?法规库|开工前已知|任务信息|任务金额|任务口径|解析文本|已按(?:独立)?复核(?:意见)?(?:调整|修改|改正)/g, fix: "删去这句关于代号、任务说明的话本身（导出时系统还原真名，不需要解释）：正文直接写当事人的名称或称呼；确有依据的写材料名称；律师没有说过的，不得写成“律师指示”“律师确认”“律师的说明载明”。两个称呼是否同一人、材料里没有写明的，不下结论，在最终答复里请律师核实" },
+  // 第 76 批第四轮重跑 m08：核对清单“任务说明亦采用该日”没报（同表“任务说明；”报了）——补“亦 / 也 / 同样 / 采用 / 记载 / 显示”
+  { re: /(?:称呼|全名|姓名|自然人|当事人|住所|地址|信用代码|证件号?|身份证号?|账号|电话|手机号?|联系方式)(?:与全名|和全名)?代号|代号(?:说明|一致|不一致|对应|形态|原样)|原样保留代号|(?:买方|卖方|甲方|乙方|人员|员工|签字人|签字栏)[^。；，,]{0,4}代号|代号照(?:材料|原样)|照材料保留代号|其余代号|不另作代号|按任务说明|(?:律师|本次|原)任务说明|任务说明(?:中|里|亦|也|同样|采用|记载|显示|所载|载明|所述|所列|所给|提供|指定|写明|列明|要求|[；;，,。:：]|$)|本机(?:离线)?法规库|开工前已知|任务信息|任务金额|任务口径|解析文本|已按(?:独立)?复核(?:意见)?(?:调整|修改|改正)/g, fix: "删去这句关于代号、任务说明的话本身（导出时系统还原真名，不需要解释）：正文直接写当事人的名称或称呼；确有依据的写材料名称；律师没有说过的，不得写成“律师指示”“律师确认”“律师的说明载明”。两个称呼是否同一人、材料里没有写明的，不下结论，在最终答复里请律师核实" },
 ];
 
 /**
@@ -277,6 +287,22 @@ export function headingNumberIssues(sections: readonly DeliverableSection[]): De
   // 助手把“问题（一）”当前缀写在每个小节上）。遇到“一、”级标题重新计数；报出前 5 处
   let sub = 0;
   let subIssues = 0;
+  let lastAt = -1;
+  /**
+   * 跳过的序号写成了正文段落（第 76 批 L 回归 m25-L-2：答辩书只有“一、”“六、”是节标题，“二、”至“五、”写在第一节的正文段落里——
+   * 原先只报“序号不连续”，助手逐段核对文字序号都在，判为误报，标题层级不一保留到最终版）：在上一个大节与这一节之间的正文段落里找。
+   */
+  const strayHeadings = (from: number, to: number, lo: number, hi: number): string[] => {
+    const found: string[] = [];
+    for (let k = Math.max(0, from); k < to; k++) {
+      for (const para of sections[k]?.paragraphs ?? []) {
+        const m = /^\s*([一二三四五六七八九十]{1,3})、/.exec(String(para ?? ""));
+        const v = m ? cnOrdinal(`${m[1]}、`) : null;
+        if (v !== null && v > lo && v < hi) found.push(String(para).trim().slice(0, 16));
+      }
+    }
+    return found;
+  };
   sections.forEach((sec, i) => {
     const s = { heading: sec.heading ?? "" };
     // V18 首轮 B11：标了层级的小节。三级（“1.”一层）不参与“一、”“（一）”的计数；二级只按“（一）”计数，
@@ -301,9 +327,21 @@ export function headingNumberIssues(sections: readonly DeliverableSection[]): De
     }
     sub = 0;
     if (seen.has(n)) out.push({ kind: "numbering", where: s.heading.slice(0, 20), text: s.heading.slice(0, 30), fix: `节标题序号重复（第 ${seen.get(n)! + 1} 节已用过“${s.heading.slice(0, 3)}”）：同一部分的内容合并到一节，或把后面的标题改成下一级（“（一）”）` });
-    else if (n !== last + 1 && last > 0) out.push({ kind: "numbering", where: s.heading.slice(0, 20), text: s.heading.slice(0, 30), fix: `节标题序号不连续（上一个是第 ${last} 部分）：按顺序改正` });
+    else if (n !== last + 1 && last > 0) {
+      const stray = n > last ? strayHeadings(lastAt, i, last, n) : [];
+      out.push({
+        kind: "numbering",
+        where: s.heading.slice(0, 20),
+        text: s.heading.slice(0, 30),
+        fix:
+          stray.length > 0
+            ? `中间几部分写成了正文段落、没有用节标题（${stray.map((t) => `“${t}……”`).join("、")}）：文字序号是连续的，但这几段在文书里是正文样式，与“${s.heading.slice(0, 2)}”等节标题层级不一——把它们各自改成单独的一节（写成节标题），正文接在标题下`
+            : `节标题序号不连续（上一个是第 ${last} 部分）：按顺序改正`,
+      });
+    }
     seen.set(n, seen.get(n) ?? i);
     if (n > last) last = n;
+    lastAt = i;
   });
   return out;
 }
@@ -366,9 +404,14 @@ export function checkDeliverable(title: string, sections: readonly DeliverableSe
   };
 
   for (const p of paras) {
-    for (const { re, fix } of INTERNAL_PATTERNS) {
+    for (const { re, fix, status } of INTERNAL_PATTERNS) {
+      // 第 76 批第四轮重跑（L-cr4 37 条、m08 14 条）：审合同、上诉状等方法要求写“核验状态”列、“法律依据与核验状态”一节，
+      // 检查又把这一列、这一节里的“来源与适用版本已核”报成内部用语，白耗一轮修改，m08 改完还丢了“支持与否待律师确认”。
+      // 核验状态写在专门的列与节里是方法要的内容；挂在正文段落、别的列里才是逐段挂核验状态
+      if (status && /核验/.test(p.heading)) continue;
       re.lastIndex = 0;
       for (const m of p.text.matchAll(re)) {
+        if (status && p.cells && /核验/.test(p.columns?.[cellAt(p.cells, m.index!)] ?? "")) continue;
         // 邮箱、网址里的下划线不是参数名
         if (/[@/]/.test(p.text.slice(Math.max(0, m.index! - 30), m.index! + m[0].length + 30)) && /_/.test(m[0]) && !/\./.test(m[0])) continue;
         push({ kind: "internal_term", where: p.where, text: m[0], fix });
@@ -398,6 +441,14 @@ export function checkDeliverable(title: string, sections: readonly DeliverableSe
   else if (isOutward(title)) for (const i of outwardIssues(paras)) push(i);
   // 要递交法院、仲裁机构或发给对方的文书：正文不留给律师的标记（V16 第 41 批，工作准则第 5 条）
   if (isFiledOrSent(title)) for (const i of noteToLawyerIssues(paras)) push(i);
+  // 第 76 批 L 回归（m25-L-1、m25-L-2 答辩书）：方法写给助手的工作边界（“补证只针对真实既存的材料”“不倒签”）被写成了文书里的自我声明
+  // （“并将在实际完成后提交真实形成的……记录”“依法补正并另行提交实际形成的书面材料”）
+  if (isFiledOrSent(title)) {
+    for (const p of paras) {
+      const m = SELF_DECLARE_RE.exec(p.text);
+      if (m) push({ kind: "note_to_lawyer", where: p.where, text: snippet(p.text, m.index, m[0].length), fix: "删去这句自我声明：证据是否真实由证据本身说明，递交的文书里不写“真实形成”“不倒签”之类的话；还要补的材料列进《提交前核对清单》，不在文书里承诺" });
+    }
+  }
   // 对外文书正文里的“事实 N”（V16 第 41 批）：读者手里没有事实页，改成证据名称；表格与内部文书由工具自动附事实对照，不在这里报
   if (!opts.table && !isInternalDocument(title)) {
     for (const p of paras) {
@@ -519,6 +570,11 @@ const NOTE_TO_LAWYER_RES: RegExp[] = [
   /律师提示|提示律师|提请律师|(?:^|[。；！？\n]\s*)请律师/g,
   /(?<![【])待补(?:充)?(?=[）)】，,。；;、：:\s|｜]|$)/g,
 ];
+/** 方法里的工作边界写成了文书里的自我声明（第 76 批）。 */
+// 第 76 批第四轮重跑评分：“已决定立即按真实日期补正通知……”（m25-L-1）、“按照实际办理日期落实工会通知”（m25-L-2 答辩书与证据目录）——
+// 方法“是否现在就按真实日期补正”的工作要求换了说法进文书
+const SELF_DECLARE_RE = /(?:真实|实际)形成的[^。；，]{0,12}(?:材料|记录|文件|证据|凭证)|(?:不会?|并非|不予|绝不|没有)倒签|真实既存的|按(?:照)?(?:真实|实际)(?:办理|签署)?(?:的)?日期[^。；，]{0,4}?(?:补正|落实|补办|补签|出具|形成|通知)/;
+
 function noteToLawyerIssues(paras: readonly Para[]): DeliverableIssue[] {
   const out: DeliverableIssue[] = [];
   for (const p of paras) {
@@ -579,6 +635,14 @@ function partyDocumentIssues(paras: readonly Para[]): DeliverableIssue[] {
   return out;
 }
 
+/**
+ * 只跑诉讼请求并用 / 择一一项（D-286），段落位置与交付前检查同一写法（第 76 批 L-3：回看时比修改轮前后两版，
+ * 修改前没有、修改后出现的就是修改引入的前提冲突）。纯函数；出错由调用方兜住。
+ */
+export function claimsIssuesOfSections(title: string, sections: readonly DeliverableSection[]): ClaimsIssue[] {
+  return claimsConsistencyIssues(title, flatten(title, sections));
+}
+
 function flatten(title: string, sections: readonly DeliverableSection[]): Para[] {
   const out: Para[] = [{ where: "标题", text: String(title ?? ""), section: -1, heading: "" }];
   sections.forEach((s, si) => {
@@ -589,9 +653,24 @@ function flatten(title: string, sections: readonly DeliverableSection[]): Para[]
     const cols = Array.isArray(s?.table?.columns) ? s.table!.columns! : [];
     if (cols.length > 0) out.push({ where: `${name}表头`, text: cols.map((c) => String(c ?? "")).join(" | "), section: si, heading });
     const rows = Array.isArray(s?.table?.rows) ? s.table!.rows! : [];
-    rows.forEach((r, ri) => out.push({ where: `${name}表格第 ${ri + 1} 行`, text: (Array.isArray(r) ? r : []).map((c) => String(c ?? "")).join(" | "), section: si, heading }));
+    rows.forEach((r, ri) => {
+      const cells = (Array.isArray(r) ? r : []).map((c) => String(c ?? ""));
+      out.push({ where: `${name}表格第 ${ri + 1} 行`, text: cells.join(" | "), section: si, heading, columns: cols.map((c) => String(c ?? "")), cells });
+    });
   });
   return out;
+}
+
+/** 表格行（单元格用“ | ”连起来）里第 at 个字落在哪一格。 */
+function cellAt(cells: readonly string[], at: number): number {
+  let end = 0;
+  for (let i = 0; i < cells.length; i++) {
+    end += cells[i]!.length;
+    if (at < end) return i;
+    end += 3;
+    if (at < end) return i;
+  }
+  return cells.length - 1;
 }
 
 function snippet(text: string, at: number, len: number): string {

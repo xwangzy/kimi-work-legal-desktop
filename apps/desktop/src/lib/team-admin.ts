@@ -3,6 +3,7 @@
  * 这里是管理员看的内容，允许“席位”这类管理用语（律师层另见 lib/workspace.ts）。
  */
 import { dueLabel, teamErrorText, WS_ROLE_LABEL, type WorkspaceRole } from "./workspace.ts";
+import { dayOnly } from "./team-matters.ts";
 
 /** 角色说明（邀请、改角色时写在选项旁）：只写能做什么，不写内部权限名。 */
 export const ROLE_HINT: Readonly<Record<WorkspaceRole, string>> = {
@@ -28,7 +29,7 @@ export function removeLines(who: string, exitStudio?: boolean, o: { trial?: bool
     // 第 74 批（D-325）：离开团队后他电脑上的团队空间锁定、30 天后自动清除（细节与不能保证的情形在 removeDetails）
     "他电脑上的团队资料会锁定；30 天后在他电脑联网核对时自动清除，期间重新启用可恢复。",
     exitStudio === true
-      ? `只在本团队的人，云端会为他开一个个人工作室（${trial}），用原手机号登录，与本团队完全隔离。`
+      ? `只在本团队的人，云端会为他开一个个人工作室（${trial}），他用原来的账号登录即可，与本团队完全隔离。`
       : "只在本团队的人移出后登录不了，要回来需重新启用。",
     ...(o.handoverKnown ? [] : [`移出前，请先请${who}在自己电脑的“设置 → 团队 → 离所交接”里把负责的事项交接好。`]),
   ];
@@ -55,8 +56,16 @@ export function releaseSeatLine(who: string): string {
 }
 
 /** 改角色的确认句。纯函数。 */
-export function roleChangeLine(who: string, role: WorkspaceRole): string {
-  return `把${who}改为${WS_ROLE_LABEL[role]}？${WS_ROLE_LABEL[role]}${ROLE_HINT[role]}。`;
+/** 角色高低（与云端、内核设备证书的口径一致：助理 < 律师 < 合伙人 < 管理员）。 */
+const ROLE_RANK: Readonly<Record<string, number>> = { assistant: 0, lawyer: 1, partner: 2, admin: 3 };
+
+/**
+ * 改角色确认框的说明。第 76 批（D-366）：往高改时，云端按“账号角色与电脑证书角色取低者”判、本机按证书判，
+ * 他已经确认过的电脑仍按原来的角色工作（证书角色只在确认电脑时签定，云端与管理员都不能事后提高）——如实写明。纯函数。
+ */
+export function roleChangeLine(who: string, role: WorkspaceRole, from?: string | null): string {
+  const raised = !!from && (ROLE_RANK[role] ?? -1) > (ROLE_RANK[from] ?? 99);
+  return `把${who}改为${WS_ROLE_LABEL[role]}？${WS_ROLE_LABEL[role]}${ROLE_HINT[role]}。${raised ? `${who}已经确认过的电脑仍按原来的角色工作，新角色在之后新确认的电脑上生效。` : ""}`;
 }
 
 /** 团队成员行（云端 /v1/firm/members 每行，C-2）。 */
@@ -75,6 +84,9 @@ export interface TeamMemberRow {
   removed?: boolean;
   disabled_kind?: "disabled" | "removed" | "left";
   last_login_at?: string | null;
+  /** 第 75 批（V49）起云端给团队管理员的使用口径：近 30 日有没有在用、最近使用日期（只到日，YYYY-MM-DD）；旧云端没有。 */
+  in_use_30d?: boolean;
+  last_used_on?: string | null;
   created_via?: string | null;
   /** 第 74 批（D-316）：他的电脑最近一次上报的交接计数（云端 member_handover；没上报过为 null；旧云端没有这一项）。 */
   handover?: { sole_owner_matters: number; controller_matters: number; reported_at: string } | null;
@@ -134,6 +146,26 @@ export function memberMenu(a: ReturnType<typeof memberActions>): { key: "assign"
 }
 
 /** 成员行的“电脑”一格：“1 / 3 台”（同时登录 / 上限）。纯函数。 */
+/**
+ * 第 76 批（N-U11）：成员表“近 30 日在用”一列——云端 /v1/firm/members 每行的 in_use_30d / last_used_on（团队管理员只看这个口径，不看逐日与任务数）。
+ * 旧云端没有这两项：退回“最近登录”（last_login_at）；也没有就留空“—”，不报错。纯函数。
+ */
+export function memberUseCell(m: Pick<TeamMemberRow, "in_use_30d" | "last_used_on" | "last_login_at">, now = Date.now()): { text: string; sub: string | null; on: boolean } {
+  if (typeof m.in_use_30d === "boolean") {
+    const last = m.last_used_on ? `最近使用 ${dayOnly(m.last_used_on, now)}` : null;
+    return m.in_use_30d ? { text: "在用", sub: last, on: true } : { text: last ? "近 30 日未使用" : "从未使用", sub: last, on: false };
+  }
+  return { text: m.last_login_at ? `最近登录 ${dayOnly(m.last_login_at, now)}` : "—", sub: null, on: false };
+}
+/** 这一列的表头：云端给了使用口径叫“近 30 日在用”，旧云端叫“最近登录”。纯函数。 */
+export function memberUseHeader(rows: readonly Pick<TeamMemberRow, "in_use_30d">[]): string {
+  return rows.some((m) => typeof m.in_use_30d === "boolean") ? "近 30 日在用" : "最近登录";
+}
+/** 表头的口径说明（第 76 批评分第一轮 4-2）：云端按网关用量账本算，只登录、同步不算。旧云端（最近登录）不给。纯函数。 */
+export function memberUseHeaderHint(rows: readonly Pick<TeamMemberRow, "in_use_30d">[]): string | undefined {
+  return rows.some((m) => typeof m.in_use_30d === "boolean") ? "近 30 日内用过 AI 就算在用；只登录、同步不算。日期只到天" : undefined;
+}
+
 export function devicesCell(d: TeamMemberRow["devices_summary"]): string {
   if (!d) return "—";
   return d.limit ? `${d.signed_in} / ${d.limit} 台` : `${d.signed_in} 台`;
@@ -240,6 +272,20 @@ const ADMIN_ERROR_TEXT: Readonly<Record<string, string>> = {
 };
 export function adminErrorText(e: unknown): string {
   return teamErrorText(e, ADMIN_ERROR_TEXT);
+}
+
+/**
+ * 第 76 批第二轮评分 N1：账号新电脑的申请里的角色与这台电脑记录的不一致——在团队页改过角色、或以新角色重新邀请后换电脑都会这样，
+ * 不是“传送中被改动”。如实写两边各是什么，请管理员先与本人核对；确认问句写明按申请的角色确认、证书也按它签。纯函数。
+ */
+export function roleMismatchText(requested: string, local: string): { line: string; question: (who: string) => string; button: string } {
+  const req = WS_ROLE_LABEL[requested as WorkspaceRole] ?? requested;
+  const loc = WS_ROLE_LABEL[local as WorkspaceRole] ?? local;
+  return {
+    line: `申请里的角色是${req}，这台电脑记录的是${loc}。改过角色或以新角色重新邀请后会这样，不是申请被改动；请先与本人核对角色。`,
+    question: (who) => `这是${who}的账号在一台新电脑上申请加入，申请里的角色是${req}（这台电脑原来记录的是${loc}）。请先电话或当面联系本人，核对他现在的角色，并请他读出新电脑屏幕上的 12 位入组核对码，与这里逐位对照。都对得上吗？确认后这台新电脑按${req}工作，这里的记录也改为${req}。`,
+    button: `按${req}批准`,
+  };
 }
 
 /** 设计评分第三轮 C19：电脑待确认表下只留一句核对说明（列头已写“对方读出的 12 位核对码”）。 */

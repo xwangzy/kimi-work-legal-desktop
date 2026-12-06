@@ -565,7 +565,8 @@ export function loginRequiredText(reason: string | null | undefined): string {
                   : reason === "session_team_removed" || reason === "session_team_left"
                     ? "你已不在这个团队"
                   : "登录已失效";
-  return `${why}，请重新登录（本机资料照常可用，AI 暂停）`;
+  // 第 76 批第二轮评分 2-4：D-357 起要重新登录时工作区先锁定，不再说“本机资料照常可用”
+  return `${why}，请重新登录（AI 暂停；事项、文件和成果都保留在本机）`;
 }
 
 /**
@@ -641,6 +642,8 @@ export function reloginView(reason: string | null | undefined, team?: string | n
     };
   }
   // 第 75 批（V49，A1）：云端登记的这台电脑的密钥与本机不一致（设备签名持续无效）——用手机号 + 验证码重新验证即可恢复，资料都在
+  if (reason === "device_recovery_unavailable") return { title: "账号已登录，设备等待授权", lead: "这台电脑的凭据需要重新签发，请联系工作空间管理员或中软客服。事项和成果仍加密保存在本机。" };
+  if (reason === "device_recovery_sms_required" || reason === "device_credential_pending") return { title: "账号已登录，请授权这台电脑", lead: "请使用账号绑定手机号的验证码完成授权，之后即可打开本机工作空间和使用云端服务。" };
   if (reason === "device_reverify_required") return { title: "这台电脑需要重新验证", lead: "云端登记的这台电脑的验证信息与本机不一致，暂时取不到模型列表和 AI 额度。请用账号绑定的手机号接收验证码重新验证；本机的事项与成果都还在。" };
   if (reason === "device_revoked") return { title: "这台电脑已从账号移除", lead: "这个账号不能再在这台电脑上使用，本机资料仍加密保存在这里。如果不是你本人移除的，请尽快在另一台电脑上修改密码。" };
   // 真的过期才说“过期”；原因还没取到或不认识时说中性的“需要重新登录”（第 72 批评分 C16：不把别的原因说成过期或安全事件）
@@ -672,6 +675,21 @@ export function switchingText(r: { enrolling?: boolean; account?: { name?: strin
   return r?.enrolling ? `正在为${who ? `「${who}」` : "这个账号"}登记这台电脑…` : `正在打开${who ? `「${who}」` : "这个账号"}的工作空间…`;
 }
 
+/** Account identity may be valid while device authorization still gates the workspace. */
+export function workspaceLockReason(status: { login_required?: boolean; reason?: string | null; device_authorization?: { state: string; reason: string } } | null | undefined): string | null {
+  if (status?.login_required) return status.reason ?? "session_required";
+  if (status?.device_authorization?.state !== "pending") return null;
+  const reason = status.device_authorization.reason;
+  return reason === "device_recovery_unavailable" || reason === "device_recovery_sms_required" ? reason : "device_credential_pending";
+}
+
+/**
+ * 退出登录的说明与确认（第 76 批，D-357 退出即锁本机）。设置·账号与头像菜单两处共用——第二轮评分 2-1′：头像菜单里还是第 47 批的
+ * “本机的事项……照常保留”，让人以为退出后还能离线继续办。
+ */
+export const LOGOUT_HINT = "退出后这台电脑上的工作区会锁定、AI 处理暂停；事项、文件和成果都保留在本机，重新登录即可继续。";
+export const LOGOUT_CONFIRM = "退出后这台电脑上的工作区会锁定、AI 处理暂停，直到你重新登录；事项、文件和成果都保留在本机，不会删除。";
+
 /** kernel.status / account.status 里是否要求重新登录。 */
 export function needsLogin(st: { account?: { login_required?: boolean } | null; login_required?: boolean } | null | undefined): boolean {
   return !!(st && (st.account?.login_required || st.login_required));
@@ -681,9 +699,12 @@ export function needsLogin(st: { account?: { login_required?: boolean } | null; 
  * 账号新电脑等待批准时的说明（D-186：没有邀请可对，人工核对）。第 46 批：“设置 → 管理”只有律所管理员看得到、批准要用管理员电脑上的律所密钥，
  * 所以非管理员只能请管理员在其电脑上批准；管理员本人保留原说法（在自己已登录的另一台电脑上批准）。
  */
-export function waitApprovalLead(o: { firm: string; who: string; viaAccount: boolean; admin?: boolean }): string {
-  if (o.viaAccount && o.admin) return `这个账号在「${o.firm}」已有登记的电脑。请在你已登录的另一台电脑（或请律所管理员）打开「设置 → 管理 → 成员」，批准这台电脑，并核对这 12 位数字。`;
-  if (o.viaAccount) return `这个账号在「${o.firm}」已有登记的电脑。请律所管理员在其电脑上的「设置 → 管理 → 成员」里批准这台电脑，并与管理员核对这 12 位数字。`;
+export function waitApprovalLead(o: { firm: string; who: string; viaAccount: boolean; admin?: boolean; name?: string | null }): string {
+  // 第 76 批第二轮评分 9-1/9-2：写明这台电脑在为谁等待批准（共用电脑上后来的人要知道这是别人的申请）；批准入口第 72 批起在
+  // “设置 → 团队 → 电脑待确认”（原写的“设置 → 管理 → 成员”已不存在）；律所版与团队版都只写“管理员”
+  const whose = o.name ? `这台电脑正在为「${o.name}」等待批准。` : "";
+  if (o.viaAccount && o.admin) return `${whose}这个账号在「${o.firm}」已有登记的电脑：请在你已登录的另一台电脑上（或请另一位管理员）打开「设置 → 团队 → 电脑待确认」，批准这台电脑，并核对这 12 位数字。`;
+  if (o.viaAccount) return `${whose}这个账号在「${o.firm}」已有登记的电脑：请管理员在其电脑上的「设置 → 团队 → 电脑待确认」里批准这台电脑，并与管理员核对这 12 位数字。`;
   return `已向「${o.firm}」申请加入${o.who ? `（${o.who}）` : ""}。请打电话或当面联系管理员，把下面的入组核对码读给他；管理员核对一致后批准，这里会自动进入。`;
 }
 

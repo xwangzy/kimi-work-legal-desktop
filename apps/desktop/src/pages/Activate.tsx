@@ -16,7 +16,7 @@ import { setAsideAutoOpen, setAsideNotice } from "../lib/activate-text.ts";
 import { accountWho, maskPhoneTight, passwordIdOk, checkPassword, codeLengthOk, dayLabel, deviceLine, emailLooksValid, nameLooksValid, needsAccountFor, notRegisteredActions, phoneLooksValid, phoneNotRegistered, registerCodeHint, registerCodeLengthOk, registrationFields, resetNextText, roleLabel, saveLoginMethod, smsCodeLooksValid, waitApprovalLead, type AccountDevice, type LoginMethod, type RegistrationMeta } from "../lib/account.ts";
 import { fmtTime } from "../lib/labels.ts";
 import { DeviceLimitList } from "../components/DeviceLimitList.tsx";
-import { ResetPasswordForm } from "../components/AccountPanel.tsx";
+import { notifyAccountChanged, ResetPasswordForm } from "../components/AccountPanel.tsx";
 import { waitForProfileSwitch } from "../lib/account-switch.ts";
 import { switchingText } from "../lib/account.ts";
 
@@ -184,8 +184,17 @@ function StuckRetry({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+/** 等批准时切到登录页的说明（第 76 批，D-351 补）。纯函数。 */
+export function waitingSwitchNote(name: string | null): string {
+  // 第 76 批第四轮评分 9-11：本机已有档案的账号登录时不提问、直接把申请留给申请人——不再承诺“会先问你”
+  return `这台电脑正在为${name ? `「${name}」` : "一个账号"}等待批准。用别的账号登录不会撤回这个申请：申请留给他本人，他再登录这台电脑时接着用。`;
+}
+
 export function ActivatePage({ initial, onRefresh, notice = "" }: { initial: Status; onRefresh: () => void; notice?: string }) {
   const [status, setStatus] = useState<Status>(initial);
+  // 第 76 批（D-351 补）：等批准页点“改用别的账号”——只打开登录页，不撤回申请。别的账号登录时内核报 pending_other，由登录框给
+  // “把那个申请留给他本人”；申请人本人再登录时内核按原流程重新申请。原来这个按钮直接撤回申请，单窗口里永远走不到 D-351 那一步（共用电脑上替别人撤了申请）
+  const [switching, setSwitching] = useState(false);
   // 主进程报“后台服务已停止”（拉起失败、多次异常退出）：激活页直接说明，不再让律师空等（复核 R2B-25）
   if (notice) {
     return (
@@ -199,12 +208,17 @@ export function ActivatePage({ initial, onRefresh, notice = "" }: { initial: Sta
       </Frame>
     );
   }
-  if (status.mode === "member_pending") return <WaitApproval status={status} onReset={async () => setStatus((await onboarding.reset()) as Status)} onRefresh={onRefresh} />;
+  if (status.mode === "member_pending" && !switching)
+    return <WaitApproval status={status} onReset={async () => setStatus((await onboarding.reset()) as Status)} onSwitch={() => setSwitching(true)} onRefresh={onRefresh} />;
   return (
     <Entry
       handoff={status.handoff ?? null}
       otherProfiles={typeof status.other_profiles === "number" ? status.other_profiles : 0}
-      onPending={(s) => setStatus(s)}
+      waiting={status.mode === "member_pending" ? { name: status.member?.name ?? null, onBack: () => setSwitching(false) } : null}
+      onPending={(s) => {
+        setSwitching(false);
+        setStatus(s);
+      }}
       legacy={status.legacy_workspaces ?? []}
       failed={status.last_failure ? failureText(status.last_failure.code) : ""}
       setAside={status.set_aside?.[0] ?? null}
@@ -237,7 +251,8 @@ function authOutcome(onPending: (s: Status) => void, setDone: (t: string) => voi
   return (r: any) => {
     if (r?.next === "restart") {
       // 第 66 批：个人账号的新电脑已由云端直接登记（auto）——不是“开通”，这台电脑的事项与文件与别的电脑各自独立
-      setDone(r.auto ? "这台电脑已登记为你的电脑，正在打开…" : `已为「${r.firm?.name ?? "本所"}」开通，正在打开…`);
+      // 第 76 批第四轮评分 9-10：账号新电脑经批准入组（含本人回来取回已批准的申请）不是“开通”；打开时先到团队识别码核对页（firm_check_code 由 App 按 join_confirm 显示）
+      setDone(r.auto ? "这台电脑已登记为你的电脑，正在打开…" : r.via_account ? "管理员已批准，正在打开…" : `已为「${r.firm?.name ?? "本所"}」开通，正在打开…`);
       // 开通向导：激活后先到“开通的最后一步”（恢复包、试一下、备份位置），再进首页
       void waitForActivated(stuck, LANDING);
     } else if (r?.next === "wait") {
@@ -259,7 +274,7 @@ function authOutcome(onPending: (s: Status) => void, setDone: (t: string) => voi
   };
 }
 
-function Entry({ onPending, legacy, failed, setAside, handoff = null, otherProfiles = 0 }: { onPending: (s: Status) => void; legacy: string[]; failed: string; setAside: string | null; handoff?: any; otherProfiles?: number }) {
+function Entry({ onPending, legacy, failed, setAside, handoff = null, otherProfiles = 0, waiting = null }: { waiting?: { name: string | null; onBack: () => void } | null; onPending: (s: Status) => void; legacy: string[]; failed: string; setAside: string | null; handoff?: any; otherProfiles?: number }) {
   // 刚把打不开的数据移到一边（主进程对话框里选了“用恢复包恢复”）：直接打开从备份恢复
   const [view, setView] = useState<View>(setAside !== null && !failed && setAsideAutoOpen(setAside, Date.now(), readDismissed()) ? "restore" : "login");
   const [email, setEmail] = useState("");
@@ -271,6 +286,8 @@ function Entry({ onPending, legacy, failed, setAside, handoff = null, otherProfi
   const [err, setErr] = useState(failed);
   const [note, setNote] = useState("");
   const [done, setDone] = useState<string | null>(null);
+  // 第 76 批第五轮评分 9-12：登录框里出现“别人的申请待批准”的提问时，上方那段同义说明收起，只留“返回等待页”
+  const [otherAsk, setOtherAsk] = useState(false);
   const [blocked, setBlocked] = useState<Blocked | null>(null);
   const [hold, setHold] = useState<SmsHold | null>(null);
   // 第 74 批（QB-7）：“使用开通码”遇到要求账号登录的律所——带着这个码到注册页（码在注册的同一步里用）
@@ -442,6 +459,21 @@ function Entry({ onPending, legacy, failed, setAside, handoff = null, otherProfi
           {note}
         </p>
       )}
+      {view === "login" && waiting && !otherAsk && (
+        <p className="activate-notice" role="status">
+          {waitingSwitchNote(waiting.name)}{" "}
+          <button type="button" className="btn-link" onClick={waiting.onBack}>
+            返回等待页
+          </button>
+        </p>
+      )}
+      {view === "login" && waiting && otherAsk && (
+        <p className="activate-back">
+          <button type="button" className="btn-link" onClick={waiting.onBack}>
+            返回等待页
+          </button>
+        </p>
+      )}
       {view === "login" && (
         <MetaGate state={metaState}>
           {(meta) => (
@@ -457,6 +489,7 @@ function Entry({ onPending, legacy, failed, setAside, handoff = null, otherProfi
               onForgot={() => go("forgot")}
               onRegister={() => go("register")}
               onRegisterWithPhone={() => go("register")}
+              onOtherAsk={setOtherAsk}
             />
           )}
         </MetaGate>
@@ -510,6 +543,8 @@ function LoginForm(p: {
   onForgot: () => void;
   onRegister: () => void;
   onRegisterWithPhone: () => void;
+  /** 第 76 批第五轮评分 9-12：“别人的申请待批准”的提问出现 / 收起（上方同义说明随之收起 / 恢复）。 */
+  onOtherAsk?: (shown: boolean) => void;
 }) {
   const [pw, setPw] = useState("");
   const [smsCode, setSmsCode] = useState("");
@@ -536,7 +571,7 @@ function LoginForm(p: {
       p.onResult(r);
     } catch (e) {
       setUnreg(byPhone && phoneNotRegistered(e));
-      // 第 71 批（V45）：这台电脑正在为另一个账号等批准——给一步“放弃那个申请，用这个账号继续”（刚才的登录在内核里留着，不必再收验证码）
+      // 第 71 批（V45）：这台电脑正在为另一个账号等批准——给一步“把那个申请留给他本人，用这个账号继续”（第 76 批 R4-13：不再替他撤回，移进他自己的工作区）（刚才的登录在内核里留着，不必再收验证码）
       setPendingOther(((e as { detail?: { reason?: string } }).detail ?? {}).reason === "pending_other");
       p.setErr((e as Error).message || "登录没有完成，请稍后重试");
     } finally {
@@ -544,6 +579,14 @@ function LoginForm(p: {
     }
   };
   const [pendingOther, setPendingOther] = useState(false);
+  const onOtherAsk = p.onOtherAsk;
+  useEffect(() => onOtherAsk?.(pendingOther), [pendingOther]);
+  // 第 76 批第五轮评分 9-13：改了账号、密码或手机号就回到普通登录——那段说明一并清掉（原来留下来变成红框错误，还指向已经收起的按钮）
+  const leaveOtherAsk = () => {
+    if (!pendingOther) return;
+    setPendingOther(false);
+    p.setErr("");
+  };
   const abandon = async () => {
     setBusy(true);
     try {
@@ -573,6 +616,7 @@ function LoginForm(p: {
           phone={p.phone}
           setPhone={(v) => {
             p.setPhone(v);
+            leaveOtherAsk();
             if (unreg) {
               setUnreg(false);
               p.setErr("");
@@ -591,22 +635,26 @@ function LoginForm(p: {
         <>
           <label className="field">
             <span>{p.meta?.password_by_phone ? "手机号或邮箱" : "邮箱"}</span>
-            <input className="auth-input" type={p.meta?.password_by_phone ? "text" : "email"} value={p.email} onChange={(e) => (lm.lock(), p.setEmail(e.target.value))} autoComplete="username" autoFocus spellCheck={false} placeholder={p.meta?.password_by_phone ? "手机号或邮箱" : "请输入邮箱"} />
+            <input className="auth-input" type={p.meta?.password_by_phone ? "text" : "email"} value={p.email} onChange={(e) => (lm.lock(), leaveOtherAsk(), p.setEmail(e.target.value))} autoComplete="username" autoFocus spellCheck={false} placeholder={p.meta?.password_by_phone ? "手机号或邮箱" : "请输入邮箱"} />
           </label>
-          <PasswordField label="密码" value={pw} onChange={(v) => (lm.lock(), setPw(v))} placeholder="请输入密码" />
+          <PasswordField label="密码" value={pw} onChange={(v) => (lm.lock(), leaveOtherAsk(), setPw(v))} placeholder="请输入密码" />
         </>
       )}
-      {p.err && (
-        <p className="activate-error" role="alert">
-          {p.err}
-        </p>
-      )}
+      {/* 第 76 批第三轮评分 9-5：“别人的申请待批准”不是错误——中性提示；下一步“留给他本人，用这个账号继续”做主按钮并获得焦点，原“登录”收起（改了账号或密码再恢复） */}
+      {p.err &&
+        (pendingOther ? (
+          <p className="activate-notice" role="status">
+            {p.err}
+          </p>
+        ) : (
+          <p className="activate-error" role="alert">
+            {p.err}
+          </p>
+        ))}
       {pendingOther && (
-        <div className="auth-unreg">
-          <button type="button" className="btn-ghost btn-sm" disabled={busy} onClick={() => void abandon()}>
-            放弃那个申请，用这个账号继续
-          </button>
-        </div>
+        <button type="button" className="btn-primary activate-submit" autoFocus disabled={busy} onClick={() => void abandon()}>
+          {busy ? "正在继续…" : "把那个申请留给他本人，用这个账号继续"}
+        </button>
       )}
       {unreg && (
         <div className="auth-unreg">
@@ -623,9 +671,11 @@ function LoginForm(p: {
           )}
         </div>
       )}
-      <button type="submit" className="btn-primary activate-submit" disabled={!ready || busy}>
-        {busy ? "正在登录…" : "登录"}
-      </button>
+      {!pendingOther && (
+        <button type="submit" className="btn-primary activate-submit" disabled={!ready || busy}>
+          {busy ? "正在登录…" : "登录"}
+        </button>
+      )}
       <div className="auth-links">
         <span>
           还没有账号？
@@ -1065,12 +1115,78 @@ function RestoreFromBackup({ onBack, onDone, onStuck, notice = "" }: { onBack: (
   );
 }
 
-function WaitApproval({ status, onReset, onRefresh }: { status: Status; onReset: () => void; onRefresh: () => void }) {
+/**
+ * 第 76 批第四轮评分 9-10：账号新电脑经管理员批准入组后，打开工作区前的团队识别码核对（D-186，设备一侧唯一的核对）。
+ * App 按内核 kernel.status.join_confirm 显示（等批准页查到批准、本人回来取回已批准申请的登录与交接两条路都经这里）；点“一致，打开”清掉标记。
+ */
+export function JoinFirmCheck({ code, firmName = null, memberName = null, memberRole = null, onDone }: { code: string; firmName?: string | null; memberName?: string | null; memberRole?: string | null; onDone: () => void }) {
+  const [busy, setBusy] = useState<"open" | "out" | null>(null);
+  const [err, setErr] = useState("");
+  // 第 76 批第五轮评分 9-14：写明是哪个团队、哪个账号；“本所”改为团队名；对不上给一个按钮（先退出登录，下次登录照样先核对）
+  const who = [firmName ? `「${firmName}」` : null, memberName, memberRole ? roleLabel(memberRole) : null].filter(Boolean).join(" · ");
+  return (
+    <Frame>
+      <h1 className="activate-title">已批准，请再核对一次</h1>
+      {who && <p className="activate-who">{who}</p>}
+      <p className="activate-lead">请在你原来那台电脑上打开“设置 → 团队 → 团队识别码”，与下面这串数字逐位比对。一致，说明这台电脑加入的确实是{firmName ? `「${firmName}」` : "这个团队"}。</p>
+      <div className="activate-checkcode" aria-label="团队识别码">
+        {code}
+      </div>
+      {err && (
+        <p className="activate-error" role="alert">
+          {err}
+        </p>
+      )}
+      <div className="activate-actions">
+        <button
+          className="btn-primary"
+          autoFocus
+          disabled={busy !== null}
+          onClick={() => {
+            setBusy("open");
+            setErr("");
+            void onboarding
+              .confirmJoin()
+              .then(() => {
+                window.location.hash = LANDING;
+                onDone();
+              })
+              .catch((e) => {
+                setErr((e as Error).message);
+                setBusy(null);
+              });
+          }}
+        >
+          {busy === "open" ? "正在打开…" : "一致，打开"}
+        </button>
+        <button
+          type="button"
+          className="btn-ghost"
+          disabled={busy !== null}
+          onClick={() => {
+            setBusy("out");
+            setErr("");
+            void account
+              .logout()
+              .then(() => notifyAccountChanged())
+              .catch((e) => {
+                setErr(`没有退出成功：${(e as Error).message}`);
+                setBusy(null);
+              });
+          }}
+        >
+          {busy === "out" ? "正在退出…" : "对不上，先退出登录"}
+        </button>
+      </div>
+      <p className="muted activate-foot">对不上：请不要在这台电脑上继续使用，马上联系律所管理员；你也可以在原来那台电脑的“设置 → 账号 → 登录过的电脑”里移除这台电脑。退出登录后再登录，仍会先显示这一页。</p>
+    </Frame>
+  );
+}
+
+function WaitApproval({ status, onReset, onSwitch, onRefresh }: { status: Status; onReset: () => void; onSwitch: () => void; onRefresh: () => void }) {
   const [note, setNote] = useState("");
   const [rejected, setRejected] = useState(false);
   const [busy, setBusy] = useState(false);
-  // 账号新电脑批准后（D-186）：先请律师把本所识别码和旧电脑上的比对，再打开
-  const [firmCode, setFirmCode] = useState<string | null>(null);
   const alive = useRef(true);
   const viaAccount = !!status.via_account;
   const opened = (t: string) => {
@@ -1079,26 +1195,24 @@ function WaitApproval({ status, onReset, onRefresh }: { status: Status; onReset:
     setNote(t);
   };
   const check = async (manual: boolean) => {
-    if (busy || firmCode) return;
+    if (busy) return;
     setBusy(true);
     try {
       const r = await onboarding.check();
       if (!alive.current) return;
       if (r.last_check === "approved") {
-        if (viaAccount && typeof r.firm_check_code === "string") {
-          setFirmCode(r.firm_check_code);
-          setNote("");
-        } else {
-          setNote("管理员已批准，正在打开…");
-          void waitForActivated(opened, LANDING);
-        }
+        // 账号新电脑（D-186）：团队识别码的比对在打开时由核对页（JoinFirmCheck，App 按内核的 join_confirm 显示）统一做——
+        // 第 76 批第四轮评分 9-10：原来只有这里显示，本人回来取回已批准申请的两条路都跳过了
+        setNote("管理员已批准，正在打开…");
+        void waitForActivated(opened, LANDING);
       } else if (r.last_check === "rejected") {
         setRejected(true);
         setNote(r.message ?? "管理员没有批准这次申请");
       } else if (r.last_check === "unreachable") {
         setNote(r.message ?? "暂时连不上 Kimi Work 服务，稍后自动再试");
       } else if (manual) {
-        setNote("还在等批准");
+        // 第 76 批第五轮评分 9-15：本机查询只要几毫秒，连按两次看不出查过——写上这次查的时刻
+        setNote(`还在等批准（${new Date().toTimeString().slice(0, 5)} 查过）`);
       }
     } catch (e) {
       if (alive.current) setNote((e as Error).message);
@@ -1115,62 +1229,67 @@ function WaitApproval({ status, onReset, onRefresh }: { status: Status; onReset:
     };
   }, []);
   const who = [status.member?.name, status.member?.role ? roleLabel(status.member.role) : null].filter(Boolean).join(" · ");
-  if (firmCode) {
-    return (
-      <Frame>
-        <h1 className="activate-title">已批准，请再核对一次</h1>
-        <p className="activate-lead">请在你原来那台电脑上打开“设置 → 团队 → 团队识别码”，与下面这串数字逐位比对。一致，说明这台电脑加入的确实是本所。</p>
-        <div className="activate-checkcode" aria-label="团队识别码">
-          {firmCode}
-        </div>
-        {note && (
-          <p className="muted" role="status">
-            {note}
-          </p>
-        )}
-        <div className="activate-actions">
-          <button
-            className="btn-primary"
-            onClick={() => {
-              setNote("正在打开…");
-              void waitForActivated(opened, LANDING);
-            }}
-          >
-            一致，打开
-          </button>
-        </div>
-        <p className="muted activate-foot">对不上：请不要在这台电脑上继续使用，马上联系律所管理员；你也可以在原来那台电脑的“设置 → 账号 → 登录过的电脑”里移除这台电脑。</p>
-      </Frame>
-    );
-  }
   return (
     <Frame>
       <h1 className="activate-title">{viaAccount ? "等待批准这台电脑" : "等待管理员批准"}</h1>
-      <p className="activate-lead">{waitApprovalLead({ firm: status.firm?.name ?? "律所", who, viaAccount, admin: status.member?.role === "admin" })}</p>
+      <p className="activate-lead">{waitApprovalLead({ firm: status.firm?.name ?? "律所", who, viaAccount, admin: status.member?.role === "admin", name: status.member?.name ?? null })}</p>
       <div className="activate-checkcode" aria-label="入组核对码">
         {status.check_code}
       </div>
-      {note && (
-        <p className={rejected ? "activate-error" : "muted"} role="status">
-          {note}
-        </p>
-      )}
+      {/* 第 76 批第三轮评分 9-7：结果行预留一行高度，“还在等批准”出现时按钮不下移；9-6：回到等待页时焦点落在“现在查一下” */}
+      <p className={`activate-note-slot ${rejected ? "activate-error" : "muted"}`} role="status">
+        {note}
+      </p>
       <div className="activate-actions">
         {!rejected && (
-          <button className="btn-primary" disabled={busy} onClick={() => void check(true)}>
+          // 第 76 批第四轮评分 9-9：查询期间不禁用（禁用会让焦点掉到 body），用 aria-busy 表示；重复点击由 check() 自己挡住
+          <button className="btn-primary" autoFocus aria-busy={busy} onClick={() => void check(true)}>
             {busy ? "正在查询…" : "现在查一下"}
           </button>
         )}
-        <button
-          className="btn-ghost"
-          onClick={() => {
-            onReset();
-            onRefresh();
-          }}
-        >
-          {viaAccount ? "改用别的账号" : "重新输入邀请码"}
-        </button>
+        {viaAccount && rejected ? (
+          // 第 76 批（第三轮评分环境准备发现）：申请已失效（被拒、过期、成员身份或角色有变化）——没有可留的申请，清掉本机这份失效申请再登录
+          <button
+            className="btn-primary"
+            onClick={() => {
+              onReset();
+              onRefresh();
+            }}
+          >
+            重新登录
+          </button>
+        ) : viaAccount ? (
+          <button className="btn-ghost" onClick={onSwitch}>
+            改用别的账号
+          </button>
+        ) : (
+          <button
+            className="btn-ghost"
+            onClick={() => {
+              onReset();
+              onRefresh();
+            }}
+          >
+            重新输入邀请码
+          </button>
+        )}
       </div>
+      {viaAccount && !rejected && (
+        <p className="muted activate-foot">
+          不想再等了？
+          <button
+            type="button"
+            className="btn-link"
+            onClick={() => {
+              onReset();
+              onRefresh();
+            }}
+          >
+            撤回这个申请
+          </button>
+          （入组核对码随之作废，管理员那边也不再显示）
+        </p>
+      )}
       <details className="muted activate-foot">
         <summary>为什么要核对</summary>
         确认申请加入的确实是你本人的这台电脑。入组核对码请通过电话或当面告知，不要截图转发。

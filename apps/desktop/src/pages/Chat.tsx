@@ -52,6 +52,8 @@ export function ChatPage({ conversationId }: { conversationId?: string | undefin
   /** 正在回答的问题与到目前为止的回答（流式）；conv 是发问时所在的会话（新问答为 undefined）。 */
   const [pending, setPending] = useState<{ question: string; draft: string; conv: string | undefined; startedAt: number; deep: boolean; control?: ThinkingControl | undefined; phase: ChatPhase; thoughtChars: number } | null>(null);
   const streamRef = useRef<string | null>(null);
+  // 评分第一轮 8-1：点示例问题后焦点进输入框（光标在末尾），回车即可发送或接着改
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   // 第 71 批第三轮：新问答在回答生成中就切到它的会话（侧栏选中）；每次发送只切一次
   const adoptedRef = useRef<string | null>(null);
   // 深度思考开关（第 48 批）：关＝快速回答（通常十几秒），开＝先充分思考再答（常要 1～3 分钟）；记在本机偏好，没记过按内核缺省
@@ -302,7 +304,19 @@ export function ChatPage({ conversationId }: { conversationId?: string | undefin
               {/* 空态给出可点击的示例问题（Y4 C-2） */}
               <div className="chat-examples">
                 {["股权转让中，未实缴出资股东的补足责任如何认定？", "买卖合同逾期付款违约金过高时，法院一般如何调整？", "劳动合同到期不续签，用人单位需要支付经济补偿吗？"].map((q) => (
-                  <button key={q} className="chip chat-example" onClick={() => setText(q)}>
+                  <button
+                    key={q}
+                    className="chip chat-example"
+                    onClick={() => {
+                      setText(q);
+                      requestAnimationFrame(() => {
+                        const el = inputRef.current;
+                        if (!el) return;
+                        el.focus();
+                        el.setSelectionRange(el.value.length, el.value.length);
+                      });
+                    }}
+                  >
                     {q}
                   </button>
                 ))}
@@ -411,6 +425,7 @@ export function ChatPage({ conversationId }: { conversationId?: string | undefin
             send={<SendButton busy={busy} onStop={stop} disabled={!text.trim()} onSend={() => void send()} />}
           >
             <textarea
+              ref={inputRef}
               placeholder="输入法律问题，例如：股东未经其他股东同意对外转让股权，合同是否有效？"
               value={text}
               onChange={(e) => setText(e.target.value)}
@@ -464,8 +479,7 @@ const DEEP_KEY = "kwl.chat.deep";
 /**
  * 等回答时的状态（第 48 批；第 51 批统一等待反馈）：Kimi 蓝点呼吸 + 一句话说明现在在做什么 + 已用时间 + 补充说明。
  * 蓝点本身就是“还在动”的信号，不再叠一条不定长进度条（不画假进度，视觉也更干净）；已用时间用全库统一写法 fmtWait。
- * 回答已经开始逐字出现时只留一行“正在撰写回答… 已用时间”，不挡正文。
- * 没有“停止回答”：内核问答接口（chat.send）目前没有取消或中止的方法，不在界面上做一个点了不起作用的按钮。
+ * 回答已经开始逐字出现时只留一行“正在撰写回答… 已用时间”，不挡正文。停止回答在输入框右侧的发送 / 停止按钮与 Esc（第 71 批，见上面 stop）。
  */
 function ChatWait({ pending, now }: { pending: { draft: string; startedAt: number; deep: boolean; control?: ThinkingControl | undefined; phase: ChatPhase; thoughtChars: number }; now: number }) {
   const elapsedMs = Math.max(0, now - pending.startedAt);

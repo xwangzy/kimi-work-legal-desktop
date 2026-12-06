@@ -18,7 +18,7 @@ import { createDocx, existingRevisions, externalRedline, headerFooterParagraphs,
 import { AI_REVISION_AUTHOR } from "../../services/structured-patch.ts";
 import { redlineAuthorOf } from "../../services/doc-style.ts";
 import { LAWYER_APPROVED_AUTHOR } from "../../services/review-cards.ts";
-import { applyStructuredPatches, headerFooterHint, type ChangeRow, type NumberingShifts, type PatchConflict, type StructuredPatch } from "../../services/structured-patch.ts";
+import { applyStructuredPatches, headerFooterHint, isSubItemLabel, type ChangeRow, type NumberingShifts, type PatchConflict, type StructuredPatch } from "../../services/structured-patch.ts";
 import type { InvokeCtx } from "../registry.ts";
 import { registerToolArtifact } from "./review.ts";
 import { learnSourceDocument } from "../../services/source-learning.ts";
@@ -243,6 +243,228 @@ function draftingNote(raw: readonly RevisePatchInput[]): Record<string, unknown>
   };
 }
 
+/**
+ * 第 76 批 L-1（QB-3：审合同 + 修订稿一单 docx_revise 47 次，修订稿、清洁稿、对外版、修改对照表各重出到第 14 版，出修订稿那一段超过 25 分钟时限）：
+ * 修订稿只在最新一版上改、同一条款不反复出版本。下面几条都以“本任务最近一次写成修订稿的完整清单”（revise_submissions.applied_patches）为准。
+ */
+/** 同一处修改在同一段里写入后最多再改写几次；超过的这一次不写，修订稿保留最新一版的写法，助手把建议文字写进最终答复。 */
+export const REVISE_REWRITE_MAX = 1;
+
+/** 一条修改的定位键：锚点、段落提示、段内第几次出现与落位方式都相同的，是同一处修改（条文与批注可以不同）。纯函数。 */
+export function revisePatchKey(x: RevisePatchInput): string {
+  const o = (x ?? {}) as Record<string, unknown>;
+  const occ = Number.isInteger(o.occurrence) && (o.occurrence as number) >= 0 ? (o.occurrence as number) : 0;
+  return JSON.stringify([String(o.anchor ?? "").replace(/\s+/g, ""), String(o.paragraph_hint ?? "").replace(/\s+/g, ""), occ, o.insert_after === true, o.insert_after_table === true, o.insert_row_after === true, o.delete_row === true]);
+}
+/** 一条修改写进修订稿的全部内容：定位键之外再加条文与批注。键相同而内容不同 = 改写了同一处。 */
+const patchBody = (x: RevisePatchInput): string => {
+  const o = (x ?? {}) as Record<string, unknown>;
+  return JSON.stringify([revisePatchKey(x), String(o.proposed_text ?? ""), String(o.comment ?? "")]);
+};
+
+export interface LatestPlan {
+  /** 实际要写入的完整清单：超过改写上限的条目换回最新一版的写法，序号不变 */
+  patches: RevisePatchInput[];
+  /** 新清单与最新一版写入的完全相同（扣下超限改写之后）：不出新版本 */
+  same: boolean;
+  /** 这次在上限之内改写了的条目（定位键） */
+  rewritten: string[];
+  /** 超过上限、这次没有改写的条目（序号按新清单，从 1 起） */
+  held: { index: number; anchor: string; proposed: string }[];
+  /** 最新一版已写入、新清单里没有的条目（序号按最新一版的清单） */
+  dropped: { index: number; anchor: string }[];
+  /** 新清单里与最新一版不同的条目（新加的或改写的；序号按新清单）：收束时就是没写进修订稿的 */
+  pending: { index: number; anchor: string; proposed: string }[];
+}
+
+const clipText = (v: unknown, n: number): string => {
+  const s = [...String(v ?? "").replace(/\s+/g, " ").trim()];
+  return s.length > n ? `${s.slice(0, n).join("")}…` : s.join("");
+};
+
+/**
+ * 新清单对照最新一版写入的清单（纯函数）。counts 是这一段里各定位键已经改写过的次数。
+ * 同一个定位键在清单里出现多次的（引擎会按重叠退回），按第一次出现对照。
+ */
+export function planAgainstLatest(applied: readonly RevisePatchInput[], next: readonly RevisePatchInput[], counts: Readonly<Record<string, number>>, max = REVISE_REWRITE_MAX): LatestPlan {
+  const before = new Map<string, RevisePatchInput>();
+  for (const x of applied) if (!before.has(revisePatchKey(x))) before.set(revisePatchKey(x), x);
+  const nextKeys = new Set(next.map(revisePatchKey));
+  const written = new Set(applied.map(patchBody));
+  const rewritten: string[] = [];
+  const held: LatestPlan["held"] = [];
+  const patches = next.map((x, i) => {
+    const key = revisePatchKey(x);
+    const old = before.get(key);
+    if (!old || patchBody(old) === patchBody(x)) return x;
+    if ((counts[key] ?? 0) >= max) {
+      held.push({ index: i + 1, anchor: clipText(x.anchor, 40), proposed: clipText(x.proposed_text, 80) });
+      return old;
+    }
+    rewritten.push(key);
+    return x;
+  });
+  const dropped = applied.flatMap((x, i) => (nextKeys.has(revisePatchKey(x)) ? [] : [{ index: i + 1, anchor: clipText(x.anchor, 40) }]));
+  const pending = next.flatMap((x, i) => (written.has(patchBody(x)) ? [] : [{ index: i + 1, anchor: clipText(x.anchor, 40), proposed: clipText(x.proposed_text, 80) }]));
+  const same = patches.length === applied.length && patches.every((x, i) => patchBody(x) === patchBody(applied[i]!));
+  return { patches, same, rewritten, held, dropped, pending };
+}
+
+/**
+ * 本任务现在在哪一段（第 76 批 L-1）：主任务、出修订稿那一段（redline.started）、独立复核后的修改轮（review.fix_started）。
+ * 出修订稿那一段进入最后几分钟时内核写 redline.wrap_up（executor.ts runRedlineStage），wrapUp 为真：修订稿不再出新版本。
+ */
+export function reviseStageOf(db: InvokeCtx["db"], runId: string): { key: string; wrapUp: boolean } {
+  const st = db.get<{ event_id: number; type: string }>(`SELECT event_id, type FROM run_events WHERE run_id = ? AND type IN ('redline.started', 'review.fix_started') ORDER BY event_id DESC LIMIT 1`, [runId]);
+  if (!st) return { key: "main", wrapUp: false };
+  const after = (type: string) => !!db.get<{ x: number }>(`SELECT 1 AS x FROM run_events WHERE run_id = ? AND event_id > ? AND type = ? LIMIT 1`, [runId, st.event_id, type]);
+  return { key: `${st.type}#${st.event_id}`, wrapUp: st.type === "redline.started" && after("redline.wrap_up") && !after("redline.outcome") };
+}
+
+function rewriteCounts(raw: string | null | undefined, stage: string): Record<string, number> {
+  try {
+    const o = JSON.parse(raw ?? "null") as { stage?: unknown; counts?: unknown } | null;
+    return o && o.stage === stage && o.counts && typeof o.counts === "object" ? { ...(o.counts as Record<string, number>) } : {};
+  } catch {
+    return {};
+  }
+}
+
+/** 本任务对这份原件最新一版修订稿（内部版）的成果编号与版本。 */
+function latestRevision(db: InvokeCtx["db"], runId: string, documentVersionId: string): { artifact_version_id: string; filename: string; version: number } | null {
+  return (
+    db.get<{ artifact_version_id: string; filename: string; version: number }>(
+      `SELECT artifact_version_id, filename, version FROM artifact_versions
+        WHERE run_id = ? AND kind = 'revision_draft' AND filename LIKE '%（修订稿）.docx' AND json_extract(manifest, '$.source_document_version_id') = ?
+        ORDER BY version DESC LIMIT 1`,
+      [runId, documentVersionId],
+    ) ?? null
+  );
+}
+
+/**
+ * 任务结束时还没写进修订稿的修改（第 76 批 L-1）：本任务写成过修订稿、而最后一次提交的清单（收束时被拦下、被退回、只是试写、写到一半超时）
+ * 与最新一版写入的不同——逐份列出没写进去的条目，供“还差什么”如实告诉律师。纯查询。
+ */
+export function unwrittenRevisions(db: InvokeCtx["db"], runId: string): { filename: string; version: number | null; outcome: string; items: { index: number; anchor: string; proposed: string }[]; removed: number }[] {
+  const rows = db.all<{ document_version_id: string; patches: string; outcome: string; applied_patches: string | null }>(
+    `SELECT document_version_id, patches, outcome, applied_patches FROM revise_submissions WHERE run_id = ? AND applied_patches IS NOT NULL AND outcome NOT IN ('applied', 'unchanged') ORDER BY updated_at`,
+    [runId],
+  );
+  return rows.flatMap((r) => {
+    try {
+      const plan = planAgainstLatest(JSON.parse(r.applied_patches!) as RevisePatchInput[], JSON.parse(r.patches) as RevisePatchInput[], {}, Number.POSITIVE_INFINITY);
+      if (plan.same || (plan.pending.length === 0 && plan.dropped.length === 0)) return [];
+      const latest = latestRevision(db, runId, r.document_version_id);
+      return [{ filename: latest?.filename ?? "修订稿", version: latest?.version ?? null, outcome: r.outcome, items: plan.pending, removed: plan.dropped.length }];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
+ * 第 76 批真实回归（L-cr6、L-cr4）：写成修订稿之后要更正时，模型连续 15 次交空的 patches（思考里写着“要用 amend.add”，发出的调用却是
+ * `{"patches": []}`），或连续 11 次只交新的一两条、被“会撤掉已写入的修改”退回——退回说明只说“用 amend”，没给能照抄的写法。
+ * 两处都给出可照抄的调用：空清单给出 amend 的完整写法；被退回的那次，把这次清单里还没写入的几条按 replace / add 拼成 amend_example。纯函数。
+ */
+export function emptyPatchesMessage(documentVersionId: string, prev: { count: number; written: boolean } | null, streak = 1): string {
+  const id = JSON.stringify(documentVersionId);
+  if (!prev) return `patches 至少一条：每条写 anchor（原文里要改的那段文字）与 proposed_text（改成的文字），例如 {"document_version_id":${id},"patches":[{"anchor":"原文里要改的那段文字","proposed_text":"改成的文字"}]}`;
+  // 第 76 批 L 第二轮真实回归：只给 amend 的写法不够——L-cr6、L-cr3、L-cr1 三单主代理压缩上下文之后连发空 patches 41 次，
+  // 思考里写着“改用 amend”，发出的仍是同一个空调用；派出的子代理（新上下文）第一次就用 amend 写成。
+  // 改指向另一个工具名（docx.amend_revision，参数平铺、没有 patches），并在连发时写明改派子代理这条路。
+  return `patches 是空的，没有可写的修改。本任务上一次对这份文件提交了 ${prev.count} 条修改${prev.written ? "，已写成修订稿" : ""}：更正或补充不要再调用 docx.revise，` +
+    `改调用 docx.amend_revision，只写这次要动的几条——{"document_version_id":${id},"replace":[{"index":3,"patch":{"anchor":"原文里要改的那段文字","proposed_text":"改成的文字"}}]}。` +
+    `按序号换掉一条写 replace（序号是上一次清单里的第几条，从 1 起），删掉一条写 "remove":[5]，新加一条写 "add":[{"anchor":"…","proposed_text":"…"}]；三项按需要写，不必都写。` +
+    (streak >= 2
+      ? `\n这已是连续第 ${streak} 次发出同一个空调用（参数一字不差）：不要再发 docx.revise。改调用 docx.amend_revision；` +
+        `仍发不出的，用 Agent 派一个子代理去补交——把序号、原文（anchor）、新文字（proposed_text）与批注逐条写进它的说明，让它调用 docx.amend_revision 并把返回的新版本编号交回给你。`
+      : "");
+}
+
+/** 同一任务、同一份原件连续收到空 patches 的次数（进程内；有一次非空调用即清零）。只用来在连发时把说明写重，不影响写入。 */
+const EMPTY_STREAK = new Map<string, number>();
+function emptyStreak(rid: string, documentVersionId: string, empty: boolean): number {
+  const key = `${rid}\u0000${documentVersionId}`;
+  if (!empty) {
+    EMPTY_STREAK.delete(key);
+    return 0;
+  }
+  const n = (EMPTY_STREAK.get(key) ?? 0) + 1;
+  EMPTY_STREAK.set(key, n);
+  if (EMPTY_STREAK.size > 500) EMPTY_STREAK.delete(EMPTY_STREAK.keys().next().value!);
+  return n;
+}
+
+/**
+ * 同一任务、同一份原件连续没有写入任何修改的次数（空 patches、空补交、与最新一版相同；进程内，写成一次即清零）。
+ * 第 76 批第四轮重跑 L-cr4：压缩上下文后连续 13 次修订调用没写成（空补交 7 次、同一条被判与最新一版相同 5 次），最后派子代理才补写成。
+ */
+const NOOP_STREAK = new Map<string, number>();
+function noopStreak(rid: string, documentVersionId: string, noop: boolean): number {
+  const key = `${rid}\u0000${documentVersionId}`;
+  if (!noop) {
+    NOOP_STREAK.delete(key);
+    return 0;
+  }
+  const n = (NOOP_STREAK.get(key) ?? 0) + 1;
+  NOOP_STREAK.set(key, n);
+  if (NOOP_STREAK.size > 500) NOOP_STREAK.delete(NOOP_STREAK.keys().next().value!);
+  return n;
+}
+/** 连续第 2 次起没写入时的出路（附在退回或返回说明之后）。 */
+export function noopExitNote(n: number): string {
+  if (n < 2) return "";
+  return `\n这已是连续第 ${n} 次没有写入任何修改。最新一版修订稿已写入的修改都在里面：这一轮要改的如果都已写入，不要再调用 docx.revise 或 docx.amend_revision，直接完成核对与最终答复（含“独立复核处理情况”）；` +
+    `确有没写入的，用 Agent 派一个子代理去补交——把序号、原文（anchor）、新文字（proposed_text）与批注逐条写进它的说明，让它调用 docx.amend_revision 并把返回的新版本编号交回给你；` +
+    `补交不了的，写进最终答复“没有写入修订稿的修改”（条款位置、建议改成的文字、原因），交律师在 Word 里决定。`;
+}
+
+/**
+ * 补交修订（第 76 批，docx.amend_revision）：参数平铺的补交入口——document_version_id 加 replace / remove / add，三项至少一项；
+ * 合成与写入完全走 docx.revise 的 amend 路径（同一份上一次清单、同样的最新一版纪律、held、wrap_up 与返回）。
+ * 单设一个工具名，是为了让压缩上下文后陷在“空 patches”同一调用里的模型换一个调用重新写参数（见 emptyPatchesMessage）。
+ */
+export function docxAmendRevision(ctx: InvokeCtx, p: { document_version_id?: unknown; replace?: unknown; remove?: unknown; add?: unknown }) {
+  const documentVersionId = String(p.document_version_id ?? "");
+  const has = (v: unknown) => Array.isArray(v) && v.length > 0;
+  if (!has(p.replace) && !has(p.remove) && !has(p.add)) {
+    const rid = typeof ctx.claims.rid === "string" ? ctx.claims.rid : null;
+    const n = rid ? noopStreak(rid, documentVersionId, true) : 1;
+    throw new DomainError(
+      "validation",
+      `replace、remove、add 都是空的，没有要补交的修改：至少写一项——按序号换掉一条写 {"document_version_id":${JSON.stringify(documentVersionId)},"replace":[{"index":3,"patch":{"anchor":"原文里要改的那段文字","proposed_text":"改成的文字"}}]}，` +
+        `删掉写 "remove":[5]，新加写 "add":[{"anchor":"…","proposed_text":"…"}]。试写过、要照试写的清单原样正式写入的，用 docx.revise 写 {"document_version_id":…,"amend":{}}。${noopExitNote(n)}`,
+      422,
+    );
+  }
+  const amend: Record<string, unknown> = {};
+  for (const k of ["replace", "remove", "add"] as const) if (p[k] !== undefined && p[k] !== null) amend[k] = p[k];
+  return docxRevise(ctx, { document_version_id: p.document_version_id, amend });
+}
+
+/** 被“会撤掉已写入的修改”退回时，把这次清单里还没写入的几条拼成可照抄的 amend（定位与已写入某条相同的按 replace，其余按 add）；多于 8 条不拼。纯函数。 */
+export function amendExampleFor(documentVersionId: string, applied: readonly RevisePatchInput[], next: readonly RevisePatchInput[], plan: Pick<LatestPlan, "pending">): { amend_example?: Record<string, unknown>; amend_example_note?: string } {
+  if (plan.pending.length === 0 || plan.pending.length > 8) return {};
+  const replace: { index: number; patch: RevisePatchInput }[] = [];
+  const add: RevisePatchInput[] = [];
+  for (const p of plan.pending) {
+    const x = next[p.index - 1];
+    if (!x) continue;
+    const at = applied.findIndex((a) => revisePatchKey(a) === revisePatchKey(x));
+    if (at >= 0 && !replace.some((r) => r.index === at + 1)) replace.push({ index: at + 1, patch: x });
+    else add.push(x);
+  }
+  const amend: Record<string, unknown> = {};
+  if (replace.length > 0) amend.replace = replace;
+  if (add.length > 0) amend.add = add;
+  return {
+    amend_example: { document_version_id: documentVersionId, amend },
+    amend_example_note: `这次清单里还没写入的 ${plan.pending.length} 条已拼成 amend_example（定位与已写入某条相同的按序号替换，其余新增）：如果这次只是要改这几条、已写入的都保留，原样改交 amend_example 即可。`,
+  };
+}
+
 export function docxRevise(ctx: InvokeCtx, p: { document_version_id?: unknown; patches?: unknown; dry_run?: unknown; amend?: unknown }) {
   const mid = ctx.claims.mid;
   if (!mid) throw new DomainError("forbidden", "令牌未绑定事项", 403);
@@ -257,6 +479,7 @@ export function docxRevise(ctx: InvokeCtx, p: { document_version_id?: unknown; p
   // 读不到原件就不往下做（不让没识别过的原件文字经“只换已知名单”出去）
   if (!learnSourceDocument({ db: ctx.db, blobs: ctx.blobs, tokens: ctx.tokens }, mid, documentVersionId)) throw new DomainError("not_found", "找不到这份材料：document_version_id 用 materials.list 返回的材料编号", 404);
   const given = Array.isArray(p.patches) ? p.patches : [];
+  const streak = emptyStreak(rid, documentVersionId, (p.amend === undefined || p.amend === null) && given.length === 0);
   let raw: RevisePatchInput[];
   let amended: AmendSummary | null = null;
   if (p.amend !== undefined && p.amend !== null) {
@@ -264,26 +487,112 @@ export function docxRevise(ctx: InvokeCtx, p: { document_version_id?: unknown; p
     if (typeof p.amend !== "object" || Array.isArray(p.amend)) throw new DomainError("validation", "amend 须是对象：{ replace?: [{ index, patch }], remove?: [index], add?: [patch] }", 422);
     const prev = ctx.db.get<{ patches: string; outcome: string | null }>(`SELECT patches, outcome FROM revise_submissions WHERE run_id = ? AND document_version_id = ?`, [rid, documentVersionId]);
     if (!prev) throw new DomainError("validation", "本任务还没有对这份文件提交过修改清单，请用 patches 提交完整清单", 422);
-    const r = amendPatches(JSON.parse(prev.patches) as RevisePatchInput[], p.amend as AmendInput, prev.outcome === "applied");
+    const r = amendPatches(JSON.parse(prev.patches) as RevisePatchInput[], p.amend as AmendInput, prev.outcome === "applied" || prev.outcome === "unchanged");
     raw = r.patches;
     amended = r.summary;
     if (raw.length === 0) throw new DomainError("validation", "补交后清单里一条修改也没有了：至少留一条，或在最终答复里说明不改原件", 422);
   } else {
     raw = given.map(pick);
-    if (raw.length === 0) throw new DomainError("validation", "patches 至少一条（更正上一次提交的清单用 amend，只写要换、要删、要加的几条）", 422);
+    if (raw.length === 0) {
+      const prev = ctx.db.get<{ patches: string; outcome: string | null }>(`SELECT patches, outcome FROM revise_submissions WHERE run_id = ? AND document_version_id = ?`, [rid, documentVersionId]);
+      const n = noopStreak(rid, documentVersionId, true);
+      throw new DomainError("validation", emptyPatchesMessage(documentVersionId, prev ? { count: (JSON.parse(prev.patches) as unknown[]).length, written: prev.outcome === "applied" || prev.outcome === "unchanged" } : null, streak) + (prev ? noopExitNote(n) : ""), 422);
+    }
   }
   if (raw.length > REVISE_MAX_PATCHES) throw new DomainError("validation", `一次最多 ${REVISE_MAX_PATCHES} 处修改，请分批提交`, 422);
+  const dryRun = p.dry_run === true;
+  // 第 76 批 L-1：对照本任务最近一次写成修订稿的清单（没写成过的不对照，照原流程）
+  const sub = ctx.db.get<{ applied_patches: string | null; applied_versions: number; rewrites: string | null }>(`SELECT applied_patches, applied_versions, rewrites FROM revise_submissions WHERE run_id = ? AND document_version_id = ?`, [rid, documentVersionId]);
+  const applied = sub?.applied_patches ? (JSON.parse(sub.applied_patches) as RevisePatchInput[]) : null;
+  const stage = reviseStageOf(ctx.db, rid);
+  const counts = rewriteCounts(sub?.rewrites, stage.key);
+  const plan = applied ? planAgainstLatest(applied, raw, counts) : null;
+  const latest = applied ? latestRevision(ctx.db, rid, documentVersionId) : null;
+  const latestRef = latest ? { latest_revision: latest } : {};
+  const latestName = latest ? `最新一版修订稿（第 ${latest.version} 版）` : "最新一版修订稿";
   // 记下这一次的完整清单（不论结果如何，下一次补交以它为准）；令牌形态，不含真名
-  const now = new Date().toISOString();
-  ctx.db.run(
-    `INSERT INTO revise_submissions (run_id, document_version_id, matter_id, patches, outcome, updated_at) VALUES (?,?,?,?,?,?)
-     ON CONFLICT (run_id, document_version_id) DO UPDATE SET patches = excluded.patches, outcome = excluded.outcome, updated_at = excluded.updated_at`,
-    [rid, documentVersionId, mid, JSON.stringify(raw), "submitted", now],
-  );
-  const out = reviseOnce(ctx, { mid, rid, run, documentVersionId, raw, dryRun: p.dry_run === true });
-  ctx.db.run(`UPDATE revise_submissions SET outcome = ? WHERE run_id = ? AND document_version_id = ?`, [out.status, rid, documentVersionId]);
+  const record = (patches: readonly RevisePatchInput[], outcome: string) =>
+    ctx.db.run(
+      `INSERT INTO revise_submissions (run_id, document_version_id, matter_id, patches, outcome, updated_at) VALUES (?,?,?,?,?,?)
+       ON CONFLICT (run_id, document_version_id) DO UPDATE SET patches = excluded.patches, outcome = excluded.outcome, updated_at = excluded.updated_at`,
+      [rid, documentVersionId, mid, JSON.stringify(patches), outcome, new Date().toISOString()],
+    );
+  const heldNote = plan && plan.held.length > 0
+    ? { held: plan.held, held_note: `${plan.held.map((h) => `第 ${h.index} 条“${h.anchor}”`).join("、")}在这一段里写入后已经改写过 ${REVISE_REWRITE_MAX} 次，同一处不再反复出版本：${dryRun ? "正式写入时这" : "这次的再次改写没有写入，修订稿保留最新一版的写法；这"}几条确需再改的，把建议改成的文字写进最终答复，交律师在 Word 里决定。` }
+    : {};
+  // ① 只在最新一版上改：写成修订稿之后重交完整清单、却少了最新一版已写入的条目——照它写会把这些修改从修订稿里撤掉。
+  // 不写；清单回到最新一版写入的那份（下一次补交的序号与 dropped 同一口径）
+  if (plan && !amended && plan.dropped.length > 0) {
+    record(applied!, "applied");
+    return {
+      status: "not_applied" as const,
+      reason: "drops_written" as const,
+      written: false,
+      dropped: plan.dropped,
+      ...latestRef,
+      ...amendExampleFor(documentVersionId, applied!, raw, plan),
+      note: `本任务已经写成修订稿，之后的修改都在${latestName}上改：用 amend 只写要换、要删、要加的几条，序号按最新一版写入的清单（共 ${applied!.length} 条）。这次重交的完整清单里少了最新一版已写入的 ${plan.dropped.length} 条（见 dropped，index 是最新一版清单里的第几条）——照它写会把这些修改从修订稿里撤掉，所以整体没有写入。要保留的不用重发，改用 amend 补交这次要换、要加的几条（调用 docx.amend_revision，只写 document_version_id 与 replace / add；或 docx.revise 写 amend）；确实要撤掉的，用 remove 写明序号。${stage.wrapUp ? "另外，出修订稿这一段只剩最后几分钟，修订稿不再出新版本：不要再调用 docx.revise，把这次想改的写进最终答复“没有写入修订稿的修改”，然后完成核对与最终答复。" : ""}`,
+    };
+  }
+  // ② 收束：出修订稿那一段只剩最后几分钟（内核写了 redline.wrap_up），已经写成过修订稿的不再出新版本——没写进去的交给助手列进最终答复
+  if (plan && stage.wrapUp && !(plan.same || (plan.pending.length === 0 && plan.dropped.length === 0))) {
+    record(raw, "wrap_up");
+    return {
+      status: "wrap_up" as const,
+      written: false,
+      not_written: plan.pending,
+      ...(plan.dropped.length > 0 ? { not_removed: plan.dropped } : {}),
+      ...latestRef,
+      note: `出修订稿这一段只剩最后几分钟，修订稿不再出新版本：${latestName}已写入的修改都在里面，这次提交没有写入。not_written 列出这次清单里还没写进修订稿的 ${plan.pending.length} 条（index 是这次清单里的第几条）${plan.dropped.length > 0 ? `，not_removed 列出这次要撤掉、仍在修订稿里的 ${plan.dropped.length} 条` : ""}：不要再调用 docx.revise，把它们逐条写进最终答复“没有写入修订稿的修改”（条款位置、建议改成的文字、原因：时限内未写入，请律师在 Word 里修改），然后完成核对与最终答复。`,
+    };
+  }
+  // ③ 同一处改写超过上限的换回最新一版写法（只在正式写入时；试写照助手的清单给出预览）
+  if (plan && !dryRun) raw = plan.patches;
+  // ④ 与最新一版写入的完全相同：不重新生成，不多出版本
+  if (plan && !dryRun && plan.same) {
+    record(raw, "unchanged");
+    const n = noopStreak(rid, documentVersionId, true);
+    return {
+      status: "unchanged" as const,
+      written: false,
+      ...latestRef,
+      ...heldNote,
+      note: `这次的清单与${latestName}写入的完全相同，没有重新生成，也没有多出版本。要核对写入的结果，读上一次写入返回的 changes，或用 docx.compare（baseline 填原件的 document_version_id，current 填清洁稿的 artifact_version_id）。${noopExitNote(n)}`,
+    };
+  }
+  record(raw, "submitted");
+  const out0 = reviseOnce(ctx, { mid, rid, run, documentVersionId, raw, dryRun });
+  let stageVersions = 0;
+  if (out0.status === "applied") {
+    noopStreak(rid, documentVersionId, false);
+    // 写成了：记下这一版的清单、本任务写成的版数与这一段各处的改写次数（换段重新计数）
+    for (const k of plan?.rewritten ?? []) counts[k] = (counts[k] ?? 0) + 1;
+    stageVersions = (() => {
+      try {
+        const o = JSON.parse(sub?.rewrites ?? "null") as { stage?: unknown; versions?: unknown } | null;
+        return (o && o.stage === stage.key && Number.isInteger(o.versions) ? (o.versions as number) : 0) + 1;
+      } catch {
+        return 1;
+      }
+    })();
+    ctx.db.run(
+      `UPDATE revise_submissions SET outcome = 'applied', applied_patches = ?, applied_versions = applied_versions + 1, rewrites = ? WHERE run_id = ? AND document_version_id = ?`,
+      [JSON.stringify(raw), JSON.stringify({ stage: stage.key, counts, versions: stageVersions }), rid, documentVersionId],
+    );
+  } else {
+    ctx.db.run(`UPDATE revise_submissions SET outcome = ? WHERE run_id = ? AND document_version_id = ?`, [out0.status, rid, documentVersionId]);
+  }
+  const out = {
+    ...out0,
+    ...heldNote,
+    ...(stageVersions >= 3
+      ? { versions_note: `这一段已经写出 ${stageVersions} 版修订稿（每写一次，修订稿、清洁稿、对外版与修改对照表各多一版）：剩下要更正的，读完 changes 攒齐了一次补交，不要一条一条地补。` }
+      : {}),
+  };
   if (!amended) return out;
-  const a = amended;
+  // 被扣下的改写（③）没有写入：不算“条文换了”
+  const heldIdx = new Set((plan?.held ?? []).map((h) => h.index));
+  const a = dryRun ? amended : { ...amended, text_changed: amended.text_changed.filter((i) => !heldIdx.has(i)) };
   return {
     ...out,
     amend: a,
@@ -366,7 +675,7 @@ function reviseOnce(
         ? "这份材料不是 Word（.docx）文件，不能在原件上写修订：告诉律师原因，改为用 docx.render_report 出“修改后全文（新排版）”"
         : r.reason === "document_version_superseded"
           ? "这份材料已有更新的版本：用 materials.list 找到最新版本的材料编号后重做"
-          : "整体没有写入任何修改。内核记着这次的完整清单：只改正被退回的这几条——用 amend.replace 按 index 换成改正后的修改（index 是第几条，从 1 起），确实不要的用 amend.remove 去掉；其余各条不用再交，不要把全部修改重发一遍。";
+          : "整体没有写入任何修改。内核记着这次的完整清单：只改正被退回的这几条——用 amend.replace 按 index 换成改正后的修改（index 是第几条，从 1 起），确实不要的用 amend.remove 去掉（调用 docx.amend_revision，参数平铺写 replace / remove；或 docx.revise 写 amend）；其余各条不用再交，不要把全部修改重发一遍。";
     return {
       status: "not_applied" as const,
       reason: r.reason,
@@ -434,7 +743,7 @@ function reviseOnce(
     ...hfNote,
     ...numberingNotes(r, true),
     ...draftingNote(raw),
-    note: `已写入。先逐段读 changes 里的 after（改后的整段）：语句通顺、与前后文衔接（没有多出或漏掉的字）、编号与互引正确；有问题的只用 amend 补交那几条（会生成新版本的修订稿、清洁稿与对照表，旧版本保留），不要把全部修改重发。修订稿保留原件版式、编号与表格，修改以修订痕迹显示（有批注的附批注）；${
+    note: `已写入。先逐段读 changes 里的 after（改后的整段）：语句通顺、与前后文衔接（没有多出或漏掉的字）、编号与互引正确；有问题的只用 amend 补交那几条——调用 docx.amend_revision（document_version_id 加 replace / remove / add，只写要动的几条）；会生成新版本的修订稿、清洁稿与对照表，旧版本保留——不要把全部修改重发。修订稿保留原件版式、编号与表格，修改以修订痕迹显示（有批注的附批注）；${
       externalReg
         ? `另有《修订稿·对外版》：同样的修订痕迹，去掉的是本产品写的修改理由批注${keptComments > 0 ? `；原件原有的批注 ${keptComments} 条与原有的修订痕迹原样保留（不是遗漏，是否删去由律师在发出前决定，不要替律师删）` : "，原件原有的修订痕迹（如有）原样保留"}，本产品的修订署名为本所设置——所以修改理由照常写进 comment（它进内部修订稿与修改对照表），不要为了“能直接发对方”而去掉 comment 重交；`
         : ""
@@ -470,10 +779,17 @@ function registerComparison(ctx: InvokeCtx, r: { changes?: ChangeRow[]; numberin
     const shifts = r.numbering?.renumbered ?? [];
     const now = new Map(shifts.map((x) => [x.from, x.to]));
     // 位置用律师的说法（第 35 批 R5：原先没有自动编号的段落写“第 21 段”）；编号顺延了的写“原 11.3（现 12.3）”
+    // 项目号（“（一）”）用带上级条款号的位置（“3.1（一）”，第 76 批第四轮重跑 L-cr4）；项目号在全文多处重复，顺延对照只在各处一致时才写
+    const subTo = (label: string) => {
+      const tos = new Set(shifts.filter((x) => x.from === label).map((x) => x.to));
+      return tos.size === 1 ? [...tos][0] : undefined;
+    };
     const at = (c: ChangeRow) => {
-      const base = c.label ?? c.place ?? `第 ${c.para + 1} 段`;
-      const to = c.label ? now.get(c.label) : undefined;
-      return to && to !== c.label ? `原 ${base}（现 ${to}）` : base;
+      const sub = isSubItemLabel(c.label) && !!c.place && c.place.endsWith(c.label!.trim());
+      const base = sub ? c.place! : (c.label ?? c.place ?? `第 ${c.para + 1} 段`);
+      const to = c.label ? (sub ? subTo(c.label) : now.get(c.label)) : undefined;
+      if (!to || to === c.label) return base;
+      return sub ? `原 ${base}（现 ${base.slice(0, base.length - c.label!.trim().length)}${to}）` : `原 ${base}（现 ${to}）`;
     };
     const where = (c: ChangeRow) => (c.kind === "insert" ? (c.row ? `在${at(c).replace(/（新增一行）$/, "")}之后新增一行` : `在${at(c)}之后新增`) : at(c));
     const row = (c: ChangeRow, i: number, why = "按律师意见修改") => [String(i + 1), where(c), c.kind === "insert" ? "（新增）" : cap(c.before), c.kind === "delete" ? (/（整行删除）$/.test(c.place ?? "") ? "（删除整行）" : "（删除本段）") : cap(c.after), c.reason || why];

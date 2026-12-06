@@ -70,6 +70,9 @@ export const EVENTS = {
   KERNEL_FIRM_NAME_SYNC_FAILED: { level: "warn", fields: {} },
   // 第 68 批（D-294）：同一台电脑上切换账号档案（只记去向种类与失败原因，不记账号与目录名）
   KERNEL_PROFILE_SWITCH: { level: "info", fields: { to: ["existing", "enroll"] } },
+  // 第 76 批（D-351）：别的账号接手时，等批准的申请移进申请人自己的工作区；本人再登录时取回
+  KERNEL_ONB_PARKED: { level: "info", fields: { why: ["switch_existing", "handoff_other", "stale_boot"] } },
+  KERNEL_ONB_UNPARKED: { level: "info", fields: {} },
   KERNEL_PROFILE_WRITE_FAILED: { level: "warn", fields: ERR },
   KERNEL_PROFILE_SESSION_HANDOFF: { level: "info", fields: {} },
   KERNEL_PROFILE_SESSION_HANDOFF_FAILED: { level: "warn", fields: { "reason?": ["mismatch"], ...ERR } },
@@ -78,7 +81,8 @@ export const EVENTS = {
   KERNEL_PENDING_WORKSPACE_LEFT: { level: "warn", fields: { reason: ["busy", "perm", "other"], "step?": ["rename", "trash"], "entry?": ["ledger", "logs", "keys", "root", "other"] } },
   /** 我方账号（第 44 批）：只记原因代码，不记邮箱、密码与令牌。 */
   KERNEL_ACCOUNT_CALL_FAILED: { level: "warn", fields: { reason: "ident" } },
-  KERNEL_ACCOUNT_LOGIN_REQUIRED: { level: "warn", fields: { reason: "ident" } },
+  // 第 76 批：source（同步 / 模型调用发现的）原来没登记，每一条都被整条拒收（log-surface ④）
+  KERNEL_ACCOUNT_LOGIN_REQUIRED: { level: "warn", fields: { reason: "ident", source: ["sync", "model"] } },
   // 第 64 批：“要重新登录”写进本机记录失败（只影响重启后的表现）
   KERNEL_ACCOUNT_MARK_FAILED: { level: "warn", fields: { ...ERR } },
   // 第 64 批：注册 / 登录策略取到了没有、用了多久（登录页首屏的证据；outcome：ok = 新云端策略，legacy = 旧云端，unavailable = 取不到）
@@ -106,6 +110,9 @@ export const EVENTS = {
   KERNEL_CP_SYNC: { level: "info", fields: { ms: "ms", register_ms: "ms", "docs_ms?": "ms", "seat_ms?": "ms", ok: "bool", register_ok: "bool", seat: ["accepted", "unchanged", "valid", "skipped", "rejected", "error", "none"], first: "bool", "register_code?": "ident", "activity_sent?": "int", "activity_pending?": "int" } },
   // 第 75 批（V49，A1）：这台电脑的设备签名在云端持续无效（目录里同一编号挂着别的公钥 / 证书链不上），转入“需要重新验证”；以及重新验证的结果
   KERNEL_DEVICE_REVERIFY: { level: "warn", fields: { action: ["required", "succeeded", "failed"], reason: "ident" } },
+  // 第 76 批（D-362）：本机设备证书——持有律所根的电脑自己续发（renewed / renew_failed）；云端记录已是律所根证书、本机恢复证书作废删掉（recovery_dropped）；
+  // 设备凭据在云端轮换后旧席位令牌被拒，丢掉重取（seat_refetch）
+  KERNEL_DEVICE_CERT: { level: "info", fields: { action: ["renewed", "renew_failed", "recovery_dropped", "seat_refetch"] } },
   // 第 75 批（V49）：本档案的使用统计钥读不出也写不了（这次运行不记使用统计）
   KERNEL_ACTIVITY_UNAVAILABLE: { level: "warn", fields: { ...ERR } },
   // 第 72 批：这个内核进程第一次持有有效席位令牌（AI 从此可用）；since_boot_ms = 内核进程启动以来

@@ -52,13 +52,16 @@ test("U-2：负责人行只有在已离开团队、中软已确认、这台电�
   assert.match(memberRowNote(row({ matter_role: "editor", departed_confirmed: false }))!.text, /^他已离开团队：建议从事项移出/, "非负责人不用等确认");
 });
 
-test("U-3：负责同步的同事已离开、我是负责人 → 一步确认“由你接手同步管理…”；不再出现“请他来加人”“联系中软客服办理交接”", () => {
+test("U-3：负责同步的同事已离开、我是负责人 → 一步确认“改由你负责同步…”（第 76 批 T-10 改说法）；不再出现“请他来加人”“联系中软客服办理交接”", () => {
   const view = { is_owner: true, can_manage: false, relay_controller: "usr_t_li", takeover: { available: true, controller_user_id: "usr_t_li", controller_name: "李律师", confirmed: true }, members: [row(), row({ user_id: "usr_t_me", name: "我", is_me: true, departed: false })] };
   const t = takeoverOffer(view, false)!;
   assert.ok(t);
-  assert.equal(t.text, "这个事项的同事之间同步由李律师管理，他已离开团队：由你接手后，就能在你的电脑上加人、改角色或移出。");
-  assert.equal(t.action, "由你接手同步管理…");
-  assert.match(t.question, /^由你接手同步管理？/);
+  assert.equal(t.text, "这个事项的同事之间同步由李律师负责，他已离开团队：改由你负责同步后，就能在你的电脑上加人、改角色或移出。");
+  // 第 76 批（T-10）：律师界面不说“同步管理”，改说“负责同步这个事项”
+  assert.equal(t.action, "改由你负责同步…");
+  assert.match(t.question, /^改由你负责同步这个事项？/);
+  assert.equal(takeoverResult("李律师"), "已改由你负责同步这个事项：现在可以把李律师从事项移出。");
+  for (const s of [t.text, t.action, t.question, takeoverResult("李律师"), takeoverResult(null)]) assert.doesNotMatch(s, /同步管理/);
   assert.match(t.question, /换新密钥都在你的电脑上做/);
   for (const s of [t.text, t.action, t.question, t.confirm, takeoverResult("李律师"), takeoverResult(null)]) {
     assert.doesNotMatch(s, JARGON);
@@ -73,13 +76,13 @@ test("U-3：负责同步的同事已离开、我是负责人 → 一步确认“
   assert.equal(manageBlockedText({ ...view, takeover: null }, false), "这个事项的同事名单由李律师管理：要加人、改角色或移出，请找他。", "在用的管理人：原句不变");
   // 内核不认识姓名（给的是编号）：律师层不露编号
   const anon = takeoverOffer({ ...view, takeover: { ...view.takeover, controller_name: "usr_t_li" }, members: [] }, false)!;
-  assert.match(anon.text, /由负责同步的同事管理/);
+  assert.match(anon.text, /^这个事项负责同步的同事已离开团队/);
   assert.doesNotMatch(anon.text, /usr_/);
 });
 
 test("报错：已离开的同步管理人指向“由你接手”；移出与接手的各种拒绝原因用律师层原句（含“换新密钥”的不被兜底吞掉）", () => {
-  const departed = teamFaultText({ code: "forbidden", message: "这个事项的同事之间同步由李律师管理，他已离开团队：先由你接手同步管理，再加人", detail: { reason: "relay_controller_departed", controller_name: "李律师", takeover: true } });
-  assert.equal(departed, "这个事项的同事之间同步由李律师管理，他已离开团队：请先在事项成员里点“由你接手同步管理…”。");
+  const departed = teamFaultText({ code: "forbidden", message: "这个事项的同事之间同步由李律师负责，他已离开团队：先改由你负责同步，再加人", detail: { reason: "relay_controller_departed", controller_name: "李律师", takeover: true } });
+  assert.equal(departed, "这个事项的同事之间同步由李律师负责，他已离开团队：请先在事项成员里点“改由你负责同步…”。");
   assert.doesNotMatch(departed, /请他来|联系中软客服|办理交接/);
   assert.equal(
     teamFaultText({ code: "validation", message: "他已离开团队：确认后才能把他从事项移出——移出后会换新密钥，他电脑上已有的副本收不回", detail: { reason: "departed_unconfirmed" } }),
@@ -88,11 +91,11 @@ test("报错：已离开的同步管理人指向“由你接手”；移出与�
   const cases: [string, string][] = [
     ["departed_unsigned", "名单显示他已离开团队，但这台电脑还没收到中软的确认：联网同步一次后再移出"],
     ["no_other_owner", "这个事项没有别的在用负责人：现在不能把他移出"],
-    ["controller_active", "李律师还在团队里：同步管理只能由他在自己的电脑上交给你"],
+    ["controller_active", "李律师还在团队里：只能由他在自己的电脑上把同步交给你负责"],
     ["claimer_not_reader", "你的电脑还没在这个事项里同步过自己的改动（或已不在接收名单里）：先点“立即同步”，再接手"],
     ["relay_claim_unsupported", "中软的同步服务还没升级到能接手的版本：请稍后再试，仍不行请联系中软客服"],
     ["feed_stale", "中软的同步服务暂时确认不了同事的状态：请稍后再试"],
-    ["sync_alert", "这个事项的同事之间同步有异常，处理之前不能接手同步管理：负责人的电脑同步一次后会自动恢复"],
+    ["sync_alert", "这个事项的同事之间同步有异常，处理之前不能改由你负责同步：负责人的电脑同步一次后会自动恢复"],
   ];
   for (const [reason, message] of cases) {
     const t = teamFaultText({ code: "validation", message, detail: { reason } });
@@ -109,7 +112,7 @@ test("接线：成员页用 departedOwnerRemovable / removeDeparted、takeoverOf
   assert.match(src, /takeoverOffer\(view, closed\)/);
   assert.match(src, /matterMembers\.takeover\(matter\.matter_id\)/);
   assert.match(src, /className="mm-notice" role="note">\s*<span>\{takeover\.text\}<\/span>/);
-  assert.match(src, /className="mm-confirm" role="alertdialog" aria-label="由你接手同步管理"/);
+  assert.match(src, /className="mm-confirm" role="alertdialog" aria-label="改由你负责同步这个事项"/);
   const api = readFileSync(fileURLToPath(new URL("../src/api.ts", import.meta.url)), "utf8");
   assert.match(api, /removeDeparted: \(matterId: string, userId: string\) => invoke<[^>]+>\("matters\.members\.remove", \{ matter_id: matterId, user_id: userId, confirm_departed: true \}\)/);
   assert.match(api, /takeover: \(matterId: string\) => invoke<[^>]+>\("matters\.relay_takeover", \{ matter_id: matterId \}\)/);

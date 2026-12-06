@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { account, type AccountMe, type AccountStatus } from "../api.ts";
-import { checkPassword, dayLabel, deviceLine, emailLooksValid, loginRequiredText, notRegisteredActions, phoneBindForm, phoneLabel, phoneLooksValid, phoneNotRegistered, registrationFields, resetNextText, roleLabel, saveLoginMethod, sessionLine, smsCodeLooksValid, type LoginMethod, type RegistrationMeta } from "../lib/account.ts";
+import { LOGOUT_CONFIRM, LOGOUT_HINT, checkPassword, dayLabel, deviceLine, emailLooksValid, loginRequiredText, notRegisteredActions, phoneBindForm, phoneLabel, phoneLooksValid, phoneNotRegistered, registrationFields, resetNextText, roleLabel, saveLoginMethod, sessionLine, smsCodeLooksValid, type LoginMethod, type RegistrationMeta } from "../lib/account.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { Modal } from "./Modal.tsx";
 import { PasswordField } from "./PasswordField.tsx";
@@ -26,7 +26,7 @@ export const notifyAccountChanged = () => window.dispatchEvent(new Event(ACCOUNT
  * 就地登录（会话失效、退出登录之后）：只登这台电脑已登记的那位成员的账号。第 63 批：云端开了验证码登录时可选两种方式，
  * 先显示上次用过的（没有记录先显示验证码登录）；手机号没有对应账号时只给“改用密码登录”（这里不能注册新账号）。
  */
-export function LoginBox({ email: initialEmail = "", onDone, compact = false, page = false, subtle = false, knownPhone }: { email?: string; onDone: () => void; compact?: boolean; page?: boolean; subtle?: boolean; knownPhone?: string | null }) {
+export function LoginBox({ email: initialEmail = "", onDone, compact = false, page = false, subtle = false, knownPhone, onSwitch, preferPhone = false }: { email?: string; onDone: () => void; compact?: boolean; page?: boolean; subtle?: boolean; knownPhone?: string | null; onSwitch?: (profileId: unknown, email?: string) => void; /** 第 76 批：这台电脑要用手机验证码完成授权（重新验证、待授权）——缺省显示验证码登录 */ preferPhone?: boolean }) {
   const [email, setEmail] = useState(initialEmail);
   const [pw, setPw] = useState("");
   const [phone, setPhone] = useState("");
@@ -34,6 +34,8 @@ export function LoginBox({ email: initialEmail = "", onDone, compact = false, pa
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [notice, setNotice] = useState("");
+  // 评分第一轮 1-3：密码已核对、自动切到验证码登录时，焦点进手机号框
+  const [autoSwitched, setAutoSwitched] = useState(false);
   const [unreg, setUnreg] = useState(false);
   const [forgot, setForgot] = useState(false);
   // 第 71 批（V45）：整窗重新登录、回到这台电脑原来的账号——验证码发到账号绑定的手机号（只读显示打码号），律师只填验证码；
@@ -47,6 +49,7 @@ export function LoginBox({ email: initialEmail = "", onDone, compact = false, pa
   const [limit, setLimit] = useState<{ devices: AccountDevice[]; canUnbind: boolean; canSignout: boolean; limit: number | null; limitKind: "signed_in" | "registered" | null; thisDevice: string | null; who: string | null } | null>(null);
   const afterLogin = async (r: unknown, before: string): Promise<boolean> => {
     if (!isSwitchResult(r)) return false;
+    onSwitch?.(r.profile_id, r.account?.email);
     setLimit(null);
     setSwitching(switchingText(r));
     await waitForProfileSwitch(before, (t) => {
@@ -68,7 +71,7 @@ export function LoginBox({ email: initialEmail = "", onDone, compact = false, pa
   const metaState = useRegistrationMetaState();
   const meta = metaState.status === "ready" ? metaState.meta : null;
   // 第 71 批：重新登录时验证码也只要填一项（不再为了“少填一项”强制先显示密码登录），按上次用过的方式
-  const lm = useLoginMethod(meta);
+  const lm = useLoginMethod(meta, preferPhone ? "phone" : undefined);
   const f = registrationFields(meta);
   const byPhone = lm.method === "phone";
   const ready = byPhone ? (codeOnly ? smsCodeLooksValid(smsCode, f.codeLength) : phoneLooksValid(phone) && smsCodeLooksValid(smsCode, f.codeLength)) : passwordIdOk(email, meta) && pw.length > 0;
@@ -92,8 +95,21 @@ export function LoginBox({ email: initialEmail = "", onDone, compact = false, pa
       setSmsCode("");
       if (await afterLogin(r, before)) return;
       notifyAccountChanged();
+      if (r?.device_authorization?.state === "pending") {
+        // 第 76 批（真实复现）：密码已核对，但这台电脑的授权只能用手机验证码完成——直接切到验证码登录，不让律师停在密码框前
+        if (!byPhone && lm.methods.phone) {
+          switchTo("phone");
+          setAutoSwitched(true);
+          setNotice("密码已核对。还要用账号绑定手机号的验证码完成这台电脑的授权。");
+        }
+        return;
+      }
       onDone();
     } catch (e) {
+      if ((e as { detail?: { reason?: string } })?.detail?.reason === "device_recovery_phone_required") {
+        setCodeOnlyOff(true);
+        setSmsCode("");
+      }
       setUnreg(byPhone && !codeOnly && phoneNotRegistered(e));
       setLimit(limitOf(e));
       setErr((e as Error).message || "登录没有完成，请稍后重试");
@@ -198,6 +214,7 @@ export function LoginBox({ email: initialEmail = "", onDone, compact = false, pa
           code={smsCode}
           setCode={setSmsCode}
           purpose="login"
+          autoFocus={autoSwitched}
           codeLength={f.codeLength}
           resendSeconds={f.resendSeconds}
           setErr={setErr}
@@ -780,7 +797,7 @@ export function AccountSection({ firm }: { firm: string | null }) {
   if (st.mode !== "control_plane") return <SettingRow label="账号"><span className="muted">{st.edition === "trial" ? "试用版：不需要登录账号。" : "开发形态：不使用账号登录。"}</span></SettingRow>;
   if (!st.logged_in) {
     return (
-      <SettingRow label="账号" hint={st.login_required ? loginRequiredText(st.reason) : "这台电脑还没有登录账号。登录后才能使用 AI；本机的事项和文件照常可用。"}>
+      <SettingRow label="账号" hint={st.login_required ? loginRequiredText(st.reason) : "这台电脑还没有登录账号。登录后才能使用 AI；事项、文件和成果都保留在本机。"}>
         <LoginBox email={st.account?.email ?? ""} onDone={load} />
       </SettingRow>
     );
@@ -981,10 +998,10 @@ export function AccountSection({ firm }: { firm: string | null }) {
       <SettingRow label="密码">
         <ChangePassword email={a?.email ?? st.account?.email ?? ""} />
       </SettingRow>
-      <SettingRow label="退出登录" hint="退出后这台电脑的 AI 处理暂停，直到重新登录；本机的事项、文件和成果照常保留、照常可用。">
+      <SettingRow label="退出登录" hint={LOGOUT_HINT}>
         <ConfirmButton
           label="退出登录"
-          question="退出后这台电脑的 AI 处理会暂停，直到你重新登录；本机的事项、文件和成果照常保留、照常可用。"
+          question={LOGOUT_CONFIRM}
           confirmLabel="退出登录"
           onConfirm={() =>
             act(async () => {

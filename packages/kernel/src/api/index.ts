@@ -5,7 +5,7 @@
  * 策略事件的签发人角色签名在同步阶段接入（当前经审计事件上链留痕）。
  */
 import { accountMetaOf, GUIDE_STEP_KEYS, inviteCodeOf, kindOf, personOf, teamNameOf, validAid, workspaceItems, WORKSPACE_ROLES, type AccountMeta } from "../services/workspaces.ts";
-import { accountErrorText, accountFailure, controlPlaneErrorText, CP_RULE_REJECTIONS, maskedPhoneOrNull, onboardingStateText, seatBlockReason } from "../account-session.ts";
+import { accountErrorText, accountFailure, controlPlaneErrorText, CP_RULE_REJECTIONS, isTransientCpCode, maskedPhoneOrNull, onboardingStateText, seatBlockReason } from "../account-session.ts";
 import { fetchRegistrationMeta, loginBody, smsPhoneInput, smsSendResult } from "../services/onboarding.ts";
 import { diagnoseView } from "../services/cloud-connection.ts";
 import { materialIdsRead, materialsCheckOf } from "../services/material-reads.ts";
@@ -97,21 +97,22 @@ import { addOrUpdateMember, chainSummary, chainView, deleteStatementOf, hasChain
 import { docxHeaderFooterTexts, parseDocument } from "../services/parser.ts";
 import { detectClassifiedMarking, type ClassifiedFinding } from "../services/classified-marking.ts";
 import { restoreArtifactBytes } from "../services/export-restore.ts";
-import { decideOutline, hasOutlineUnconfirmed, listOutlines, outlineFactsToConfirm, outlineUnconfirmedReason, refreshOutlineFacts, scrubOutlineFacts } from "../services/argument-outlines.ts";
+import { decideOutline, hasOutlineUnconfirmed, listOutlines, outlineFactsToConfirm, outlineUnconfirmedReason, refreshOutlineFacts } from "../services/argument-outlines.ts";
 import { addColumn, cellContext, createTable, decideCell, draftFromTable, exportTable, getTable, ledgerReminderCandidates, listTables, pushCellsToFacts, removeColumn, TABLE_TEMPLATES } from "../services/review-tables.ts";
 import { createTodo, deleteTodo, derivedTodos, listTodos, returnedToMe, updateTodo } from "../services/matter-todos.ts";
 import { reviewNoticeEnabled, setReviewNoticeEnabled } from "../services/review-notices.ts";
+import { dropOrphanBlobs, markRunSourcesQuarantined, quarantineRows, quarantineText, removalReachesTeam } from "../services/material-removal.ts";
 import { deriveReviewFlow, headsNow, isTeamMatter, markLocalWrite, nextReviewSeq, reconcileArtifactStatus, reviewNoteOf, signDelivery, SIGN_ROLES, writeReviewEvent } from "../services/review-flow.ts";
 import { triageMatter } from "../services/material-triage.ts";
 import { findHits, getTemplate, HIT_KIND_TEXT, listTemplates, matchClauses, prepareTemplate, removeTemplate, replaceHits, saveTemplate, TEMPLATE_CONTRACT_TYPES, TEMPLATE_PLACEHOLDER, textHits } from "../services/firm-templates.ts";
 import { holidaySource } from "../tools/tools/cn-holidays.ts";
 import { planTemplate, applyTemplateTodos, templatesView } from "../services/matter-templates.ts";
-import { activeRules, discardDraft, listRuleSets, retireRules, RULES_SKILLS, saveRules, snapshotOf, scrubRulesFromRuns, type RulesSnapshot } from "../services/review-rules.ts";
+import { activeRules, discardDraft, listRuleSets, retireRules, RULES_SKILLS, saveRules, snapshotOf, type RulesSnapshot } from "../services/review-rules.ts";
 import { clearWritingPrefs, getWritingPrefs, hasPrefs, setWritingPrefs } from "../services/writing-prefs.ts";
 import { pendingChecks, unsignedLatestArtifacts } from "../services/pending-checks.ts";
 import { buildMatterArchive } from "../services/matter-archive.ts";
 import { closeMatter, deletionReceiptOf, lifecycleOf, purgeMatter, reissueReceiptRelayCopy, relayCopyOf, reopenMatter, requireActiveMatter, RETENTION_YEARS, setLegalHold, verifyDeletionReceipt, type LifecycleDeps, type RelayDeletePlan } from "../services/matter-lifecycle.ts";
-import { buildRedlineFromCards, counterChanges, decideBatch, rejectMissingCard, cardCells, cardPages, quotePages, exportReviewTable, previewRedlineFromCards, decideFact, decideRiskCard, setRiskCardNature, listFacts, listRiskCards, riskCardProgress, scrubRelatedQuotes, submitRiskCards } from "../services/review-cards.ts";
+import { buildRedlineFromCards, counterChanges, decideBatch, rejectMissingCard, cardCells, cardPages, quotePages, exportReviewTable, previewRedlineFromCards, decideFact, decideRiskCard, setRiskCardNature, listFacts, listRiskCards, riskCardProgress, submitRiskCards } from "../services/review-cards.ts";
 import { LIT_SAMPLE_ISSUES, LIT_SAMPLE_TITLE, SAMPLE_CARDS, SAMPLE_FILENAME, SAMPLE_TITLE, assertNotSample, litigationSampleMaterials, sampleContract } from "../services/sample-matter.ts";
 import { probeEnvironment, type EnvProbeResult } from "../services/env-probe.ts";
 import { firstLineTitle, isTitledFilename } from "../services/artifact-title.ts";
@@ -186,7 +187,7 @@ export interface ApiDeps {
     drop(): void;
     /** 控制面最近一次答复“要重新登录”的原因（null = 没有）。 */
     problem(): string | null;
-    clearProblem(): void;
+    clearProblem(unlock?: boolean): void;
     setProblem(code: string): void;
     /** 第 68 批（D-294）：当前打开的档案是哪个账号（律所编号 + 成员标识）。 */
     current?(): { tid: string; member_slug: string };
@@ -269,6 +270,8 @@ const DOC_STYLE_SAMPLE = [
 
 const SCENARIOS = new Set(["s1.contract_review", "s1b.draft_compare", "s2.case_file", "s6.redaction", "a1.agent_task"]);
 const MAX_BYTES = 100 * 1024 * 1024; // 与 IM 100MB 口径一致
+/** 第 76 批（独立复核 P2-1）：重新验证 / 恢复遇到暂时性失败时，隔多久再试一次。 */
+const REVERIFY_RETRY_MS = 1500;
 
 interface EstimateRec {
   estimate_id: string;
@@ -832,6 +835,7 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
   /**
    * 隔离一份材料（复核 B3-A05）：删除解析文本、页面与证据锚点、据此产生的风险卡与事实行；导入副本块在没有其他登记引用时删除；
    * 本事项的 Agent 会话与工作区一并清理（里面可能有该材料的摘录）；有进行中的任务时这一步跳过，隔离本身照常生效（材料已不能再被读取）。
+   * 库内那一段与副本块的删除在 services/material-removal.ts（第 76 批 U-8：同事电脑收到团队共享事项里的移除时同一处理）。
    */
   async function quarantineDocument(
     doc: { document_version_id: string; matter_id: string; sha256: string; storage_mode: string; storage_uri: string },
@@ -841,58 +845,16 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
      * 第 66 批 K3（律师移除误放材料，reason = removed_by_lawyer）：只移除这一条登记（不连带同内容的其他登记）、
      * 不清本事项的 Agent 会话（那会让此前任务都不能再追问）、不动据此起草的审查要点（律师审定过的）；审计记 materials.removed。
      * 国家秘密标志的隔离照旧：同内容一并隔离、清会话与审查要点。
+     * 第 76 批 U-8：shareWithTeam——团队共享事项里律师移除，同一事务记一行移除记录，随同步让同事电脑上的副本一并移除。
      */
-    opts?: { onlyThis?: boolean; keepAgentData?: boolean; keepRules?: boolean; auditAction?: string },
+    opts?: { onlyThis?: boolean; keepAgentData?: boolean; keepRules?: boolean; auditAction?: string; shareWithTeam?: boolean },
   ): Promise<{ affected_runs: number; affected_artifacts: number }> {
-    const PVS = `SELECT parse_version_id FROM parse_versions WHERE document_version_id = ?`;
-    const qt = quarantineText(reason);
-    // 同一事项里内容相同的其他登记一并隔离（复核 C-A05 部分：同一份文件导入或挂载过多次）
-    const same = db.all<{ document_version_id: string; storage_mode: string; storage_uri: string }>(
-      opts?.onlyThis
-        ? `SELECT document_version_id, storage_mode, storage_uri FROM document_versions WHERE matter_id = ? AND document_version_id = ? AND quarantined_at IS NULL`
-        : `SELECT document_version_id, storage_mode, storage_uri FROM document_versions WHERE matter_id = ? AND (document_version_id = ? OR sha256 = ?) AND quarantined_at IS NULL`,
-      opts?.onlyThis ? [doc.matter_id, doc.document_version_id] : [doc.matter_id, doc.document_version_id, doc.sha256],
-    );
-    let affectedArtifacts = 0;
-    let affectedRuns = 0;
-    const ids = same.map((x) => x.document_version_id);
-    db.tx(() => {
-      for (const id of ids) {
-        db.run(`DELETE FROM parse_texts WHERE parse_version_id IN (${PVS})`, [id]);
-        db.run(`DELETE FROM parse_pages WHERE parse_version_id IN (${PVS})`, [id]);
-        db.run(`DELETE FROM evidence_anchors WHERE parse_version_id IN (${PVS})`, [id]);
-        db.run(`DELETE FROM risk_cards WHERE document_version_id = ?`, [id]);
-        // 别的合同的卡上跨文件引用了这份材料的原文（v9.4 第 21 批，复核 Q3-01）：抹去原文，只留“来源已隔离”
-        scrubRelatedQuotes(db, doc.matter_id, id);
-        // 审阅表里这份材料的格子（逐字引文与提取的值，复核 Q2-02）；论点提纲里抄过来的、据此材料的事实文字一并抹去
-        db.run(`DELETE FROM review_cells WHERE document_version_id = ?`, [id]);
-        scrubOutlineFacts(db, doc.matter_id, db.all<{ fact_id: string }>(`SELECT fact_id FROM matter_facts WHERE document_version_id = ?`, [id]).map((f) => f.fact_id));
-        db.run(`DELETE FROM matter_facts WHERE document_version_id = ?`, [id]);
-        db.run(`UPDATE document_versions SET quarantined_at = ?, quarantine_reason = ? WHERE document_version_id = ?`, [nowIso(), reason, id]);
-      }
-      // 隔离前已生成的成果：用过这些材料的任务的成果标出“待处置”（不自动删除——律师须决定成果是否含有涉密内容）；
-      // 律师移除的（第 66 批）同一机制：标“依据材料已被移除”，已签发的不自动撤回
-      const usedRuns: string[] = [];
-      for (const run of db.all<{ run_id: string; input_snapshot: string | null }>(`SELECT run_id, input_snapshot FROM runs WHERE matter_id = ?`, [doc.matter_id])) {
-        const used = parseJson<any>(run.input_snapshot, {})?.document_version_ids;
-        if (!Array.isArray(used) || !used.some((x: unknown) => ids.includes(String(x)))) continue;
-        usedRuns.push(run.run_id);
-        for (const a of db.all<{ artifact_version_id: string; open_items: string }>(`SELECT artifact_version_id, open_items FROM artifact_versions WHERE run_id = ?`, [run.run_id])) {
-          const items = parseJson<unknown[]>(a.open_items, []);
-          items.push({ kind: "quarantined_source", ...(reason === "state_secret_marking" ? {} : { reason }), note: qt.openItem });
-          db.run(`UPDATE artifact_versions SET open_items = ? WHERE artifact_version_id = ?`, [JSON.stringify(items), a.artifact_version_id]);
-          affectedArtifacts++;
-        }
-      }
-      // 从这些任务起草的审查要点（复核 Q4-02）：草稿删除，审定启用的版本清除内容、在用的停用——否则据涉密范本概括的条款会随之后每次审合同发出
-      if (!opts?.keepRules) scrubRulesFromRuns(db, doc.matter_id, usedRuns);
-      affectedRuns = usedRuns.length;
+    const q = quarantineRows(db, doc, reason, {
+      ...(opts?.onlyThis ? { onlyThis: true } : {}),
+      ...(opts?.keepRules ? { keepRules: true } : {}),
+      ...(opts?.shareWithTeam ? { record: { removedBy: identity.userId, removedAt: nowIso() } } : {}),
     });
-    for (const s of same) {
-      if (s.storage_mode !== "import") continue;
-      const others = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM document_versions WHERE storage_uri = ? AND quarantined_at IS NULL`, [s.storage_uri])!.n;
-      if (others === 0) blobs.remove(s.storage_uri);
-    }
+    dropOrphanBlobs(db, blobs, q.storage);
     if (!opts?.keepAgentData) {
       try {
         await deps.purgeAgentData?.(doc.matter_id);
@@ -901,25 +863,7 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
       }
     }
     audit(db, identity, opts?.auditAction ?? "materials.quarantined", "document", doc.document_version_id, sha256Hex(reason), keyctx);
-    return { affected_runs: affectedRuns, affected_artifacts: affectedArtifacts };
-  }
-
-  /**
-   * 隔离原因 → 律师看到的说明（第 66 批 K3：原先一律写“国家秘密标志”；律师移除的材料走同一套隔离，但说明不同）。
-   * 未知原因按国家秘密标志口径（更严的一边）。
-   */
-  function quarantineText(reason: string | null | undefined): { openItem: string; estimate: string; preview: string } {
-    if (reason === "removed_by_lawyer")
-      return {
-        openItem: "本成果依据的材料已被律师移除：请核对本成果是否仍可使用，确认前不得交付",
-        estimate: "所选材料中有已移除的材料，不能用于任务：请刷新后重新勾选",
-        preview: "该材料已被移除，不能预览",
-      };
-    return {
-      openItem: "本成果引用的材料带国家秘密标志、已隔离：请按涉密载体规定核查本成果，确认前不得交付",
-      estimate: "所选材料中有已隔离的材料（带国家秘密标志），不能用于任务",
-      preview: "该材料已隔离（带国家秘密标志），不能预览",
-    };
+    return { affected_runs: q.affected_runs, affected_artifacts: q.affected_artifacts };
   }
 
   function insertParsePages(psvId: string, pages?: { pageNo: number; kind: string; quality: string; note?: string | undefined; charCount: number; meanScore?: number | undefined }[]): void {
@@ -1280,11 +1224,16 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
     "matters.get": (p, id) => {
       const matter = requireMatterAccess(db, String(p?.matter_id ?? ""), id);
       const docs = db.all(
-        `SELECT dv.document_version_id, dv.filename, dv.sha256, dv.size_bytes, dv.mime, dv.storage_mode, dv.created_at, dv.quarantined_at, dv.quarantine_reason, dv.rel_path, dv.supersedes, dr.role
+        `SELECT dv.document_version_id, dv.filename, dv.sha256, dv.size_bytes, dv.mime, dv.storage_mode, dv.created_at, dv.quarantined_at, dv.quarantine_reason, dv.rel_path, dv.supersedes, dv.uploaded_by, dr.role
            FROM document_versions dv LEFT JOIN document_roles dr ON dr.document_version_id = dv.document_version_id
           WHERE dv.matter_id = ? ORDER BY dv.created_at DESC`,
         [matter.matter_id],
-      );
+      ).map((d: any) => ({
+        ...d,
+        // 第 76 批 R4-08（D-355 待拍板的保守默认）：本人此刻移除这份会不会随同步传到同事电脑（团队共享事项里负责人或导入者才会）——
+        // 界面据此写移除确认文案，不靠界面猜
+        removal_reaches_team: removalReachesTeam(db, matter.matter_id, id.userId, d.uploaded_by),
+      }));
       const runs = db.all(
         `SELECT run_id, scenario, status, created_at, input_snapshot FROM runs WHERE matter_id = ? ORDER BY created_at DESC LIMIT 50`,
         [matter.matter_id],
@@ -1727,8 +1676,8 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
      */
     "materials.remove": async (p, id) => {
       const docId = String(p?.document_version_id ?? "");
-      const doc = db.get<{ document_version_id: string; matter_id: string; sha256: string; storage_mode: string; storage_uri: string; filename: string; created_at: string; quarantined_at: string | null; quarantine_reason: string | null }>(
-        `SELECT document_version_id, matter_id, sha256, storage_mode, storage_uri, filename, created_at, quarantined_at, quarantine_reason FROM document_versions WHERE document_version_id = ? AND tenant_id = ?`,
+      const doc = db.get<{ document_version_id: string; matter_id: string; sha256: string; storage_mode: string; storage_uri: string; filename: string; created_at: string; quarantined_at: string | null; quarantine_reason: string | null; uploaded_by: string }>(
+        `SELECT document_version_id, matter_id, sha256, storage_mode, storage_uri, filename, created_at, quarantined_at, quarantine_reason, uploaded_by FROM document_versions WHERE document_version_id = ? AND tenant_id = ?`,
         [docId, id.tenantId],
       );
       if (!doc) throw notFound("材料");
@@ -1753,16 +1702,23 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
           { run_ids: busy.map((r) => r.run_id) },
         );
       }
-      const r = await quarantineDocument(doc, "removed_by_lawyer", id, { onlyThis: true, keepAgentData: true, keepRules: true, auditAction: "materials.removed" });
+      // 第 76 批（U-8）：团队共享事项里移除随同步发给同事，同事电脑上已同步到的副本与解析文字一并移除（同一处理）。
+      // R4-08（D-355 待拍板的保守默认）：只有事项负责人或这份材料的导入者的移除随同步传播；一起办的同事移除别人导入的，
+      // 只从他自己这台电脑移除（本机隔离、删解析文字与副本），不写移除记录——导入它的同事和负责人电脑上保留（同事电脑上同样按这条核对）
+      const team = isTeamMatter(db, doc.matter_id);
+      const shared = team && removalReachesTeam(db, doc.matter_id, id.userId, doc.uploaded_by);
+      const r = await quarantineDocument(doc, "removed_by_lawyer", id, { onlyThis: true, keepAgentData: true, keepRules: true, auditAction: "materials.removed", shareWithTeam: shared });
       return {
         document_version_id: docId,
         removed: true,
         reason: "removed_by_lawyer",
         storage_mode: doc.storage_mode,
         affected_artifacts: r.affected_artifacts,
+        ...(team ? { shared_with_team: shared } : {}),
         note:
           (doc.storage_mode === "mount" ? "已解除引用，原文件仍在原位置" : "已删除本产品保存的副本与解析文字，原文件不受影响") +
-          (r.affected_artifacts > 0 ? `；${r.affected_artifacts} 份用过它的成果已标“依据材料已被移除”，请核对` : ""),
+          (r.affected_artifacts > 0 ? `；${r.affected_artifacts} 份用过它的成果已标“依据材料已被移除”，请核对` : "") +
+          (team ? (shared ? "；同事电脑上的副本会在他们下次同步时一并移除（同事的 Kimi Work 须为 0.15 或更新版本）；已离开团队的同事电脑上已有的副本收不回" : "；只从你这台电脑移除，导入它的同事和负责人的电脑上仍保留") : ""),
       };
     },
 
@@ -2713,6 +2669,7 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
             runStatus = "failed";
             // 第 75 批（V49）：对账迁出 reconciling 进入终态——使用统计 task.finished 与迁移同一事务
             noteTaskFinished(db, deps.activity, runId, "failed");
+            markRunSourcesQuarantined(db, runId);
           }
         }
         return { run_id: runId, tool_operation_id: opId, resolution, remaining_unresolved: remaining, run_status: runStatus };
@@ -2767,7 +2724,11 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
             WHERE run_id = ? AND status_version = ? AND status NOT IN ('succeeded','partial','failed','cancelled','expired','timed_out','reconciling')`,
           [String(p?.reason ?? "用户取消"), new Date().toISOString(), runId, expected],
         );
-        if (u.changes > 0) noteTaskFinished(db, deps.activity, runId, "cancelled");
+        if (u.changes > 0) {
+          noteTaskFinished(db, deps.activity, runId, "cancelled");
+          // 第 76 批 R4-07：取消前已登记的成果，所用材料已被移除或隔离的补标待处置
+          markRunSourcesQuarantined(db, runId);
+        }
         return u;
       });
       if (r.changes === 0) {
@@ -3882,7 +3843,7 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
           // 原来按会话失效报“登录已过期”，律师照常重登却被拒，看到的是“被律所停用”
           const problem = raw && deps.governance?.exitMode()?.code === "device_revoked" ? "device_revoked" : raw;
           // 第 64 批：退出登录后会话已删，last_email 给重新登录页预填（不含令牌）
-          return deps.account ? { logged_in: !!s && !problem, email: s?.email ?? null, name: s?.name ?? null, login_required: !!problem, reason: problem, last_email: deps.account.last?.()?.email ?? null } : null;
+          return deps.account ? { logged_in: !!s && !problem, email: s?.email ?? null, name: s?.name ?? null, login_required: !!problem, reason: problem, last_email: deps.account.last?.()?.email ?? null, ...(!problem && s?.device_pending ? { device_authorization: { state: "pending", reason: s.device_pending } } : {}) } : null;
         })(),
         egress_gate: gate
           ? {
@@ -4642,6 +4603,7 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
         login_required: !!problem,
         reason: problem,
         message: problem ? accountErrorText(problem) : null,
+        ...(!problem && s?.device_pending ? { device_authorization: { state: "pending", reason: s.device_pending } } : {}),
         ...(others > 0 ? { other_profiles: others } : {}),
         ...(left ? { other_workspaces: typeof ow === "number" ? ow : null, exit_studio: fs ? fs.includes("team_exit_studio") : null, exit_studio_trial: typeof est === "boolean" ? est : null } : {}),
         // 第 74 批（D-325）：团队空间已锁定（重新登录页据此写“已锁定、30 天后清除”）
@@ -4658,25 +4620,30 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
       // 第 71 批（V45）：relogin = 这台电脑所属账号用验证码重新登录（手机号由云端按本机设备签名得出，律师只填验证码）
       const relogin = p?.relogin === true;
       const body = relogin ? { relogin: true, sms_code: typeof p?.sms_code === "string" ? p.sms_code.replace(/\s+/g, "") : "", client: clientInfo(), account_switch: true } : { ...loginBody((p ?? {}) as Record<string, unknown>), client: clientInfo(), account_switch: true };
+      const activeProfile = deps.account?.current?.();
+      const requiresRecovery = deps.account?.problem() === "device_reverify_required" || !!deps.account?.session()?.device_pending;
+      const request = requiresRecovery && activeProfile ? { ...body, recovery_workspace: activeProfile } : body;
       let signed = deps.account?.signedLogin ? await deps.account.signedLogin() : true;
       let signFailure: string | null = null;
       // 本档案的设备签名不成立（这台电脑在云端已被移除、还没登记上、本机时钟偏差）不该挡住登录——尤其是换别的账号：
       // 云端在核对验证码 / 密码之前就答复这几种，改为不带签名再登录一次（验证码没有被用掉）
       const j = await accountCp(async () => {
-        if (!signed) return cp.accountUnsigned("POST", "/v1/auth/login", body);
+        if (!signed) return cp.accountUnsigned("POST", "/v1/auth/login", request);
         try {
-          return await cp.account("POST", "/v1/auth/login", body);
+          return await cp.account("POST", "/v1/auth/login", request);
         } catch (e) {
           const code = String((e as { code?: unknown })?.code ?? "");
           if (code !== "device_unknown_or_revoked" && code !== "device_revoked" && code !== "device_auth_stale" && code !== "device_auth_signature_invalid" && code !== "device_auth_missing") throw e;
+          // 仅填验证码时，服务器依靠设备签名找手机号；没有设备签名无法重试这份请求。
+          if (relogin) throw Object.assign(new Error("device_recovery_phone_required"), { code: "device_recovery_phone_required" });
           signed = false;
           signFailure = code;
-          return cp.accountUnsigned("POST", "/v1/auth/login", body);
+          return cp.accountUnsigned("POST", "/v1/auth/login", request);
         }
       });
       const onb = (j.onboarding ?? {}) as Record<string, any>;
       const acc = (j.account ?? {}) as Record<string, any>;
-      const cur = deps.account?.current?.() ?? { tid: id.tenantId, member_slug: String(acc.member_slug ?? "") };
+      const cur = activeProfile ?? { tid: id.tenantId, member_slug: String(acc.member_slug ?? "") };
       const same = acc.tid === cur.tid && acc.member_slug === cur.member_slug;
       // 安全复核 U-1：不签名重试只为“换成别的账号”。同一账号而这台电脑在云端已被移除、或本机时钟偏差——不算登录成功：
       // 撤掉刚拿到的会话，如实说原因（移除的通知已在第一次请求时生效，内核进入停用状态）
@@ -4690,34 +4657,61 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
         audit(db, id, "account.switch", "user", id.userId, undefined, keyctx);
         return r;
       }
-      // 第 75 批（V49，A1）：同一账号、而这台电脑的设备签名在云端验不过（云端目录里这个编号挂着的不是本机的公钥）——
-      // 这次不签名的登录（验证码 / 密码）证明了是本人：带这次的新会话、本机设备签名重新登记本机证书（reverify），云端核对后把目录换回本机公钥。
-      // 不成功不算登录成功（撤掉刚拿到的会话），如实说原因；本机设备编号、私钥、证书一概不变
-      let reverified = false;
-      if (same && (signFailure === "device_auth_signature_invalid" || signFailure === "device_key_conflict" || deps.account?.problem() === "device_reverify_required")) {
-        const rv = await cp.reverifyDevice(String(j.session_token));
-        if (!rv.ok) {
-          const reason = rv.code === "cert_invalid" ? "device_reverify_failed" : rv.code;
-          slog.event("KERNEL_DEVICE_REVERIFY", { action: "failed", reason: /^[a-z][a-z0-9_]{0,47}$/.test(reason) ? reason : "other" });
-          await cp.accountUnsigned("POST", "/v1/auth/logout", {}, String(j.session_token)).catch(() => undefined);
-          throw new DomainError("conflict", accountErrorText(reason), 409, { reason: /^[a-z_]{1,40}$/.test(reason) ? reason : "device_reverify_failed" });
+      const token = String(j.session_token ?? "");
+      const phone = maskedPhoneOrNull(acc.phone);
+      const session = { token, aid: String(acc.aid), email: String(acc.email), name: String(acc.name ?? ""), tid: id.tenantId, role: String(acc.role ?? ""), ...(phone ? { phone } : {}) };
+      const account = { email: acc.email, name: acc.name, role: acc.role };
+      if (typeof acc.aid !== "string" || !acc.aid || typeof acc.email !== "string") throw new DomainError("provider_unavailable", "中软服务的账号答复格式不对，请稍后重试", 502);
+      const reverify = signFailure === "device_auth_signature_invalid" || signFailure === "device_key_conflict" || requiresRecovery;
+      if (signed && onb.state === "device_limit") {
+        // 第 76 批（独立复核 P2-3）：这台电脑本来就要重新验证 / 恢复凭据——先记成待授权的会话，律师选一台退出后（continueSameAccount）照样重新登记、必要时恢复；
+        // 原来直接出电脑列表、会话没记成待授权，让出之后跳过了重新登记，下一次同步又是证书被拒
+        if (reverify) {
+          deps.account!.save({ ...session, device_pending: "device_credential_pending" });
+          deps.account!.clearProblem(false);
+        }
+        throw sameAccountLimit(token, onb, acc);
+      }
+      if (!reverify && signed && onb.state !== "ready") throw new DomainError("conflict", onboardingStateText(String(onb.state ?? ""), { admin: acc.role === "admin" }), 409, { reason: /^[a-z_]{1,40}$/.test(String(onb.state ?? "")) ? String(onb.state) : "unknown" });
+
+      if (reverify || !signed) {
+        // 先持久化已认证账号的受限会话，设备登记和可信会话绑定都完成后才打开工作区。
+        deps.account!.save({ ...session, device_pending: "device_credential_pending" });
+        deps.account!.clearProblem(false);
+        let reason: string | null = null;
+        try {
+          const registered = await reverifyOrRecover(cp, token, session.aid);
+          if (!registered.ok) {
+            if (registered.code === "device_limit" && registered.detail) throw sameAccountLimit(token, registered.detail, acc);
+            reason = registered.code;
+          }
+          if (!reason) {
+            const verified = await cp.confirmSessionBinding(token);
+            const next = (verified.onboarding ?? {}) as Record<string, unknown>;
+            if (next.state === "device_limit") throw sameAccountLimit(token, next, acc);
+            if (next.state !== "ready") reason = "device_credential_pending";
+          }
+        } catch (e) {
+          if (e instanceof DomainError) throw e;
+          const detail = e as { code?: string; cpDetail?: Record<string, unknown> };
+          if (detail.code === "device_limit" && detail.cpDetail) throw sameAccountLimit(token, detail.cpDetail, acc);
+          reason = detail.code ?? "device_credential_pending";
+        }
+        if (reason) {
+          const safeReason = /^[a-z][a-z0-9_]{0,47}$/.test(reason) ? reason : "device_credential_pending";
+          deps.account!.save({ ...session, device_pending: safeReason });
+          slog.event("KERNEL_DEVICE_REVERIFY", { action: "failed", reason: safeReason });
+          audit(db, id, "account.login", "user", id.userId, undefined, keyctx);
+          return { ok: true, account, device_authorization: { state: "pending", reason: safeReason } };
         }
         slog.event("KERNEL_DEVICE_REVERIFY", { action: "succeeded", reason: signFailure ?? "device_reverify_required" });
-        reverified = true;
       }
-      // 同一账号：带签名时云端应答 ready（这台电脑就是这个账号的）；不是 ready 说明这台电脑在云端已被移除等——如实说原因。
-      // 不签名（旧云端）时云端不知道是哪台电脑，状态按“新电脑”给出——本机档案就是这个账号的，照常继续（下一次同步会核对设备是否仍有效）
-      // 第 71 批（V45，D-298）：这台已登记的电脑重新登录，而这个账号别的电脑同时登录已满——会话先不绑，记在内存里，界面列出电脑由本人选一台退出登录（或移除），
-      // 再经 account.signout_for_login / account.unbind_for_login 用这次会话带签名取 onboarding，云端即绑到这台电脑
-      if (signed && onb.state === "device_limit") throw sameAccountLimit(String(j.session_token), onb, acc);
-      if (signed && onb.state !== "ready") throw new DomainError("conflict", onboardingStateText(String(onb.state ?? ""), { admin: acc.role === "admin" }), 409, { reason: /^[a-z_]{1,40}$/.test(String(onb.state ?? "")) ? String(onb.state) : "unknown" });
-      deps.account!.save({ token: String(j.session_token), aid: String(acc.aid), email: String(acc.email), name: String(acc.name ?? ""), tid: id.tenantId, role: String(acc.role ?? ""), ...(maskedPhoneOrNull(acc.phone) ? { phone: String(acc.phone) } : {}) });
+      deps.account!.save(session);
       deps.account!.clearProblem();
       deps.account!.noteMeta?.(j);
       audit(db, id, "account.login", "user", id.userId, undefined, keyctx);
-      // 登录后立即同步：席位令牌此时才签得出
       void cp.sync().catch(() => undefined);
-      return { ok: true, account: { email: acc.email, name: acc.name, role: acc.role }, ...(reverified ? { reverified: true } : {}) };
+      return { ok: true, account, ...(reverify ? { reverified: true } : {}) };
     },
     // 第 68 批（V42，D-295）：换账号时那个账号的电脑数已满——就地移除它的一台旧电脑（云端核对这次登录 10 分钟内、会话未绑电脑），再继续切换
     // 第 71 批（D-298）：同一账号在这台已登记的电脑上重新登录满额时，移除一台后在本档案里继续（不切换）
@@ -4760,14 +4754,17 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
     },
     "account.logout": async (_p, id) => {
       const cp = requireCpAccount();
-      try {
-        await cp.account("POST", "/v1/auth/logout", {});
-      } catch {
-        // 控制面不可达也在本机退出（会话令牌删掉；控制面上的会话到期自然失效）
-      }
-      deps.account!.drop();
+      const s = deps.account!.session();
       deps.account!.setProblem("session_required");
+      deps.account!.drop();
+      deps.account!.clearLimitSession?.();
       deps.governance?.seatDroppedForSession("logout");
+      try {
+        if (s?.device_pending) await cp.accountUnsigned("POST", "/v1/auth/logout", {}, s.token);
+        else if (s) await cp.accountAs(s.token, "POST", "/v1/auth/logout", {});
+      } catch {
+        // 控制面不可达时，本机会话和工作区已经锁定。
+      }
       audit(db, id, "account.logout", "user", id.userId, undefined, keyctx);
       return { ok: true };
     },
@@ -4908,7 +4905,8 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
       // 只能写“成员（编号 xxxx）”）；取不到名单（旧云端、个人空间、离线）就只认本人，与原来相同。名单只在这次调用里用、不落盘
       const roster = new Map<string, string>();
       try {
-        if (deps.controlPlane && deps.account && ((await deps.account.features?.()) ?? []).includes("workspaces")) {
+        // 名单是账号会话接口：没有会话（从未登录的档案）不去取——取了只会被云端答“要登录”，并把这台电脑误判为“登录已失效”
+        if (session && deps.controlPlane && deps.account && ((await deps.account.features?.()) ?? []).includes("workspaces")) {
           const r = (await deps.controlPlane.account("GET", "/v1/firm/members")) as { members?: { aid?: unknown; name?: unknown; person_aid?: unknown; member_slug?: unknown; seat?: { sid?: unknown } | null; devices?: { device_id?: unknown }[] }[] };
           for (const m of r?.members ?? []) {
             if (typeof m.aid !== "string" || typeof m.name !== "string" || !m.name.trim()) continue;
@@ -5672,17 +5670,17 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
     // 只给链上在册的负责人、事项没有同步告警、他确已离开（签名的离开名单，本机目录未过期且 10 分钟内签发——D-330；只有名单说离开或不新鲜时先同步一次控制面）。
     // 成功后在成员链上写 control {to: 我}（显示用，中继为准），本机成为处置者：补包裹与轮换在这次收发里恢复。
     "matters.relay_takeover": async (p, id) => {
-      assertNotExitMode("接手同步管理");
+      assertNotExitMode("改由你负责同步");
       const matter = requireMatterAccess(db, String(p?.matter_id ?? ""), id);
       refreshChain(chainDeps(id), matter.matter_id);
-      requireMatterOwner(db, matter.matter_id, id, "只有事项负责人能接手同步管理");
-      if (matter.collab_scope !== CollabScope.team) throw validation("这个事项只在你的电脑上：不用接手同步管理", { reason: "not_team" });
+      requireMatterOwner(db, matter.matter_id, id, "只有事项负责人能改由自己负责同步");
+      if (matter.collab_scope !== CollabScope.team) throw validation("这个事项只在你的电脑上，没有同事之间同步：不用改由你负责", { reason: "not_team" });
       if (!deps.shareRelay) throw new DomainError("provider_unavailable", "这台电脑还没开通同事之间同步", 503, { reason: "relay_not_configured" });
       if (!hasChain(db, matter.matter_id)) throw validation("这个事项还没在同事之间同步过：先点“立即同步”，再接手", { reason: "no_chain" });
       if (chainView(chainDeps(id), matter.matter_id).members.get(id.userId)?.role !== "owner") throw forbidden("这台电脑按最新的成员记录已不是负责人，不能接手（请先同步）");
       // 无同步告警（待定的成员事件可能正改变谁是负责人；与移交同一口径）
       if (db.get(`SELECT 1 AS x FROM sync_alerts WHERE matter_id = ? AND kind <> 'revoked_change'`, [matter.matter_id])) {
-        throw new DomainError("forbidden", "这个事项的同事之间同步有异常，处理之前不能接手同步管理：负责人的电脑同步一次后会自动恢复", 403, { reason: "sync_alert" });
+        throw new DomainError("forbidden", "这个事项的同事之间同步有异常，处理之前不能改由你负责同步：负责人的电脑同步一次后会自动恢复", 403, { reason: "sync_alert" });
       }
       const writeControl = (): boolean => {
         if (chainView(chainDeps(id), matter.matter_id).controlTo === id.userId) return true;
@@ -5715,7 +5713,7 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
         if (devs.length > 0 && devs.every((d) => d.status !== "active")) {
           throw validation(`${who}的电脑都已停用：他换了电脑的，请他在新电脑上同步一次；他已离所的，请联系中软客服处理这个事项`, { reason: "relay_controller_devices_stopped", controller_user_id: ctl, controller_name: prevName });
         }
-        throw validation(`${who}还在团队里：同步管理只能由他在自己的电脑上交给你`, { reason: "controller_active", controller_user_id: ctl, controller_name: prevName });
+        throw validation(`${who}还在团队里：只能由他在自己的电脑上把同步交给你负责`, { reason: "controller_active", controller_user_id: ctl, controller_name: prevName });
       }
       if (!gone.confirmed) throw validation(`名单显示${who}已离开团队，但这台电脑还没收到中软的确认：联网同步一次后再接手`, { reason: "departed_unsigned" });
       if (!gone.recent) throw validation(`这台电脑上中软确认${who}已离开团队的记录超过 10 分钟没有更新（刚才同步也没取到最新的）：联网后再接手`, { reason: "departed_stale" });
@@ -5733,7 +5731,7 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
           deps.shareRelay.refetchHistory(matter.matter_id);
           throw new DomainError("provider_unavailable", "这个事项的同步状态正在重新确认：先点“立即同步”，再接手", 503, { reason: code });
         }
-        throw new DomainError("provider_unavailable", `暂时不能接手同步管理（${code}）：请稍后再试`, 503, { reason: "relay_claim_failed", code });
+        throw new DomainError("provider_unavailable", `暂时不能改由你负责同步（${code}）：请稍后再试`, 503, { reason: "relay_claim_failed", code });
       }
       const chained = writeControl();
       audit(db, id, "matter.relay_takeover", "matter", matter.matter_id, ctl, keyctx);
@@ -5745,7 +5743,7 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
         previous: ctl,
         already: false,
         chain_recorded: chained,
-        lawyer_note: `已由你接手这个事项的同事之间同步管理：之后加人、移出、换新密钥都在你的电脑上做${prevName ? `；${prevName}已离开团队，可以把他从事项移出` : ""}`,
+        lawyer_note: `已改由你负责这个事项的同事之间同步：之后加人、移出、换新密钥都在你的电脑上做${prevName ? `；${prevName}已离开团队，可以把他从事项移出` : ""}`,
       };
     },
     // 本机重新引导该事项（起点冲突、成员事件长期待定时的人工出路）：清本机成员链与已摄取标记，下次收到时按首同步规则重新采用起点
@@ -6535,7 +6533,7 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
       if (CP_RULE_REJECTIONS.has(code)) throw new DomainError("conflict", controlPlaneErrorText(code), 409, { reason: code });
       slog.event("KERNEL_ACCOUNT_CALL_FAILED", { reason: code }); // 控制面调用失败与账号接口共用这条事件（只记代码）
       const text = code === "client_outdated" && deps.controlPlane?.clientOutdated()?.team ? controlPlaneErrorText("client_upgrade_required", { min_version: deps.controlPlane.clientOutdated()?.min_version ?? null }) : controlPlaneErrorText(code, { min_version: deps.controlPlane?.clientOutdated()?.min_version ?? null });
-      const status = code === "client_outdated" || code === "client_upgrade_required" ? 426 : code === "admin_required" || code === "firm_role_required" || code === "device_revoked" || code === "staff_client_forbidden" ? 403 : 502;
+      const status = code === "client_outdated" || code === "client_upgrade_required" ? 426 : code === "admin_required" || code === "firm_role_required" || code === "firm_root_device_required" || code === "device_revoked" || code === "staff_client_forbidden" ? 403 : 502;
       throw new DomainError(status === 502 ? "provider_unavailable" : "validation", text, status, { reason: code });
     }
   }
@@ -6569,13 +6567,55 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
       account: { name: typeof acc.name === "string" ? acc.name.slice(0, 80) : null, phone: typeof acc.phone === "string" && /^[0-9*+ ]{7,20}$/.test(acc.phone) ? acc.phone : null },
     });
   }
+  /**
+   * 第 76 批（D-356 + 独立复核 P2-1/P2-2）：用刚登录的会话重新登记这台电脑；证书被云端拒（cert_invalid）时恢复同一台电脑的云端凭据。
+   * 连不上、超时这类暂时性失败各再试一次（隔 1.5 秒）。云端功能清单取不到时照样试恢复（原来当成“不支持”，说成要联系管理员）；
+   * 旧云端没有恢复接口（404）才说不支持。返回登记结果；device_limit 带电脑列表（detail / 抛出的 cpDetail）由调用方出选择。
+   */
+  async function reverifyOrRecover(cp: ControlPlaneClient, token: string, aid: string): Promise<{ ok: true } | { ok: false; code: string; detail?: Record<string, unknown> }> {
+    const pause = () => new Promise<void>((r) => setTimeout(r, REVERIFY_RETRY_MS).unref?.());
+    let registered = await cp.reverifyDevice(token);
+    if (!registered.ok && isTransientCpCode(registered.code)) {
+      await pause();
+      registered = await cp.reverifyDevice(token);
+    }
+    if (registered.ok || registered.code !== "cert_invalid") return registered;
+    const fs = (await deps.account?.features?.().catch(() => null)) ?? null;
+    if (fs && !fs.includes("device_credential_recovery")) return { ok: false, code: "device_recovery_unavailable" };
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await cp.recoverDevice(token, aid);
+        return { ok: true };
+      } catch (e) {
+        const code = String((e as { code?: unknown })?.code ?? "");
+        if (code === "not_found" || code === "http_404") return { ok: false, code: "device_recovery_unavailable" };
+        if (attempt === 0 && isTransientCpCode(code)) {
+          await pause();
+          continue;
+        }
+        throw e;
+      }
+    }
+  }
+
   /** 第 71 批：让出 / 移除一台之后，用那次会话带本机签名取 onboarding——有名额即 ready（云端把会话绑到这台电脑），在本档案里完成登录。 */
   async function continueSameAccount(cp: ControlPlaneClient, token: string, id: Identity, done: string): Promise<Record<string, unknown>> {
     let o: Record<string, any>;
+    const pending = deps.account?.session();
     try {
-      o = await cp.accountAs(token, "POST", "/v1/auth/onboarding", {});
+      if (pending?.token === token && pending.device_pending) {
+        const registered = await reverifyOrRecover(cp, token, pending.aid);
+        if (!registered.ok) {
+          if (registered.code === "device_limit" && registered.detail) throw sameAccountLimit(token, registered.detail, pending);
+          throw Object.assign(new Error(registered.code), { code: registered.code });
+        }
+      }
+      o = await cp.confirmSessionBinding(token);
     } catch (e) {
-      const code = String((e as { code?: unknown })?.code ?? "error");
+      if (e instanceof DomainError) throw e;
+      const detail = e as { code?: string; cpDetail?: Record<string, unknown> };
+      if (detail.code === "device_limit" && detail.cpDetail) throw sameAccountLimit(token, detail.cpDetail, pending ?? {});
+      const code = String(detail.code ?? "error");
       throw new DomainError("provider_unavailable", `${done}；${accountErrorText(code)}`, 502, { reason: code, freed: true });
     }
     const onb = (o.onboarding ?? {}) as Record<string, any>;
@@ -6738,7 +6778,16 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
       "team.members.enable": async (p, id) => memberAction(p, id, "enable", {}),
       "team.members.role": async (p, id) => {
         if (!WORKSPACE_ROLES.includes(p?.role)) throw validation("角色须为管理员、合伙人、律师或助理");
-        return memberAction(p, id, "role", { role: p.role });
+        const r = await memberAction(p, id, "role", { role: p.role });
+        // 第 76 批第二轮评分 N1：团队的角色只在云端改，本机成员表原来不跟——这位成员之后换电脑，确认时就成了“申请被改动过”。
+        // 在本机改的角色（云端已接受）同步到本机已有的成员行；不新建成员行，也不动本机自己的那一行（它跟本机证书走）
+        const slug = (r as any)?.member?.member_slug;
+        if (r.ok && typeof slug === "string" && /^[a-z0-9][a-z0-9_-]{0,47}$/.test(slug)) {
+          const uid = `usr_${config.firmSlug}_${slug}`;
+          const mapped = ({ admin: "firm_admin", partner: "partner", lawyer: "lawyer", assistant: "paralegal" } as Record<string, string>)[p.role];
+          if (mapped && uid !== id.userId) db.run(`UPDATE memberships SET role = ? WHERE tenant_id = ? AND user_id = ?`, [mapped, id.tenantId, uid]);
+        }
+        return r;
       },
       "team.members.limits": async (p, id) => {
         const v = p?.device_limit;
@@ -7833,7 +7882,7 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
     const stopped = ctlDevices.length > 0 && ctlDevices.every((d) => d.status !== "active");
     const gone = departedMembers(db, keyctx.keysDir, tenantId, { self: keyctx.device.cert.memberId }).get(ctl) ?? null;
     if (gone) {
-      throw deny(`这个事项的同事之间同步由${name}管理，他已离开团队：先由你接手同步管理，再${what}`, "relay_controller_departed", { ...who, takeover: true, takeover_confirmed: !!gone.confirmed });
+      throw deny(`这个事项的同事之间同步由${name}负责，他已离开团队：先改由你负责同步，再${what}`, "relay_controller_departed", { ...who, takeover: true, takeover_confirmed: !!gone.confirmed });
     }
     // 第 74 批（D-330 第 1 条）：只是电脑都已停用、不在离开名单里（可能正在换电脑，旧律所体系也没有离开名单）——不能接手（中软那边同样不认），
     // 请他在新电脑上同步一次后由他来做；他确已离所的，接手须中软按事项处理
