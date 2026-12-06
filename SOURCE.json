@@ -4,7 +4,7 @@
   "api": "kwl-cp/2",
   "monorepo": {
     "path": "platform/",
-    "commit": "35adde2f94cb650c758158653e5eee8eafe101b2",
+    "commit": "f94c1799daa7449f83d1570907223a3295b94592",
     "dirty": false
   },
   "shared_contract_packages": [
@@ -138,7 +138,7 @@
   },
   "files": {
     ".gitattributes": "1309c620e43001ac690b3edf1aceca1ff5b43bed2d83e53aa4ceed573d830652",
-    ".github/workflows/desktop-ci.yml": "374fb18e76e4619f61ac942b83d1997bfd257fa3c7eda8f9ec41ac9a4e1c2330",
+    ".github/workflows/desktop-ci.yml": "2cd3f9323cc1f00b69f80e7f19d9343b9fe1983207d5d51a59fecce58c5f52b5",
     ".github/workflows/windows-e2e.yml": "ce0fd952b76972dbec29c57678d4e197f6db0e8193baa28208c98d2505d0b6c9",
     ".gitignore": "4243ef378738e7246dfcea5e904d31272d7a11adc3a7605fd6fccff7b2acc306",
     ".nvmrc": "50b8995029fdebc8ca439031c6945518d38ab6ad38a3985c9ba386bfafebcb35",
@@ -613,7 +613,7 @@
     "docs/privacy/egress-paths.json": "5be01f562d229bd78ccac0569a332dfadb05fe34b75b78a3aaf7ff88a5a0ff5d",
     "docs/privacy/ledger-tables.json": "05669caa11d77bfa461e4a2bcd05f6ce265f48824b9bbc823b1668c27f08ac0f",
     "docs/privacy/residency.json": "3e1ca7a03df1119e95b01936fa75abbdc0d51c21e720ff7524a56a71800b1b71",
-    "docs/构建与云端接入.md": "955221b9dd18f385e8cdc6ea5e516b15c5f9a9e096e35988a58115db4fb10854",
+    "docs/构建与云端接入.md": "ad2b8800a13065b54c027604ee43fed670b2edf00173e62d3823207ea027d321",
     "eval/materials/V14/L1/01-设备买卖合同（RC-XS-2025-118）.docx": "4e4323f76ef49cbd907b6d121f676181339d77236e92621d5353f371a36cb626",
     "package.json": "82b0896b697f4eb34b194af058901da6c20e33aac46eb1d6d8bb864d13916fd6",
     "packages/at-rest/package.json": "78ac142088abaecaf24c0f481db59bb420a99207fbc026afa7346590e8707985",
