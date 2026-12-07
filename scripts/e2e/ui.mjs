@@ -763,6 +763,9 @@ async function task(cardFile) {
   if (await more.count()) await more.first().click();
   // 只勾材料（第 67 批：“先看计划”复选框也有 aria-label，不能顺手勾上）
   for (const c of await sp.locator('input[type=checkbox][aria-label]:not([aria-label="开始前先给我看计划"])').all()) if (!(await c.isChecked())) await c.check();
+  // 第 77 批：不常用的字段收在“更多选项”里（第 55 批起；填过的才自动展开）——卡片要填其中的字段时先展开
+  const moreBtn = sp.locator('button.ss-more[aria-expanded="false"]');
+  if (Object.keys(card.fields ?? {}).length && (await moreBtn.count())) await moreBtn.first().click();
   for (const [label, v] of Object.entries(card.fields ?? {})) {
     // 第 55 批：字段外层由 <label> 改为 <div>（逐项请求一栏里有多个输入框与按钮）；两种都认
     const field = sp.locator(".ss-field").filter({ has: page.locator(".ss-label", { hasText: label }) }).first();
@@ -836,8 +839,15 @@ async function task(cardFile) {
         writeFileSync(join(OUT, `approval-${Date.now()}.txt`), await connector.first().innerText());
         await shot(`13a-确认卡-${Date.now()}`);
         const reject = process.env.KWL_E2E_REJECT_CONNECTOR === "1";
-        await connector.first().locator("button").filter({ hasText: reject ? /^\s*不允许\s*$/ : /^\s*允许\s*$/ }).first().click();
-        log(reject ? "已拒绝连接器确认卡" : "已允许连接器确认卡");
+        // 请求不合格的卡只有“退回让助手改正”（第 77 批）
+        const back = connector.first().locator("button").filter({ hasText: /^\s*退回让助手改正\s*$/ });
+        if (await back.count()) {
+          await back.first().click();
+          log("连接器确认卡请求不合格：已退回让助手改正");
+        } else {
+          await connector.first().locator("button").filter({ hasText: reject ? /^\s*不允许\s*$/ : /^\s*允许\s*$/ }).first().click();
+          log(reject ? "已拒绝连接器确认卡" : "已允许连接器确认卡");
+        }
         await sleep(3000);
         continue;
       }

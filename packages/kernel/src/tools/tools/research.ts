@@ -98,7 +98,7 @@ export async function researchStart(ctx: InvokeCtx, p: Record<string, unknown>) 
 }
 
 /** 北京时间“2026-12-08 00:06:06（北京时间）”——表格给律师看，不写 ISO 时间戳。 */
-function bjTime(iso: string): string {
+export function bjTime(iso: string): string {
   const t = Date.parse(iso);
   if (!Number.isFinite(t)) return iso;
   return `${new Date(t + 8 * 3600_000).toISOString().slice(0, 19).replace("T", " ")}（北京时间）`;
@@ -111,8 +111,27 @@ function clip(v: unknown): unknown {
   return typeof v === "string" && v.length > CELL_LIMIT ? `${v.slice(0, CELL_LIMIT)}…（全文见检索记录表）` : v;
 }
 
+/** 查询日（北京时间日期）：托管智能体可能写 UTC（…Z），直接截前 10 位会差一天。 */
+export function bjDate(iso: string): string {
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? new Date(t + 8 * 3600_000).toISOString().slice(0, 10) : (iso || "").slice(0, 10);
+}
+
+/** 插件的工具名换成律师看得懂的接口名（其余接口本来就是“工商信息-企业基本信息”这类中文名）。 */
+const API_LABEL: Record<string, string> = {
+  tianyancha_company_search: "企业搜索（核准全称）",
+  tianyancha_api_search: "接口目录查询",
+};
+export const apiLabel = (api: string): string => API_LABEL[api] ?? api;
+
+/** 查询参数给律师看：去掉托管沙箱里的输出路径一类与查询无关的字段。 */
+export function paramsText(params: Record<string, unknown> | null | undefined): string {
+  const shown = Object.fromEntries(Object.entries(params ?? {}).filter(([k]) => !/^(file_path|output|output_path|out|save_to)$/i.test(k)));
+  return JSON.stringify(shown).slice(0, 500);
+}
+
 function citeAs(r: ResearchRecord): string {
-  return `外部查询结果（${SOURCE_LABELS[r.source] ?? r.source}·${r.api}·${(r.retrieved_at || "").slice(0, 10)}查询，记录 ${r.id}）`;
+  return `外部查询结果（${SOURCE_LABELS[r.source] ?? r.source}·${apiLabel(r.api)}·${bjDate(r.retrieved_at || "")}查询，记录 ${r.id}）`;
 }
 
 export async function researchResult(ctx: InvokeCtx, p: { job_id: string; wait_seconds?: number }) {
@@ -142,14 +161,14 @@ export async function researchResult(ctx: InvokeCtx, p: { job_id: string; wait_s
     records: recs.map((r) => ({
       id: r.id,
       source: SOURCE_LABELS[r.source] ?? r.source,
-      api: r.api,
+      api: apiLabel(r.api),
       kind: r.kind,
       status: r.status,
       retrieved_at: r.retrieved_at,
       total: r.total,
       url: r.url,
       cite_as: citeAs(r),
-      ...(r.status === "empty" ? { empty_note: emptyRecordNote(SOURCE_LABELS[r.source] ?? r.source, r.api, r.retrieved_at || job.finished_at || "") } : {}),
+      ...(r.status === "empty" ? { empty_note: emptyRecordNote(SOURCE_LABELS[r.source] ?? r.source, apiLabel(r.api), r.retrieved_at || job.finished_at || "") } : {}),
       ...(r.injection_suspected ? { injection_suspected: true } : {}),
       items: r.items.slice(0, ITEM_LIMIT).map((it) => Object.fromEntries(Object.entries(it).map(([k, v]) => [k, clip(v)]))),
       ...(r.items.length > ITEM_LIMIT ? { items_omitted: r.items.length - ITEM_LIMIT } : {}),
@@ -162,6 +181,7 @@ export async function researchResult(ctx: InvokeCtx, p: { job_id: string; wait_s
 }
 
 const KIND_SHEET: Record<string, string> = {
+  __search: "企业搜索候选（不一定是被查企业）",
   company: "工商登记",
   shareholder: "股东",
   personnel: "主要人员",
@@ -187,6 +207,21 @@ const KIND_SHEET: Record<string, string> = {
   other: "其他",
 };
 
+/**
+ * 明细表单元格：日期类列把数据库的 8 位写法（20210101）写成 2021-01-01、把占位的 0 写成空——原样保留在原始文件里（SHA-256 可查），表格只是给律师看的视图。
+ * 第 77 批法规研究实测：华宇元典“施行日期”列出现 20210101 与 0。
+ */
+export function cellText(col: string, v: unknown): string | number {
+  if (v === undefined || v === null) return "";
+  if (/日期|时间|date/i.test(col)) {
+    const t = String(v).trim();
+    if (t === "0" || t === "") return "";
+    const m = /^(\d{4})(\d{2})(\d{2})$/.exec(t);
+    if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  }
+  return v as string | number;
+}
+
 export function researchRecordTable(ctx: InvokeCtx, p: { job_id: string }) {
   const jobs = jobsOf(ctx);
   const job = jobs.get(ctx.claims.mid!, p.job_id);
@@ -203,9 +238,9 @@ export function researchRecordTable(ctx: InvokeCtx, p: { job_id: string }) {
       ...res.records.map((r) => [
         r.id,
         label(r.source),
-        r.api,
-        JSON.stringify(r.params).slice(0, 500),
-        r.retrieved_at,
+        apiLabel(r.api),
+        paramsText(r.params as Record<string, unknown>),
+        r.retrieved_at ? bjTime(r.retrieved_at) : "",
         statusText(r.status),
         r.items.length,
         r.total ?? "",
@@ -227,7 +262,7 @@ export function researchRecordTable(ctx: InvokeCtx, p: { job_id: string }) {
         ["完成时间", job.finished_at ? bjTime(job.finished_at) : ""],
         ["任务编号", job.job_id],
         ["性质", "外部数据库的查询记录（经月之暗面托管智能体调用官方数据插件取得），不是律师确认的事实；引用时注明来源库、接口与查询日"],
-        ["“未检出”的含义", "仅说明该库在该接口、该查询日的收录范围内未检出记录，不等于不存在相关风险；须结合目标公司提供的资料与访谈核实"],
+        ["“未检出”的含义", "仅说明该库在该接口、该查询日的收录范围内未检出记录，不等于不存在相关风险；须结合当事人或目标公司提供的资料、官方记录等其他来源核实"],
         ["原始数据", `${job.files.length} 个原始数据文件已存本机（SHA-256 见“检索记录”）`],
         ...(job.problems.length ? [["核对提示", job.problems.join("；").slice(0, 2000)]] : []),
       ],
@@ -236,7 +271,9 @@ export function researchRecordTable(ctx: InvokeCtx, p: { job_id: string }) {
   ];
   // 每类记录一张明细表（同类合并；列 = 字段并集，前置记录编号）
   const byKind = new Map<string, ResearchRecord[]>();
-  for (const r of res.records) if (r.status === "ok" && r.items.length) byKind.set(r.kind, [...(byKind.get(r.kind) ?? []), r]);
+  // 企业搜索（核准全称用）返回的是名称相近的候选企业，单列一张——放进“工商登记”会被当成被查企业的登记信息（第 77 批起诉状实测：虚构被告未核准，候选 5 家进了工商登记表）
+  const isSearch = (api: string) => /company_search|企业搜索/.test(api);
+  for (const r of res.records) if (r.status === "ok" && r.items.length) { const k = isSearch(r.api) ? "__search" : r.kind; byKind.set(k, [...(byKind.get(k) ?? []), r]); }
   for (const [kind, rs] of byKind) {
     // 每类一张（检查项至多 23 类）：不静默丢类别——第 77 批真实走查 1 家企业 16 项检查就有 9 类查到记录
     if (sheets.length >= 30) break;
@@ -244,11 +281,11 @@ export function researchRecordTable(ctx: InvokeCtx, p: { job_id: string }) {
     for (const r of rs) for (const it of r.items) for (const k of Object.keys(it)) if (!cols.includes(k) && cols.length < 36) cols.push(k);
     sheets.push({
       name: KIND_SHEET[kind] ?? kind,
-      rows: [["记录编号", "来源库", ...cols], ...rs.flatMap((r) => r.items.map((it) => [r.id, label(r.source), ...cols.map((c) => (it[c] ?? "") as string | number)]))],
+      rows: [["记录编号", "来源库", ...cols], ...rs.flatMap((r) => r.items.map((it) => [r.id, label(r.source), ...cols.map((c) => cellText(c, it[c]))]))],
     });
   }
-  sheets.push({ name: "未检出", rows: [["检索项", "来源库", "接口", "说明"], ...res.not_found.map((n) => [n.item, label(n.source), n.api, n.reason || "该库在该接口下无记录"])] });
-  if (res.errors.length) sheets.push({ name: "调用失败", rows: [["来源库", "接口", "错误原文", "时间"], ...res.errors.map((e) => [label(e.source), e.api, e.message, e.at])] });
+  sheets.push({ name: "未检出", rows: [["检索项", "来源库", "接口", "说明"], ...res.not_found.map((n) => [n.item, label(n.source), apiLabel(n.api), n.reason || "该库在该接口下、在查询日无记录（不等于没有风险）"])] });
+  if (res.errors.length) sheets.push({ name: "调用失败", rows: [["来源库", "接口", "错误原文", "时间"], ...res.errors.map((e) => [label(e.source), apiLabel(e.api), e.message, e.at ? bjTime(e.at) : ""])] });
   const subj = job.request.subjects?.[0]?.name ?? "";
   const title = `外部数据库检索记录${subj ? `（${subj.slice(0, 20)}）` : ""}`;
   const out = finishTable(ctx, title, sheets, "research.record_table", { research_job: job.job_id });

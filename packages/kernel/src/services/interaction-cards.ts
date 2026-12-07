@@ -5,7 +5,7 @@
  */
 import { basename } from "node:path";
 import { egressDigest, type ApprovalPurpose } from "@zr-legal/egress-gate";
-import { describeRequest, KHA_PRICES, requestFromToolArgs, SOURCE_LABELS, sourcesOf, validateResearchRequest } from "@zr-legal/research-contract";
+import { describeRequest, KHA_PRICES, requestFromToolArgs, SOURCE_LABELS, sourcesOf, validateResearchRequest, type ResearchRequestV1 } from "@zr-legal/research-contract";
 
 /** kap-host 的 run.approval_requested 载荷（内核侧保存的待决项）。 */
 export interface PendingApproval {
@@ -45,6 +45,8 @@ export interface ApprovalCardView {
   task_variant?: "generalized";
   /** Agent 在这一步的说明（模型自述，仅供参考；第 03 篇 §8.2“为什么”）。 */
   agent_note?: string | null;
+  /** 第 77 批：请求本身不合格、允许了也不会发出时只给“退回”（不显示“允许”）；退回时交给助手的改正说明。 */
+  reject_only?: { label: string; feedback: string };
   object_hash: string;
   nonce: string;
   expires_at: string;
@@ -97,6 +99,23 @@ function hostOf(url: string): string | null {
 
 function str(v: unknown): string | undefined {
   return typeof v === "string" && v.length > 0 ? v : undefined;
+}
+
+/** 确认卡说明里“为什么要发企业名称”：按用途说（起诉状核被告身份不是尽调）。 */
+const SUBJECT_WHY: Record<string, string> = {
+  due_diligence: "这正是尽调要查的对象",
+  litigation: "用来核对对方企业的登记名称、信用代码、住所与登记状态",
+  contract_review: "用来核查交易对手",
+  legal_research: "这是这次要核对的对象",
+};
+
+/** 确认卡“发给谁、发什么”下面那一行：实际发出的文字。 */
+function sentText(r: ResearchRequestV1): string {
+  const parts: string[] = [];
+  if (r.subjects.length) parts.push(`企业名称：${r.subjects.map((s) => s.name ?? s.credit_code).join("、")}；检查项 ${r.checks.length} 个`);
+  if (r.law_queries.length) parts.push(`法规检索词：${r.law_queries.map((q) => `“${q}”`).join("、")}`);
+  if (r.case_queries.length) parts.push(`类案检索词：${r.case_queries.map((q) => `“${q}”`).join("、")}`);
+  return `发出的只有：${parts.join("；")}`;
 }
 
 export function buildApprovalCard(p: PendingApproval, ctx: CardContext): { card: ApprovalCardView; credential: CredentialSpec | null } {
@@ -209,7 +228,8 @@ export function buildApprovalCard(p: PendingApproval, ctx: CardContext): { card:
           ...base,
           kind: "connector",
           title: "专业数据库检索（请求不完整）",
-          why: `这次检索请求不合格（${v.message}）：建议退回，让 AI 改正后再发起。`,
+          why: `这次检索请求不合格（${v.message}），允许了也不会发出：请退回，让助手改正后再发起。`,
+          reject_only: { label: "退回让助手改正", feedback: `检索请求不合格（${v.message}），没有发出：按工具说明改正后重新调用 research.start。` },
           destination: "不会发出（闸门会拒绝不合格的请求）",
           cost: null,
           preview: {},
@@ -229,13 +249,14 @@ export function buildApprovalCard(p: PendingApproval, ctx: CardContext): { card:
         kind: "connector",
         title: `专业数据库检索：${show(describeRequest(r)).slice(0, 300)}`,
         why: r.subjects.length
-          ? "要查的企业名称会发给专业数据库（这正是尽调要查的对象）：每次发起都须你确认。自然人不会作为查询主体。"
+          ? `要查的企业名称会发给专业数据库（${SUBJECT_WHY[r.purpose] ?? "这是这次要核对的对象"}）：每次发起都须你确认。自然人不会作为查询主体。`
           : "法规、案例检索词会发给专业数据库：每次发起都须你确认。",
         why_detail:
           "查询经中软检索服务转给月之暗面托管智能体，由它调用官方数据库插件（不带事项编号、不带案卷文件）。结果只存在这台电脑上的本事项里，作为“待核实的外部记录”，不会自动成为已确认事实；“未检出”只说明该库在该接口下没有记录，不等于没有风险。",
         destination: `中软检索服务 → 月之暗面托管智能体 → ${sources.map((s) => SOURCE_LABELS[s]).join("、") || "专业数据库"}（不带是哪个事项；查询文字会发给数据库）`,
         cost: `按实际用量计入本所用量：AI 用量 + 数据库按次计费${calls.length ? `（${calls.join("，")}）` : ""}`,
-        preview: { detail: show(describeRequest(r)) },
+        // “发什么”只列实际发出的文字（企业名称、检索词原文）与检查项个数——检查项名称已在“会做什么”里，不再重复一遍
+        preview: { detail: show(sentText(r)) },
         scope_options: ["once"],
       },
       credential: null,
