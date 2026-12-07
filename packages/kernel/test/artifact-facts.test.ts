@@ -228,6 +228,8 @@ test("第 75 批复评 P0（否决 1）：段落按全部事实算相关——�
   const raws = [...new Set(marks.map((x) => x.raw))];
   const placed = scanMarks(text, raws, new Map()).filter((h) => h.raw === venue.raw);
   assert.equal(placed.length, 1);
+  // 第 77 批：文字锚取一段汉字的结尾——角标挂在锚后，紧跟的不能是汉字（否则把词拆开，如“支付货^已确认^款”）
+  assert.doesNotMatch(text.charAt(placed[0]!.end), /\p{Script=Han}/u, `文字锚后面紧跟汉字：${venue.raw}|${text.slice(placed[0]!.end, placed[0]!.end + 4)}`);
   assert.ok(text.slice(text.lastIndexOf("\n", placed[0]!.start) + 1).startsWith("合同第五条约定，因本合同发生的争议"));
   assert.equal(venue.status, "proposed");
   // 诉讼请求、法律依据各段（第二轮评审 N1 起）：写了推算的日期、算出的金额，照样标“未确认事实”并写出是哪一处
@@ -459,4 +461,50 @@ test("第 75 批第三轮复核 R1：答复摘要草稿短行——剩余货款�
     from = at + hit.length;
   }
   for (const m of marks) assert.equal(found.get(`${m.raw}#${m.nth}`), m.para, `${m.raw} 第 ${m.nth} 次应在第 ${m.para} 段`);
+});
+
+// 第 77 批起诉状实测：没有日期的段落用文字作锚，角标挂在锚后；原来取第一个全文唯一的 8 字窗口，落在词中间（“因合同引起或与合^已确认^同有关的争议”“支付货^已确认^款”）。
+// 现在只取一段汉字的结尾，角标后面紧跟标点或数字。
+test("文字锚取一段汉字的结尾，角标不拆词", async () => {
+  const { textAnchor, sentencesOf, textGrams } = await import("../src/services/artifact-facts.ts");
+  const cases = [
+    { para: "合同第7.1条约定，因合同引起或与合同有关的争议，协商不成的，任何一方均可向原告所在地人民法院起诉。", fact: "合同约定因合同引起或与合同有关的争议由原告所在地人民法院管辖。" },
+  ];
+  // 汉字段被日期条款用字截断（“支付货|款”）：不取文字锚（返回 null，角标改落在金额本身，见上面“短行”一例）
+  const cut = "一、判令被告向原告支付货款310,000.00元；";
+  assert.equal(textAnchor(cut, cut, sentencesOf(cut), textGrams("被告尚欠原告货款310,000.00元。")), null);
+  for (const c of cases) {
+    const w = textAnchor(c.para, c.para, sentencesOf(c.para), textGrams(c.fact));
+    assert.ok(w, c.para);
+    const end = c.para.indexOf(w) + w.length;
+    assert.doesNotMatch(c.para.charAt(end), /\p{Script=Han}/u, `锚“${w}”后面紧跟“${c.para.slice(end, end + 3)}”`);
+  }
+});
+
+test("《外部数据库检索记录》不标事实角标：检索任务生成的那版与助手后来改的版本（同一 lineage）都不标；内容相同的其他成果照标", { timeout: 60_000 }, async () => {
+  const { inv, kernel } = tk;
+  const { matter } = await inv("matters.create", { title: "检索记录不标角标", stance: "原告", consent_status: "agreed" });
+  const m = matter.matter_id;
+  const live = liveTaskIdentity(tk, m, "facts");
+  submitFacts({ db: kernel.db, blobs: kernel.blobs }, { tenantId: live.tid, matterId: m, runId: live.rid }, { facts: [{ statement: "买方签收全部货物", kind: "claimed", occurred_on: "2026-03-01" }] });
+  const bytes = createDocx("外部数据库检索记录", [{ heading: "检索说明", paragraphs: ["发起时间：2026年3月1日 10:00（北京时间）"] }]);
+  const { sha256, storage_uri } = kernel.blobs.put(bytes, m);
+  const put = (version: number, lineage: string) => {
+    const id = `artv_${randomUUID()}`;
+    kernel.db.run(
+      `INSERT INTO artifact_versions (artifact_version_id, tenant_id, matter_id, run_id, kind, audience, version, filename, sha256, storage_uri, status, created_by, lineage)
+       VALUES (?,?,?,?,?,?,?,?,?,?, 'draft', ?, ?)`,
+      [id, kernel.identity.tenantId, m, null, "agent_table", "internal", version, "外部数据库检索记录.docx", sha256, storage_uri, kernel.identity.userId, lineage],
+    );
+    return id;
+  };
+  const v1 = put(1, "run:x|外部数据库检索记录.xlsx");
+  const v2 = put(2, "run:x|外部数据库检索记录.xlsx");
+  const other = put(3, "run:x|来源目录.xlsx");
+  kernel.db.run(
+    `INSERT INTO research_jobs (job_id, tenant_id, matter_id, user_id, request, summary, status, artifact_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+    [`rj_${"b".repeat(32)}`, kernel.identity.tenantId, m, kernel.identity.userId, "{}", "检索", "done", v1, new Date().toISOString()],
+  );
+  for (const id of [v1, v2]) assert.deepEqual((await inv("artifacts.citations", { artifact_version_id: id })).facts, [], id === v1 ? "检索任务生成的那版" : "助手改过的第 2 版");
+  assert.equal((await inv("artifacts.citations", { artifact_version_id: other })).facts.length, 1, "不是检索记录的照常标");
 });
