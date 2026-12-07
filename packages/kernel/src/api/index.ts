@@ -136,6 +136,8 @@ import { materialCaseIndex } from "../services/case-provenance.ts";
 import { noteDeliverableApproved, noteDeliverableExported, noteNodeTaskStarted, noteTaskFinished, noteTaskStarted, type ActivityContext } from "../services/activity-outbox.ts";
 
 export interface ApiDeps {
+  /** 第 77 批：专业数据库检索任务（内核启动后才建好，按引用取）。 */
+  research?: () => import("../services/research-jobs.ts").ResearchJobs | null;
   db: KernelDb;
   blobs: BlobStore;
   broker: ModelBroker;
@@ -478,8 +480,11 @@ function liveAgentRunOf(db: KernelDb, matterId: string, selfDevice: string): { r
 }
 
 /** 成果里的事实角标（v9.4 第 21 批，C1 §4.3）：按日期对到事项的事实行；读不出文字的成果没有角标。 */
-function artifactFactsFor(db: KernelDb, blobs: BlobStore, art: { matter_id: string; filename: string; storage_uri: string }): FactMark[] {
+function artifactFactsFor(db: KernelDb, blobs: BlobStore, art: { matter_id: string; filename: string; storage_uri: string; artifact_version_id?: string }): FactMark[] {
   try {
+    // 第 77 批真实走查：《外部检索记录》是外部数据库的原样记录（查询时间、登记日期），不是律师写的文书——不按日期对事项事实，
+    // 否则系统时间戳会被标成“未确认”事实
+    if (art.artifact_version_id && db.get(`SELECT 1 AS x FROM research_jobs WHERE artifact_id = ?`, [art.artifact_version_id])) return [];
     const text = artifactText(String(art.filename), blobs.read(String(art.storage_uri)));
     return text === "format" || text === "error" ? [] : artifactFactMarks(db, art.matter_id, text.slice(0, 2_000_000));
   } catch {
@@ -3706,6 +3711,46 @@ export function createApi(deps: ApiDeps): Record<string, Handler> {
         .filter((r) => mine.has(r.matter_id))
         .map((r) => ({ artifact_version_id: r.artifact_version_id, matter_id: r.matter_id, filename: r.filename, kind: r.kind, returned_at: r.returned_at, returned_by_name: realNameOf(r.returned_by, id.tenantId), note: r.return_note }));
       return { pending, count: pending.length, returned };
+    },
+
+    // ─── 专业数据库检索（第 77 批 D-374：本事项的检索任务；结果只在本机） ───
+    "research.jobs": (p, id) => {
+      const mid = String(p?.matter_id ?? "");
+      requireMatterAccess(db, mid, id);
+      const rj = deps.research?.() ?? null;
+      if (!rj) return { configured: false, jobs: [] };
+      const jobs = rj.list(mid, 50).map((j) => ({
+        job_id: j.job_id,
+        status: j.status,
+        summary: j.summary,
+        sources: j.sources,
+        created_at: j.created_at,
+        finished_at: j.finished_at,
+        error: j.error,
+        artifact_id: j.artifact_id,
+        run_id: j.run_id,
+        counts: j.result
+          ? {
+              ok: j.result.records.filter((r) => r.status === "ok").length,
+              empty: j.result.records.filter((r) => r.status === "empty").length,
+              error: j.result.records.filter((r) => r.status === "error").length,
+            }
+          : null,
+        fees: j.fees,
+        usage: j.usage,
+        problems: j.problems.length,
+      }));
+      return { configured: true, jobs };
+    },
+    "research.cancel": async (p, id) => {
+      const mid = String(p?.matter_id ?? "");
+      requireMatterWriter(db, mid, id);
+      const rj = deps.research?.() ?? null;
+      if (!rj) throw new DomainError("not_found", "本机没有配置专业数据库检索", 404);
+      const v = await rj.cancel(mid, String(p?.job_id ?? ""), { tid: id.tenantId, uid: id.userId, mid });
+      if (!v) throw new DomainError("not_found", "检索任务不存在", 404);
+      audit(db, id, "research.cancelled", "research_job", v.job_id, sha256Hex(JSON.stringify({ job_id: v.job_id, status: v.status })), keyctx);
+      return { status: v.status };
     },
 
     // ─── 数据去向（§15.2 egress.records：只读） ───
