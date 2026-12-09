@@ -4,7 +4,7 @@
   "api": "kwl-cp/2",
   "monorepo": {
     "path": "platform/",
-    "commit": "2e81231d2e82e8088480e49ca86355096bcc5256",
+    "commit": "1eae5405632af06904d2e20c0338d34049dfecad",
     "dirty": false
   },
   "shared_contract_packages": [
@@ -569,7 +569,7 @@
     "content/lawdb/sources/source_registry.json": "7c65f88a5380f6f27fceafb4e596b61f7b4cd2975e9b7a8f479ecce11c133d5c",
     "content/lawdb/sources/test-fixtures/renumber-demo.json": "e127fadf9d7a93e11355e5b6fe89bd350f600752b3b226a11e8399fbfaf34b46",
     "content/skills/agency-statement/SKILL.md": "19cd43e2982161e1490cbad76eeca1563c7163ceb16c6c78a50e7b39ff544f88",
-    "content/skills/AGENTS.md": "591d2407dbb7e92f4dd1fa24ddcd1b395ff7ee8f81c39e6572eafb53f21aa682",
+    "content/skills/AGENTS.md": "5d19220e5e0c9a85af3b1cae74360e0e0c292d4caba08909f150825b07bdbce4",
     "content/skills/amount-calc/SKILL.md": "8ac321cdb1ae567992757df7b800851f7649fee517b7ee5608393a829285bed2",
     "content/skills/appeal-draft/SKILL.md": "68f7bd52a4db204759bc7663f1a7056cdb97b12c45a20956040b92789a229b29",
     "content/skills/arbitration-application/SKILL.md": "9dcfab82ed3392b8996ff707fbb969d60779e9a6c244036570e3a3a7151bb890",
