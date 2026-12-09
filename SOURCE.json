@@ -4,7 +4,7 @@
   "api": "kwl-cp/2",
   "monorepo": {
     "path": "platform/",
-    "commit": "5585f265f28e1f014710d43a63cac529afa9625f",
+    "commit": "ff6b8c5dd9799256dd9a0e6ce3f71317ffef27f0",
     "dirty": false
   },
   "shared_contract_packages": [
@@ -998,7 +998,7 @@
     "packages/kernel/src/services/content-updates.ts": "3d2027b77265fe0a637861e937e47c93ef0e30a65c300ae3b57988ea57bd2e58",
     "packages/kernel/src/services/cross-deliverable-check.ts": "8e822d35e66f9223c07072e0ad04d12f3447d3c29b46cf9d42659c26de5506f7",
     "packages/kernel/src/services/deadline-check.ts": "4a89ac0e08a7384e401e30aa87af5c5e49381253fc917f2a48e9069f92a4d4af",
-    "packages/kernel/src/services/deliverable-check.ts": "e3b2f913b38485d1db8d50028d6e683905f91b851f16ac79e17ca7c10e241e55",
+    "packages/kernel/src/services/deliverable-check.ts": "7a27b0a083d27205601e81e095b64de311d0a38cf80912099f4deaa5d3acb2cb",
     "packages/kernel/src/services/departed-check.ts": "10942084c9de8fae8779ce45d52f42af1644d288b687a5a27442af13b64ea459",
     "packages/kernel/src/services/departed-lock.ts": "0cd9d7cc57e6138459beb039d822b091fc81a664db3ce59b41ce7aadb359e5ae",
     "packages/kernel/src/services/departed.ts": "752cfe8f7457e514389754647abae72be4302bed38e00c16a6039235f641d002",
@@ -1230,6 +1230,7 @@
     "packages/kernel/test/b78-office-jobs.test.ts": "779c07a689120824e754a6f15b3ea9a3dde3e1cc935066c696666be3d18ccbac",
     "packages/kernel/test/b78-prodb.test.ts": "b2f1835c1fd463e156dcc90cc1e42b0f24dd09335e1d73ebd061ecafc3d93a19",
     "packages/kernel/test/b78-run-budget.test.ts": "8ea54c54f3e55f807eaa9b2adf1ab31847bd6716d2bfe828d59619ad8ee27f70",
+    "packages/kernel/test/b79-deliverable-check-trail-amount.test.ts": "6d05ed1539362e7eaea3706d26d23c051d4c8377b1d0405e59b070fef00bf754",
     "packages/kernel/test/b79-edit-draft-section-in-replace.test.ts": "16647a9755bf91498658e71cecdcd316f91ce3aff9e160c9263a5e0121019030",
     "packages/kernel/test/b79-ocr-uncertain.test.ts": "8aca246498fff96e88b33417e6bf8994a532d3d5a24f633b2b266377dfda3501",
     "packages/kernel/test/b79-review-html-pages.test.ts": "6a118f81ae26e5da0441b7b5e8a2d57a8c271835bc5acaf146b958c151824f74",
