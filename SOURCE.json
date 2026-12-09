@@ -4,7 +4,7 @@
   "api": "kwl-cp/2",
   "monorepo": {
     "path": "platform/",
-    "commit": "c3223d7a1ca14fdf26767b6ab5e31b742074d258",
+    "commit": "8e7bcd53ad7ed49a96f6be3420d8b6ac41869dfc",
     "dirty": false
   },
   "shared_contract_packages": [
@@ -733,7 +733,7 @@
     "packages/egress-gate/test/b78-office-guard.test.ts": "50d322fc386fbaa00d9f2266daa731af90cd650453e71846f04e53bcfd2f6b8f",
     "packages/egress-gate/test/b78-prodb.test.ts": "49b49e933e994f181ed16019947b67384b541447e781d94f8d9d5f6329a4cbb7",
     "packages/egress-gate/test/cp-relay.test.ts": "44febacba3193848bfb1e5bc8cf0149b969047bba04b3c1c992d08a7c083cad1",
-    "packages/egress-gate/test/desktop-surface.test.ts": "046fa99d872fc455a1101d92ef01f120b44f6723daa046ffb5fadac333f0931f",
+    "packages/egress-gate/test/desktop-surface.test.ts": "a3ccb1f42d15511f525d4c473fce0829683de407ebd95089d6bd0518ebdad5da",
     "packages/egress-gate/test/dist-relay.test.ts": "5cdb9c3f6b85b43f915c72bd50590dd540cc1c00831343897f586b794bbddefd",
     "packages/egress-gate/test/fixtures/demo-ca.pem": "5e5b387359d49d73f1c975888a967909dc2f552ffff697b118e99b7bd9cce196",
     "packages/egress-gate/test/fixtures/demo-leaf-dns.key.pem": "a86bcb0bf962bd183bf16abd8c4bf7fe5d95fdf055278228505c423219d2bc17",
