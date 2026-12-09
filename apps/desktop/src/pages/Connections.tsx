@@ -50,7 +50,7 @@ import { Icon } from "../components/Icons.tsx";
 import { ConnectionCheck, ConnectionResult } from "../components/ConnectionCheck.tsx";
 import { BusyLabel, KimiPulse } from "../components/Loading.tsx";
 import { connectionReport } from "../lib/connection-check.ts";
-import { ProDatabases } from "../components/ProDatabases.tsx";
+import { ProDatabases, type PlatformDbState } from "../components/ProDatabases.tsx";
 import { supportChecks, supportSummary } from "../lib/support-status.ts";
 
 /**
@@ -77,9 +77,12 @@ export function ConnectionsPage({ tab }: { tab: SettingsTab }) {
   const [recovery, setRecovery] = useState<any>(null);
   const [unresolved, setUnresolved] = useState<any[]>([]);
   const [err, setErr] = useState("");
-  const [platformDbs, setPlatformDbs] = useState<string[] | null>(null);
+  const [platformDbs, setPlatformDbs] = useState<PlatformDbState>({ state: "loading" });
   const load = () => {
-    api.quotaStatus().then((q) => setPlatformDbs(q.mode === "control_plane" ? (q.research?.sources ?? []) : null)).catch(() => setPlatformDbs(null));
+    api
+      .quotaStatus()
+      .then((q) => setPlatformDbs(q.mode === "control_plane" ? { state: "ready", sources: q.research?.sources ?? [] } : { state: "local" }))
+      .catch(() => setPlatformDbs({ state: "unreachable" }));
     api.kernelStatus().then(setStatus).catch((e) => setErr(e.message));
     api.capabilities().then(setCaps).catch(() => setCaps(null));
     api.lawdbStatus().then(setLawdb).catch((e) => setLawdb({ error: e.message }));
@@ -128,7 +131,7 @@ export function ConnectionsPage({ tab }: { tab: SettingsTab }) {
         {/* 套餐与用量（第 66 批 V40 P0-5；第 68 批）：只给当前登录者本人的用量；团队用量与上限在云端控制台，管理员在页底看到一句提示 */}
         {tab === "usage" && <PersonalUsage admin={isAdmin} />}
         {/* 第 78 批（D-378）：专业数据库——本所订阅（北大法宝、威科先行）由律师本人授权连接；平台数据库（天眼查、华宇元典）看开通情况 */}
-        {tab === "databases" && <ProDatabases platformSources={platformDbs} />}
+        {tab === "databases" && <ProDatabases platform={platformDbs} />}
         {tab === "backup" && (
           <BackupTab caps={caps} gate={gate} support={f.supportInBackup ? <DiagnosticsTab caps={caps} gate={gate} devices={devices} unresolved={unresolved} onReconciled={load} im={im} recovery={recovery} /> : null} supportOpen={unresolved.length > 0} />
         )}
@@ -402,7 +405,7 @@ function VisibilityTab({ gate, im, recovery, firm, syncOn }: { gate: any; im: an
   // 其他会联网的功能（只列已启用的）：不经中软的直连，与经中软保存少量记录的
   const others: { name: string; line: string }[] = [
     { name: "本所订阅的专业数据库", line: "北大法宝、威科先行由你本人授权连接后，检索词由这台电脑直接发往该数据库，不经中软；只写一般性法律问题，不带当事人名称" },
-    ...(platformDbs.length > 0 ? [{ name: "平台数据库", line: `${platformDbs.map((s) => RESEARCH_SOURCE_LABEL[s] ?? s).join("、")}：每次你在确认卡上同意后，查询经中软检索服务转给月之暗面托管智能体调用，不带事项编号与案卷文件，取回结果后云端即删除` }] : []),
+    ...(platformDbs.length > 0 ? [{ name: "平台数据库", line: `${platformDbs.map((s) => RESEARCH_SOURCE_LABEL[s] ?? s).join("、")}：每次你在确认卡上同意后，查询经中软转给月之暗面托管的检索助手，再由它查对应数据库；只发查询词，不带事项编号与案卷文件，结果取回后删除托管会话` }] : []),
     { name: "通用办公（PPT、文档、表格等）", line: "不挂事项：要求与附件经中软转给月之暗面托管智能体，姓名不换成代号，请不要写入案件信息；云端会话在你结束或空闲 2 小时后删除，做好的文件加密存在这台电脑" },
     ...(gate?.fetch === "local" ? [{ name: "打开公开网页", line: "网址由这台电脑直接发往该网站，不经中软" }] : []),
     ...(im.length > 0 ? [{ name: "从聊天工具转文件", line: "文字与文件经所用的聊天平台（如企业微信）传递" }] : []),

@@ -11,6 +11,14 @@ import { api, onKernelEvent, openAuthPage, type ProdbSourceId, type ProdbStatus 
 import { fmtTime } from "../lib/labels.ts";
 import { prodbExpiryLine } from "../lib/prodb.ts";
 import "../styles-prodb.css";
+// 第 79 批：四家数据库用官方标识（与 Kimi 客户端插件页同一套图；威科先行取自其官网图标），深色主题用各家的深色版
+import pkulawLight from "../assets/prodb/pkulaw-light.png";
+import pkulawDark from "../assets/prodb/pkulaw-dark.png";
+import wkinfoLight from "../assets/prodb/wkinfo-light.png";
+import tycLight from "../assets/prodb/tianyancha-light.png";
+import tycDark from "../assets/prodb/tianyancha-dark.png";
+import ydLight from "../assets/prodb/yuandian_law-light.png";
+import ydDark from "../assets/prodb/yuandian_law-dark.png";
 
 const STATE_LABEL: Record<ProdbStatus["state"], string> = { not_connected: "未连接", connecting: "等待授权", connected: "已连接", needs_reauth: "须重新授权" };
 const TONE: Record<ProdbStatus["state"], string> = { not_connected: "off", connecting: "warn", connected: "ok", needs_reauth: "bad" };
@@ -21,17 +29,43 @@ const CAPS: Record<ProdbSourceId, string> = {
   wkinfo: "法规与法条检索、类案检索、引用识别与核验",
 };
 
-const MARK: Record<string, string> = { pkulaw: "法宝", wkinfo: "威科", tianyancha: "天眼", yuandian_law: "元典" };
+const LOGO: Record<string, { light: string; dark: string }> = {
+  pkulaw: { light: pkulawLight, dark: pkulawDark },
+  wkinfo: { light: wkinfoLight, dark: wkinfoLight },
+  tianyancha: { light: tycLight, dark: tycDark },
+  yuandian_law: { light: ydLight, dark: ydDark },
+};
 
 function DbMark({ id }: { id: string }) {
+  const logo = LOGO[id];
   return (
-    <span className={`pdb-mark pdb-mark-${id}`} aria-hidden="true">
-      {MARK[id] ?? "库"}
+    <span className="pdb-mark" aria-hidden="true">
+      {logo ? (
+        <>
+          <img className="pdb-logo pdb-logo-light" src={logo.light} alt="" draggable={false} />
+          <img className="pdb-logo pdb-logo-dark" src={logo.dark} alt="" draggable={false} />
+        </>
+      ) : (
+        "库"
+      )}
     </span>
   );
 }
 
-export function ProDatabases({ platformSources }: { platformSources: string[] | null }) {
+/**
+ * 平台数据库的开通情况（第 79 批）：原先云端没回话时写“未知”。分开说：正在读取、本机版不连云端（没有平台数据库）、
+ * 云端暂时连不上（开通情况以云端为准，稍后再看）、已读到。
+ */
+export type PlatformDbState = { state: "loading" } | { state: "local" } | { state: "unreachable" } | { state: "ready"; sources: string[] };
+
+function platformChip(p: PlatformDbState, id: string): { label: string; tone: "ok" | "off" | "warn"; action: string } {
+  if (p.state === "loading") return { label: "读取中", tone: "off", action: "正在向云端读取开通情况" };
+  if (p.state === "local") return { label: "本机版未接入", tone: "off", action: "平台数据库经本所云端调用，本机版不含" };
+  if (p.state === "unreachable") return { label: "暂时读不到", tone: "warn", action: "云端暂时连不上，开通情况以云端为准；稍后重新打开本页再看" };
+  return p.sources.includes(id) ? { label: "本所已开通", tone: "ok", action: "每次查询在确认卡上同意" } : { label: "未开通", tone: "off", action: "管理员可在云端控制台开通" };
+}
+
+export function ProDatabases({ platform: platformDb }: { platform: PlatformDbState }) {
   const [items, setItems] = useState<ProdbStatus[] | null>(null);
   const [configured, setConfigured] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -119,7 +153,7 @@ export function ProDatabases({ platformSources }: { platformSources: string[] | 
     <section className="pdb no-print" aria-labelledby="pdb-title">
       <div className="pdb-head">
         <h2 className="h-sub" id="pdb-title">本所订阅</h2>
-        <p className="muted">用本所在北大法宝、威科先行的订阅账号授权后，助手可以查法条现行原文与效力、找类案、核验拟引用的条文。授权在数据库自己的页面完成，这台电脑只保存授权凭证（加密、只属于你这个账号），不经云端。插件可用不等于已订阅：没有本所订阅账号的连不上。</p>
+        <p className="muted">需要你本人用本所的订阅账号连接（在数据库自己的页面登录授权）。连上后助手可以查法条现行原文与效力、找类案、核验拟引用的条文；检索词由这台电脑直接发给北大法宝或威科先行，不经中软。授权凭证加密存在这台电脑、只给你这个账号用。本所没有订阅的连不上。</p>
       </div>
       {!configured && <div className="banner banner-gray">这台电脑的程序版本还不支持连接专业数据库。</div>}
       <div className="pdb-grid">
@@ -191,23 +225,26 @@ export function ProDatabases({ platformSources }: { platformSources: string[] | 
 
       <div className="pdb-head pdb-head-2">
         <h2 className="h-sub">平台数据库</h2>
-        <p className="muted">由本所在云端开通，经中软检索服务转给月之暗面托管智能体调用官方数据库：不带事项编号、不带案卷文件，取回结果后云端即删除。不单独计费，按实际用量计入本所额度。</p>
+        <p className="muted">由本所开通，每次查询前你在确认卡上同意。查询经中软转给 Kimi 的检索助手（月之暗面托管），再由它查天眼查或华宇元典：只发查询词，不带事项编号和案卷文件；结果取回后删除托管会话，中软只记录用量。不单独计费，按实际用量计入本所额度。</p>
       </div>
       <div className="pdb-grid">
         {platform.map((p) => {
-          const on = platformSources?.includes(p.id) ?? null;
+          const chip = platformChip(platformDb, p.id);
           return (
-            <article key={p.id} className="pdb-card" aria-label={p.name}>
+            <article key={p.id} className={`pdb-card${chip.tone === "ok" ? "" : " pdb-off"}`} aria-label={p.name}>
               <div className="pdb-card-top">
                 <DbMark id={p.id} />
                 <div className="pdb-card-title">
                   <b>{p.name}</b>
-                  <span className={`pdb-state pdb-${on ? "ok" : "off"}`}>{on === null ? "未知" : on ? "本所已开通" : "未开通"}</span>
+                  <span className={`pdb-state pdb-${chip.tone}`}>{chip.label}</span>
                 </div>
               </div>
               <p className="pdb-line">{p.line}</p>
+              <ul className="pdb-facts">
+                <li className="muted">不单独计费，按实际用量计入本所额度</li>
+              </ul>
               <div className="pdb-actions">
-                <span className="muted">{on === null ? "连上云端后显示开通情况" : on ? "每次查询在确认卡上同意" : "管理员可在云端控制台开通"}</span>
+                <span className="muted">{chip.action}</span>
               </div>
             </article>
           );

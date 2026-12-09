@@ -8,8 +8,8 @@
  * V41 第 67 批（工作线 E）：Word 排成浅灰画布上的白色 A4 纸；Excel 按表格排（不套文书纸面），多张工作表在框架外做表签、
  * 框架里一次只放一张表（框架不执行脚本，表签只能在外面；切换表签即换一个新框架，同样不在原框架上改 srcdoc）。
  */
-import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { buildPreviewDoc, previewFrameKey, splitSheets, type PreviewCite } from "../lib/safe-preview.ts";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { buildPreviewDoc, previewFrameKey, sandboxWarm, splitSheets, whenSandboxWarm, type PreviewCite } from "../lib/safe-preview.ts";
 import { noteCompact, previewNoteText } from "../lib/fit-note.ts";
 import { TOKEN_RE } from "../lib/tokens.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -93,6 +93,37 @@ export function SafePreview({ filename, text, tokenMap, office, cites, compactNo
   );
   const frameKey = useMemo(() => previewFrameKey(srcDoc), [srcDoc]);
   const [reloads, setReloads] = useState(0);
+  // 第 79 批：隔离框架进程保活就绪后才插预览框架（根因见 lib/safe-preview.ts ensureSandboxKeepAlive）
+  const [warm, setWarm] = useState(sandboxWarm);
+  useEffect(() => {
+    if (!isHtml || warm) return;
+    let live = true;
+    void whenSandboxWarm(document).then(() => live && setWarm(true));
+    return () => {
+      live = false;
+    };
+  }, [isHtml, warm]);
+  // 内容稳定后再插框架（第 79 批）：成果页打开时代号表与引用角标先后到达，60 毫秒内换了三个框架，最后一个永不出图。
+  // 内容 120 毫秒不变才挂框架，期间只显示画布
+  // 看门（第 79 批）：插入 1.5 秒还没载入（载入事件不到达）的框架自动换新元素重插，最多 3 次，不用律师点“重新载入预览”
+  const [retry, setRetry] = useState(0);
+  const mountKey = `${frameKey}:${reloads}:${retry}`;
+  const [stable, setStable] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isHtml) return;
+    const t = window.setTimeout(() => setStable(mountKey), 120);
+    return () => clearTimeout(t);
+  }, [isHtml, mountKey]);
+  const loaded = useRef<string | null>(null);
+  const mounted = warm && stable === mountKey;
+  useEffect(() => {
+    if (!mounted || retry >= 3) return;
+    const t = window.setTimeout(() => {
+      if (loaded.current !== mountKey) setRetry((r) => r + 1);
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [mounted, mountKey, retry]);
+  useEffect(() => setRetry(0), [frameKey, reloads]);
   if (isHtml) {
     const note = previewNoteText(isSheet ? "sheet" : office ? "doc" : "html");
     return (
@@ -115,7 +146,11 @@ export function SafePreview({ filename, text, tokenMap, office, cites, compactNo
             })}
           </div>
         )}
-        <iframe key={`${frameKey}:${reloads}`} title={filename} sandbox="" srcDoc={srcDoc} referrerPolicy="no-referrer" className="sp-frame" data-frame-key={frameKey} />
+        {mounted ? (
+          <iframe key={mountKey} title={filename} sandbox="" srcDoc={srcDoc} referrerPolicy="no-referrer" className="sp-frame" data-frame-key={frameKey} onLoad={() => (loaded.current = mountKey)} />
+        ) : (
+          <div className="sp-frame" aria-hidden="true" />
+        )}
       </div>
     );
   }
