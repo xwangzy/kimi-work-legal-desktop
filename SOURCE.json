@@ -4,7 +4,7 @@
   "api": "kwl-cp/2",
   "monorepo": {
     "path": "platform/",
-    "commit": "c028ea2ca24a29e23f154e04a7238fa4edc3bfd3",
+    "commit": "2e81231d2e82e8088480e49ca86355096bcc5256",
     "dirty": false
   },
   "shared_contract_packages": [
@@ -881,7 +881,7 @@
     "packages/kernel/src/executor/executor.ts": "6d8e4fd3d60723b0370cf273589434c907c5ff7d8830fb02d5e741fecb9711e2",
     "packages/kernel/src/executor/kap-agent-client.ts": "6de3db43215b6d388a7f33d67db08d702c9916abcfea6506384c7dca05976d4c",
     "packages/kernel/src/executor/run-progress.ts": "ea259acac6f875e666321c3e9bba2dabb74f0f69d7feefdc802da59f8d8c515f",
-    "packages/kernel/src/executor/workspace-artifacts.ts": "8cd0e5e84e58c58b46f3e0755cd10cf2ab85418c9b6d9a0ff1729cf77110e2e1",
+    "packages/kernel/src/executor/workspace-artifacts.ts": "520528dc0743315275f8a945a7c827c60f9a33777d188be66992d5903c8bb582",
     "packages/kernel/src/identity.ts": "5696b9f4727245bb1f547109a71e470024e262cf74eb7740c4c6e1c53301bc85",
     "packages/kernel/src/index.ts": "4de65f9c31856bb35a7973f1f40e511ac0dc03ee198632fcd901d4eed4af0eeb",
     "packages/kernel/src/ledger-signer.ts": "3fabf395efd781a8fb1a91a6446314ceb3748648ebbc4323b689d6b808f8111f",
@@ -1232,6 +1232,7 @@
     "packages/kernel/test/b78-run-budget.test.ts": "8ea54c54f3e55f807eaa9b2adf1ab31847bd6716d2bfe828d59619ad8ee27f70",
     "packages/kernel/test/b79-ocr-uncertain.test.ts": "8aca246498fff96e88b33417e6bf8994a532d3d5a24f633b2b266377dfda3501",
     "packages/kernel/test/b79-review-html-pages.test.ts": "6a118f81ae26e5da0441b7b5e8a2d57a8c271835bc5acaf146b958c151824f74",
+    "packages/kernel/test/b79-workspace-json.test.ts": "48392cc761307b8c7ba97b4acbbec9cd61a3dfc5e1ace4373c3a822430290d97",
     "packages/kernel/test/backup-location.test.ts": "4a19604ec737b53b90a004ea3ace5fff6c17cb03ff5ca6f97e0b92b03df55f29",
     "packages/kernel/test/backup-purge.test.ts": "b2b262d084554f32e022381f8532483e3c2e20fa5544807d2288c60e31af4aba",
     "packages/kernel/test/backup-restore.test.ts": "4dc0f4eb5216c83e150d4f5a0ca4f311db102147f8c926cb0be1c4a8b2e3c03b",
