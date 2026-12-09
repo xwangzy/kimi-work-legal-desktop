@@ -4,7 +4,7 @@
   "api": "kwl-cp/2",
   "monorepo": {
     "path": "platform/",
-    "commit": "8e7bcd53ad7ed49a96f6be3420d8b6ac41869dfc",
+    "commit": "c028ea2ca24a29e23f154e04a7238fa4edc3bfd3",
     "dirty": false
   },
   "shared_contract_packages": [
@@ -878,7 +878,7 @@
     "packages/kernel/src/executor/child-env.ts": "8c4f4ca28fa50d345c7045f667bbfebf85d0b52b45564d25094c08a0d0ffad7a",
     "packages/kernel/src/executor/deliverables.ts": "372d32524d6a1e4d66efe8e733807bd5cb742dec2c4e6ceb3839ee7072b5c22c",
     "packages/kernel/src/executor/doc-reconcile.ts": "7273119be68f687daba0eb5907cd9a32259d0a2c6f1c289e8e27aed5d5a80a79",
-    "packages/kernel/src/executor/executor.ts": "3e34677e11c40f65d6d70731711903e465df9f5d435341bf67845e8b8a1e90a3",
+    "packages/kernel/src/executor/executor.ts": "6d8e4fd3d60723b0370cf273589434c907c5ff7d8830fb02d5e741fecb9711e2",
     "packages/kernel/src/executor/kap-agent-client.ts": "6de3db43215b6d388a7f33d67db08d702c9916abcfea6506384c7dca05976d4c",
     "packages/kernel/src/executor/run-progress.ts": "ea259acac6f875e666321c3e9bba2dabb74f0f69d7feefdc802da59f8d8c515f",
     "packages/kernel/src/executor/workspace-artifacts.ts": "8cd0e5e84e58c58b46f3e0755cd10cf2ab85418c9b6d9a0ff1729cf77110e2e1",
@@ -1016,7 +1016,7 @@
     "packages/kernel/src/services/fact-sync.ts": "86e934a66fb03b7d2e9dcbcc82fa9d8db244f31c2a3723291a43b98550374522",
     "packages/kernel/src/services/facts-timeline.ts": "b735b29d01e9099f62b90d9d622816b5bf4bfed59d4138e84e37d64ab22ac1a8",
     "packages/kernel/src/services/firm-templates.ts": "f2ba61d938a9c00c970602234215719eb1f3ef29081ab74a70043db5e2ee37bb",
-    "packages/kernel/src/services/independent-review.ts": "b271433940c5c79ccc3e71409f5439040991737486c8743332a427c11d58458b",
+    "packages/kernel/src/services/independent-review.ts": "5d7e95a7f0fd155263a74ff5b25068dce62f4e983168827d9dd065098a71a98b",
     "packages/kernel/src/services/interaction-cards.ts": "373801de570de453ac1933f07e144ce9b6ed2091209cd795889035543eed0e7f",
     "packages/kernel/src/services/launch-check.ts": "207b9d7a09b10a9da71ef97f85a24733e3c20564bff410f694211cd4970b460b",
     "packages/kernel/src/services/local-date.ts": "35e07574818442aef3b1f15dfe180be6e6ea95f74132885750491710a6bee7b2",
@@ -1231,6 +1231,7 @@
     "packages/kernel/test/b78-prodb.test.ts": "b2f1835c1fd463e156dcc90cc1e42b0f24dd09335e1d73ebd061ecafc3d93a19",
     "packages/kernel/test/b78-run-budget.test.ts": "8ea54c54f3e55f807eaa9b2adf1ab31847bd6716d2bfe828d59619ad8ee27f70",
     "packages/kernel/test/b79-ocr-uncertain.test.ts": "8aca246498fff96e88b33417e6bf8994a532d3d5a24f633b2b266377dfda3501",
+    "packages/kernel/test/b79-review-html-pages.test.ts": "6a118f81ae26e5da0441b7b5e8a2d57a8c271835bc5acaf146b958c151824f74",
     "packages/kernel/test/backup-location.test.ts": "4a19604ec737b53b90a004ea3ace5fff6c17cb03ff5ca6f97e0b92b03df55f29",
     "packages/kernel/test/backup-purge.test.ts": "b2b262d084554f32e022381f8532483e3c2e20fa5544807d2288c60e31af4aba",
     "packages/kernel/test/backup-restore.test.ts": "4dc0f4eb5216c83e150d4f5a0ca4f311db102147f8c926cb0be1c4a8b2e3c03b",
@@ -1480,7 +1481,7 @@
     "packages/tokenizer/test/b76-party-label-after-surname.test.ts": "8baea077a2c430d48150cff16d1de7b2e2fb5add8286d09a7a6e5e53a80aab27",
     "packages/tokenizer/test/b76-party-ordinal.test.ts": "537a7d3a13ca02f3a728b1f13da948b7057ace9456ab59e161bbadb7a41a45b0",
     "packages/tokenizer/test/b78-name-false-positives.test.ts": "842930a9f15118445f785a0020acd1348619f4bb5432596e38858352df194361",
-    "packages/tokenizer/test/b79-dd-names.test.ts": "48bece5ff9b8d8ecb3e21eb26e021061cc320dc99abd7365885152ca367bb66b",
+    "packages/tokenizer/test/b79-dd-names.test.ts": "c8cd3cdaa54043ff5f51bcd0f809a883b1b8458480bebcc87d9b9b87df443a8d",
     "packages/tokenizer/test/candidates.test.ts": "f452ffd652c1c7771e5d20b27a2bb00bb709b598dd8d740aa27937a85755cb00",
     "packages/tokenizer/test/coverage.test.ts": "149c871f17897f0563580813d044fc31e70fc9a77b08f68939d1664d3aabfe9a",
     "packages/tokenizer/test/eval-agreement.test.ts": "b430c7c5897288cf13682fbc472b10f05859b740b615eee95f5dd5212337032f",
