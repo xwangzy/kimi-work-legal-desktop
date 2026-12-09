@@ -4,7 +4,7 @@
   "api": "kwl-cp/2",
   "monorepo": {
     "path": "platform/",
-    "commit": "1eae5405632af06904d2e20c0338d34049dfecad",
+    "commit": "370195dd331c12f30ec5051bffc99904e66be0de",
     "dirty": false
   },
   "shared_contract_packages": [
@@ -1090,7 +1090,7 @@
     "packages/kernel/src/tools/tools/court-fee.ts": "e473a32c7b5c796ee8958851508a4902db26223fb0d81ab799034b0fa56cc092",
     "packages/kernel/src/tools/tools/deadline.ts": "fe6b6a12f567731a523c36f47536df6ea446f9c0e08282121a4d121f3dcfba1a",
     "packages/kernel/src/tools/tools/docx.ts": "11aee4e428cc91910bbb459ad1c78ee41f64d996031efb18d09d256ea00e9b2b",
-    "packages/kernel/src/tools/tools/edit-draft.ts": "ecf988e4c79147f10974314d4c039e8e07943d1b7beb82b270ef27ca3f8ceaeb",
+    "packages/kernel/src/tools/tools/edit-draft.ts": "73ce56fed7e0ee1a975069e45dfe3bdaedd8ee437b7f9f59f21cb7d910a03909",
     "packages/kernel/src/tools/tools/evidence-rules.ts": "bd60e2a4985dbcb6bc162496378fb1ad264bda161507b012be4e081d485f2180",
     "packages/kernel/src/tools/tools/labor-overtime.ts": "36552588d0820942760b0749522238b9b7234d798ae681709e5b9eca5c8a3253",
     "packages/kernel/src/tools/tools/labor.ts": "820ecb9ac28abce4982f623502d4e132c510ca3e3c1826399d3297b0a8be7463",
@@ -1230,6 +1230,7 @@
     "packages/kernel/test/b78-office-jobs.test.ts": "779c07a689120824e754a6f15b3ea9a3dde3e1cc935066c696666be3d18ccbac",
     "packages/kernel/test/b78-prodb.test.ts": "b2f1835c1fd463e156dcc90cc1e42b0f24dd09335e1d73ebd061ecafc3d93a19",
     "packages/kernel/test/b78-run-budget.test.ts": "8ea54c54f3e55f807eaa9b2adf1ab31847bd6716d2bfe828d59619ad8ee27f70",
+    "packages/kernel/test/b79-edit-draft-section-in-replace.test.ts": "16647a9755bf91498658e71cecdcd316f91ce3aff9e160c9263a5e0121019030",
     "packages/kernel/test/b79-ocr-uncertain.test.ts": "8aca246498fff96e88b33417e6bf8994a532d3d5a24f633b2b266377dfda3501",
     "packages/kernel/test/b79-review-html-pages.test.ts": "6a118f81ae26e5da0441b7b5e8a2d57a8c271835bc5acaf146b958c151824f74",
     "packages/kernel/test/b79-workspace-json.test.ts": "48392cc761307b8c7ba97b4acbbec9cd61a3dfc5e1ace4373c3a822430290d97",
