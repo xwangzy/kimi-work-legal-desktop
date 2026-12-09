@@ -4,7 +4,7 @@
   "api": "kwl-cp/2",
   "monorepo": {
     "path": "platform/",
-    "commit": "370195dd331c12f30ec5051bffc99904e66be0de",
+    "commit": "7f927991505eea24bfd2fa4c7dea851d7d6d1158",
     "dirty": false
   },
   "shared_contract_packages": [
@@ -575,7 +575,7 @@
     "content/skills/arbitration-application/SKILL.md": "9dcfab82ed3392b8996ff707fbb969d60779e9a6c244036570e3a3a7151bb890",
     "content/skills/build-skills.mjs": "4df205b8f36360bf5a84acb89371392314f4d57bf03350fc801d0b44e013e1bb",
     "content/skills/case-analysis/SKILL.md": "262fe39953a38025989586b036c130f508acf2cc5d950c5c98c42072de906088",
-    "content/skills/case-report/SKILL.md": "dfc41ece59b8a976b9c4c67c3e12f4009c26f3f5572915b8dcdfd5b5322c6243",
+    "content/skills/case-report/SKILL.md": "9c0f79aabd24b5760ccba1b939c94bbe3d4cc16feb693e1c1ed6a9c757a5ccd5",
     "content/skills/casefile-organize/references/casefile-schema.md": "227e7ac5f150ac5546a60073c3d13fb5ceec960c6d2fce51bac9812769ed86c7",
     "content/skills/casefile-organize/SKILL.md": "d2c759b70ee3106e0170fd2977f3b4b86dc2615b304c58db015f2a03fabdc006",
     "content/skills/citation-check/references/argument-mismatch.md": "f24a876d75336b202510b75f312b8ae5fdfe840b1196602f9a50037d14050523",
