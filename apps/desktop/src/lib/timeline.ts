@@ -57,6 +57,7 @@ const SKIP_REASONS: Record<string, string> = {
 /** 法律工具的中文名（律师层；原始工具名只在“处理细节”里出现）。 */
 const LEGAL_TOOL_LABELS: Record<string, string> = {
   "materials.read_excerpt": "阅读材料",
+  "materials.digest": "通读材料要点",
   "law.get_version": "查法条版本",
   "law.get_article": "查看条文原文",
   "law.search": "检索法规",
@@ -94,6 +95,7 @@ const PRIMARY_MISSING_CAUSES: Record<string, string> = {
   no_word_output: "助手只交了表格或文字说明，可以在本任务里追问补出文书",
   no_sheet_output: "助手只交了文字说明，可以在本任务里追问补出表格",
   // V16 F6：内核新增的原因码
+  draft_unfinished: "文书只写出了前几节、没有写完，可以在本任务里追问让助手接着写，也可以先存成草稿",
   only_attachments: "助手只交了附件，没有交出主文书，可以在本任务里追问补出",
 };
 
@@ -122,6 +124,8 @@ export interface Step {
   meta?: string;
   agent?: string;
   detail?: string;
+  /** 较长的正文：收起，点开看。 */
+  fold?: { label: string; text: string } | undefined;
   /** 合并后的草稿名（v9.4：连续“草稿已生成”合成一行）。 */
   drafts?: string[];
   /** 这一行是一次运行的开始（run.started；“重新运行”会再来一次）。 */
@@ -158,7 +162,7 @@ export function mergeRepeatSteps(steps: Step[], riskTotal?: number): Step[] {
   const out: Step[] = [];
   /** out 下标 → 合并前的标题与次数（只给计次的步骤）。 */
   const counted = new Map<number, { base: string; n: number }>();
-  const DRAFT = /^草稿已生成：(.*)（待复核）$/;
+  const DRAFT = /^草稿已生成：(.*)$/;
   for (const s of steps) {
     const prev = out[out.length - 1];
     // 连续生成多份草稿合成一行“生成 n 份草稿，待你复核”，名称放进说明（v9.4 U1 #12：原来 6 行逐份列出）
@@ -554,6 +558,10 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
         break;
       }
       // V16 第 41 批（偏离 D-178）：审查与出建议修订稿分两段，各有各的时限
+      case "argument_brief.ready":
+        if (typeof p.text === "string" && p.text)
+          steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "ok", title: "起草前先单独想了一遍说理，供助手选用", fold: { label: "看说理参考（不是成果，没有经过核对）", text: p.text }, at });
+        break;
       case "redline.started":
         steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "wait", title: "审查已交出，助手接着在原件上写建议修订稿", at });
         break;
@@ -568,7 +576,7 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
         if (p.reason === "no_session") steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "fail", title: "建议修订稿没有做出来，审查成果不受影响", at, detail: "可以在审查工作台逐条处理后点“生成修订稿”" });
         break;
       case "review.fix_started":
-        steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "wait", title: "助手按复核意见逐条核对、修改", at });
+        steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "wait", title: p.patch_up === true ? `还有 ${Number(p.findings ?? 0)} 处没改到，助手只补改这几处` : "助手按复核意见逐条核对、修改", at });
         break;
       case "review.fix_outcome":
         steps.push(
@@ -576,7 +584,7 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
           p.status === "succeeded" && Number(p.must ?? 0) > 0 && p.revised !== undefined && Number(p.revised) === 0
             ? { key: `${e.event_id}`, level: "lawyer", icon: "dot", title: `独立复核提出 ${Number(p.must)} 条必须改的意见，修改轮没有改动任何文书或表格`, at, detail: "处理理由见最终答复的“独立复核处理情况”，请对照《独立复核意见》核对" }
             : p.status === "succeeded"
-            ? { key: `${e.event_id}`, level: "lawyer", icon: "ok", title: "复核意见已处理完", at }
+            ? { key: `${e.event_id}`, level: "lawyer", icon: "ok", title: p.patch_up === true ? "补改已交回，系统再核对一遍" : "复核意见已处理完", at }
             : reviewFixUnfinished(e.event_id, p, at),
         );
         break;
@@ -628,7 +636,7 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
         steps.push({ key: `${e.event_id}`, level: "detail", icon: "ok", title: "AI 分析完成", at });
         break;
       case "artifact.drafted":
-        steps.push({ key: `${e.event_id}`, icon: "ok", level: "lawyer", title: `草稿已生成：${p.kind === "a1_workspace_file" ? p.filename : ARTIFACT_LABELS[p.kind] ?? p.filename ?? "成果"}（待复核）`, at });
+        steps.push({ key: `${e.event_id}`, icon: "ok", level: "lawyer", title: `草稿已生成：${p.kind === "a1_workspace_file" ? p.filename : ARTIFACT_LABELS[p.kind] ?? p.filename ?? "成果"}`, at });
         break;
       case "agent.outcome":
         // 原因码转中文（复核 B4-B23：不直接显示英文原因码）

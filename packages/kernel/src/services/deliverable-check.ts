@@ -78,7 +78,17 @@ const INTERNAL_PATTERNS: { re: RegExp; fix: string; status?: true }[] = [
   // 案件进展汇报（同批评分）：给客户管理层的正文里是“快照002”“材料记载，待核实”
   { re: /快照\s*\d{2,}|材料记载[，,]\s*待核实/g, fix: "改用律师的说法：写材料名称，未核实的写“材料显示……，尚待核实”" },
   { re: /\b[a-z]{2,}(?:_[a-z]{2,})+\b/g, fix: "删去工具参数名（如 amount_yuan），改写成中文说明" },
+  // V55 第三轮真实复验（m38）：意见书分几次写入，删掉“续一、续二”小标题后剩下“本部分重点为付款违约、服务水平……”孤零零接在上一条意见末尾
+  { re: /^本(?:部分|节|段)(?:重点|主要)?(?:为|是|处理|涉及)[^。；]{4,80}[。；]?$/gm, fix: "删去这句：它是分几次写入时的导语，读者看不出“本部分”指哪里" },
+  // V55 第三轮（m07）：起草时的段首标记编号进了核对清单（“答辩状回应15之后”“见回应12”），文书里没有这套编号
+  { re: /(?:答辩状|代理词|正文|见|在)\s*[“〖]?回应\s*\d{1,3}(?!\s*(?:\d|项|条|次|日|天|月|年|个|份|元|点))/g, fix: "文书里看不到这个编号：指位置时写小标题和那一段开头几个字" },
+  // V55 第三轮（m25 连续两轮）：复算表用语进了答辩书——“除以12复现”“可以按……复现”“其算术本身一致”
+  { re: /(?:除以|乘以|[×÷]|可以?按|可用)[^。；\n]{0,80}?复现|算术本身一致/g, fix: "改用律师的说法：“该数额系以……合计除以十二得出”，不写“复现”“算术本身一致”" },
+  // V55 第四轮（m25）：起草思路写进了答辩书——“答辩亦不以此另作抗辩”“答辩按剔除加班费的口径作备位计算”“算术与工资台账一致”
+  { re: /(?:答辩|本(?:答辩|文|代理意见)|正文)(?:亦|也|均|仍)?(?:不以此|按[^。；，]{2,24}口径)[^。；]{0,12}(?:抗辩|计算|处理)|作备位计算|备位(?:复核|计算|口径|赔偿金|金额)|(?<![母子分总集团市])(?:按|采用|以)公司口径|算术(?:上)?(?:与|同)[^。；]{2,12}一致/g, fix: "删去讲“答辩怎么写”的话，直接写给仲裁庭或法庭的意见：“即使……，也应按……计算，为……元”；不以某点抗辩的，不写出来" },
+  { re: /(?:本所|本公司|系统)?工作底线|必查项(?:目)?/g, fix: "这是做事的内部说法：依据栏写条文或材料，正文直接写事项（如“违约金、解除、争议解决三项”）" },
   { re: /演示数据|演示库|演示法规|SKILL\.md|rubric|quality=ok/gi, fix: "删去系统内部用语" },
+  { re: /检索命中|命中词|(?:并非|不是|排除|属于?)误报/g, fix: "删去检查过程的说法，只写核对结论（条款怎么写的、有没有问题）" },
   // 第 76 批 L 回归（审合同三卡的意见书都有）：方法里的内部叫法“本所覆盖层”、材料的“文本快照”进了给客户法务看的意见书
   // 第三轮评分（L-cr3、L-cr6）：方法改写前的说法也有“无适用的特别覆盖规则”“本次未适用本所覆盖规则”
   { re: /本所覆盖层|覆盖层|(?:本所|特别|特殊|适用的?)覆盖规则|(?:文本|材料)快照/g, fix: "改用律师的说法：本所的审查规则写“本所审查规则”（没有适用的不写）；材料写材料名称，不写“快照”" },
@@ -252,7 +262,7 @@ export function qualityScrubNote(removed: number): string | null {
 export const TRADITIONAL_RE = /[訴規條與為證據權務責實則項並對經關這說開發會後過們還裡麼從頁參數變應該歸屬區執營銷貨價額負債擔損訂購將專續簽審議]/g;
 
 /** 夹在中文之间的英文单词（如“转让方一 personal名下”）；全大写缩写（LPR、SLA）与常见外来词不报。 */
-const FOREIGN_RE = /(?<=[一-鿿])[  ]?([A-Za-z][a-z]{2,})[  ]?(?=[一-鿿])/g;
+const FOREIGN_RE = /(?<=[一-鿿])[  ]?(?:([A-Za-z][a-z]{2,})[  ]?(?=[一-鿿])|([a-z]{4,})(?=[，。；：、）]))/g;
 const FOREIGN_OK = new Set(["app", "email", "wifi", "word", "excel", "pdf", "saas", "paas", "iaas", "logo", "html", "java", "python", "linux", "windows", "android", "ios", "web", "wechat", "pos", "erp", "crm", "api", "sdk", "led", "usb", "gps", "vip", "ceo", "cfo", "cto", "coo"]);
 
 /** Markdown 残留：Word 里会原样显示成星号、井号。 */
@@ -271,6 +281,47 @@ const ARTICLE_HEADING_RE = /^\s*第\s*([0-9]{1,3}|[一二三四五六七八九�
 const CLAUSE_RE = /^\s*([0-9]{1,3})\.([0-9]{1,3})(?![.\d])/;
 
 const CN_DIGITS = "一二三四五六七八九十";
+const REQUEST_HEAD_RE = /^(?:[一二三四五六七八九十]+、|[（(][一二三四五六七八九十]+[）)]|\d+[.、．])?\s*(?:变更后的|增加的)?(?:答辩|诉讼|仲裁|反诉|反|上诉|再审|执行|保全)?(?:请求|请求事项|申请事项)\s*$/;
+/** 一项请求的样子：以动词开头、有受事。引导句、说明句、合计句都不是；有一段认不准就整节不编，宁可不编也不错位。 */
+const REQUEST_ITEM_RE = /^(?:请求|请|依法|恳请|申请|裁决|判令|判决|确认|撤销|变更|驳回|改判|准许|责令|由|对(?:被?申请人|被?答辩人|原告|被告|上诉人)[^。；]{0,12}第|冻结|查封|扣押|强制执行|认可|同意|不同意|支付|返还|赔偿)(?!如下|以下)/;
+const REQUEST_TAIL_RE = /(?:请求|事项)(?:如下|为)?\s*[。：:]?\s*$|^以上|^综上|^（|^\(/;
+const NUMBERED_RE = /^\s*(?:〖回应[^〗]*〗)?\s*(?:\d{1,2}\s*[.、．)）]|[一二三四五六七八九十]{1,3}\s*、|[（(](?:\d{1,2}|[一二三四五六七八九十]{1,3})[）)]|[①-⑳]|第[一二三四五六七八九十\d]+(?:项|[，、,]))/;
+/**
+ * 请求事项逐项编号（V55 m25：五项答辩请求五个版本都没有序号，仲裁员没法说“第几项”）：请求一节有两项以上、一项都没写序号的，由内核补“1. ”“2. ”。
+ * 引导句、说明句不编；已有任何一项写了序号的、有一段认不准是不是请求的，整节不动。段首的〖回应 N〗标记留在最前面。没有改动时返回原数组。纯函数。
+ */
+export function numberRequests<T extends { heading?: unknown; paragraphs?: unknown }>(sections: readonly T[]): T[] {
+  let changed = false;
+  const out = sections.map((s) => {
+    if (typeof s.heading !== "string" || !REQUEST_HEAD_RE.test(s.heading.trim()) || !Array.isArray(s.paragraphs)) return s;
+    const plain = (t: string): string => t.replace(/^\s*〖回应[^〗]*〗\s*/, "").trim();
+    const isItem = (t: unknown): t is string => typeof t === "string" && REQUEST_ITEM_RE.test(plain(t)) && !/[：:]\s*$/.test(t);
+    const items = s.paragraphs.filter(isItem);
+    const rest = s.paragraphs.filter((t): t is string => typeof t === "string" && t.trim() !== "" && !isItem(t) && !/[：:]\s*$/.test(t));
+    if (items.length < 2 || s.paragraphs.some((t) => typeof t === "string" && NUMBERED_RE.test(t)) || rest.some((t) => !REQUEST_TAIL_RE.test(plain(t)))) return s;
+    changed = true;
+    let n = 0;
+    return { ...s, paragraphs: s.paragraphs.map((t) => (isItem(t) ? t.replace(/^\s*(〖回应[^〗]*〗)?\s*/, (_m, mark: string | undefined) => `${mark ?? ""}${++n}. `) : t)) };
+  });
+  return changed ? out : (sections as T[]);
+}
+
+/**
+ * 文书标题另有版式打印，正文第一段又写一遍，印出来就是两个标题（第 29 轮劳动仲裁答辩书）：开头与标题相同的那一段、那个节标题去掉。
+ * 只看第一节；“（草稿）”这类括注不算差别。纯函数。
+ */
+export function dropRepeatedTitle<T extends { heading?: unknown; paragraphs?: unknown }>(title: string, sections: readonly T[]): T[] {
+  const bare = (t: unknown): string => (typeof t === "string" ? t.replace(/[（(](?:草稿|初稿|内部稿|待律师定稿)[^）)]*[）)]|[\s《》]/g, "") : "");
+  const name = bare(title);
+  const first = sections[0];
+  if (!name || !first) return sections as T[];
+  const ps = first.paragraphs;
+  const inBody = Array.isArray(ps) && bare(ps[0]) === name;
+  const inHead = bare(first.heading) === name;
+  if (!inBody && !inHead) return sections as T[];
+  return [{ ...first, ...(inHead ? { heading: "" } : {}), ...(inBody ? { paragraphs: (ps as unknown[]).slice(1) } : {}) }, ...sections.slice(1)];
+}
+
 /** “一、”“十二、”这类中文序号的值（1～99）；不是返回 null。纯函数。 */
 function cnOrdinal(s: string): number | null {
   const m = /^\s*([一二三四五六七八九十]{1,3})、/.exec(s);
@@ -428,8 +479,9 @@ export function checkDeliverable(title: string, sections: readonly DeliverableSe
     }
     FOREIGN_RE.lastIndex = 0;
     for (const m of p.text.matchAll(FOREIGN_RE)) {
-      if (FOREIGN_OK.has(m[1]!.toLowerCase())) continue;
-      push({ kind: "foreign_word", where: p.where, text: snippet(p.text, m.index!, m[0].length), fix: `正文夹杂英文“${m[1]}”：改成中文` });
+      const word = (m[1] ?? m[2])!;
+      if (FOREIGN_OK.has(word.toLowerCase())) continue;
+      push({ kind: "foreign_word", where: p.where, text: snippet(p.text, m.index!, m[0].length), fix: `正文夹杂英文“${word}”：改成中文` });
     }
     TRADITIONAL_RE.lastIndex = 0;
     const trad = [...new Set([...p.text.matchAll(TRADITIONAL_RE)].map((m) => m[0]))];
@@ -450,6 +502,7 @@ export function checkDeliverable(title: string, sections: readonly DeliverableSe
   else if (isOutward(title)) for (const i of outwardIssues(paras)) push(i);
   // 要递交法院、仲裁机构或发给对方的文书：正文不留给律师的标记（V16 第 41 批，工作准则第 5 条）
   if (isFiledOrSent(title)) for (const i of noteToLawyerIssues(paras)) push(i);
+  for (const i of catalogIssues(title, paras)) push(i);
   // 第 76 批 L 回归（m25-L-1、m25-L-2 答辩书）：方法写给助手的工作边界（“补证只针对真实既存的材料”“不倒签”）被写成了文书里的自我声明
   // （“并将在实际完成后提交真实形成的……记录”“依法补正并另行提交实际形成的书面材料”）
   if (isFiledOrSent(title)) {
@@ -583,6 +636,43 @@ const NOTE_TO_LAWYER_RES: RegExp[] = [
 // 第 76 批第四轮重跑评分：“已决定立即按真实日期补正通知……”（m25-L-1）、“按照实际办理日期落实工会通知”（m25-L-2 答辩书与证据目录）——
 // 方法“是否现在就按真实日期补正”的工作要求换了说法进文书
 const SELF_DECLARE_RE = /(?:真实|实际)形成的[^。；，]{0,12}(?:材料|记录|文件|证据|凭证)|(?:不会?|并非|不予|绝不|没有)倒签|真实既存的|按(?:照)?(?:真实|实际)(?:办理|签署)?(?:的)?日期[^。；，]{0,4}?(?:补正|落实|补办|补签|出具|形成|通知)/;
+
+/** 证据目录随文书递交：单元格里给律师的待办（V55 真实复验起诉状：“补充银行流水、发票及认证抵扣资料”“核对来函原件是否另附……”）。整张表只报一条，列出前几处。 */
+const CATALOG_TODO_RE = /(?:^|[；;。，,]\s*)(?:[^；;。，,]{0,16}待(?:核|补|查)[^；;。]{0,6}|(?:补充(?!协议|合同|约定|条款|说明|鉴定|意见|证据)|补齐|核对(?!单|函|表|记录)|核实|调取|催要|保留(?!条款|所有权)|联系(?!单|函|人|方式)|落实|另行(?!约定|签订|签署|支付|通知))[^；;。]{2,40})/g;
+/** 目录里告诉对方“我们不交什么、为什么只交这一段”（V55 真实复验劳动仲裁答辩：“仅提交第4.7条原文……不提交前言、其他条款或内部比对附页”），或带着案卷里的文件名。 */
+const CATALOG_FILE_RE = /(?<![A-Za-z\d])\d{2}[-_－](?!\d{1,2}(?:\D|$))[^《》；;。，,\s]{2,40}|[^《》；;。，,\s]{2,30}\.(?:docx?|xlsx?|pdf)/g;
+const CATALOG_INNER_RE = new RegExp(`(?<![告人方司])(?:不|暂不|不宜|无需|避免)(?:予)?(?:提交|出示|附(?!件|录)|列入|披露|主动)[^；;。]{0,30}|(?:仅|只)(?:提交|交|附|出示)[^；;。]{2,40}|内部(?:整理|比对|核对|附页|说明)[^；;。]{0,20}|${CATALOG_FILE_RE.source}`, "g");
+function catalogIssues(title: string, paras: readonly Para[]): DeliverableIssue[] {
+  if (!/证据(?:目录|清单)/.test(title) || /核对|内部|底稿|分析/.test(title)) return [];
+  const hits: { where: string; text: string }[] = [];
+  for (const p of paras)
+    p.cells?.forEach((c, i) => {
+      if (/名称|证明|来源/.test(p.columns?.[i] ?? "")) return;
+      for (const m of c.matchAll(CATALOG_TODO_RE)) hits.push({ where: p.where, text: m[0].replace(/^[；;。，,\s]+/, "") });
+    });
+  const inner = paras.flatMap((p) => (p.cells ?? []).flatMap((c, i) => [...c.matchAll(/名称|证明|内容/.test(p.columns?.[i] ?? "") ? CATALOG_FILE_RE : CATALOG_INNER_RE)].map((m) => ({ where: p.where, text: m[0] }))));
+  const told: DeliverableIssue[] =
+    inner.length === 0
+      ? []
+      : [
+          {
+            kind: "note_to_lawyer",
+            where: inner[0]!.where,
+            text: inner.slice(0, 3).map((h) => `“${h.text.slice(0, 36)}”`).join("、"),
+            fix: "证据目录会送到对方手里：删掉“只交哪几页、不交什么”的说明和案卷里的文件名。拟交的范围写进证据名称（如“《员工手册》第5.3条”），为什么只交这部分写进《提交前核对清单》",
+          },
+        ];
+  if (hits.length === 0) return told;
+  return [
+    ...told,
+    {
+      kind: "note_to_lawyer",
+      where: hits[0]!.where,
+      text: `${hits.slice(0, 3).map((h) => `“${h.text.slice(0, 24)}”`).join("、")}${hits.length > 3 ? `等 ${hits.length} 处` : ""}`,
+      fix: "证据目录随文书递交法院：目录里只写提交时的状态（原件 / 复印件、几份几页，材料看不出的写【待填】），待核对、待补充的事移到《提交前核对清单》",
+    },
+  ];
+}
 
 function noteToLawyerIssues(paras: readonly Para[]): DeliverableIssue[] {
   const out: DeliverableIssue[] = [];
@@ -877,4 +967,43 @@ export function tableSumIssues(sections: readonly DeliverableSection[]): Deliver
     }
   });
   return out;
+}
+
+/**
+ * 修改轮之后由系统再核一遍的文字毛病（V55 m07：补写的一句里夹着“evidence”，同一段同一句话说了两遍，交付前检查当时报不到、之后也没人再看）：
+ * 夹杂的英文单词、改写后没删干净的重复。材料里本来就有的英文（产品名、账号名）不算。
+ * 重复一律只作提示、由复核人看：义务条款、决议条款只差一个主体或对象，本来就长得像，当成确定错误去删会丢掉一项义务。首字母大写的英文多半是产品、标准的名称，也只作提示。
+ */
+export function leftoverWording(title: string, sections: readonly DeliverableSection[], inSources: (word: string) => boolean): { where: string; text: string; problem: string; fix: string; judge?: boolean }[] {
+  return checkDeliverable(title, sections)
+    .issues.filter((i) => i.kind === "repeat" || i.kind === "foreign_word")
+    .flatMap((i) => {
+      if (i.kind === "repeat") return [{ where: i.where, text: i.text, problem: `“${i.text}”与前面一句说的是同一件事，改写后原句没有删干净`, fix: `${i.fix}。两句只差主体、对象或事项的（“不得向第三方披露”与“不得向关联方披露”），是两件事，都留下`, judge: true }];
+      const word = /“([A-Za-z]+)”/.exec(i.fix)?.[1] ?? "";
+      return word && !inSources(word) ? [{ where: i.where, text: i.text, problem: `正文里夹着英文“${word}”（“${i.text}”）`, fix: "改成对应的中文；确是专有名称的，写明是什么的名称", ...(/[A-Z]/.test(word) ? { judge: true } : {}) }] : [];
+    });
+}
+
+/**
+ * 月均工资没写期间（V55 真实任务 m25）：答辩书与测算表写了月平均工资的数，从头到尾没有写是哪几个月的平均，
+ * 期间取错（按未休年度而不是按离职前十二个月）律师也看不出来。整份文书有一处写明起止月份就不报。
+ */
+const MONTH_RANGE = /\d{4}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?\s*(?:起|份)?\s*(?:至|到|—|–|-|～|~)\s*(?:\d{4}\s*年\s*)?\d{1,2}\s*月|\d{4}\s*年\s*\d{1,2}\s*(?:至|到|—|–|-|～|~)\s*\d{1,2}\s*月|\d{4}[-.\/]\d{1,2}\s*(?:至|到|—|–|～|~)\s*\d{4}[-.\/]\d{1,2}/;
+const MONTHLY_AVG = /(?:月(?:平)?均工资|月平均工资|平均月工资|平均工资)[^。；\n]{0,24}?\d[\d,]{3,}(?:\.\d{1,2})?\s*元/;
+/** 社会平均工资、封顶基数：不是本人的工资，没有“哪十二个月”可写。 */
+const PUBLIC_WAGE = /(?:当地|本市|本省|本区|全市|全省|全国|社会|在岗|城镇|全口径|就业人员|职工|[省市]\s*\d{4}\s*年)[^。；]{0,16}平均工资|三倍|封顶/;
+/** 别人主张的数：没写期间是他的事。 */
+const CLAIMED_WAGE = /(?:对方|被?申请人|原告|被告|员工|劳动者|公司|单位)[^。；]{0,6}(?:主张|称|认为|自述|陈述)/;
+const LABOR_DOC = /经济补偿|赔偿金|未休年休假|加班工资|加班费|劳动合同|用人单位|日工资/;
+export function wagePeriodIssue(texts: readonly { where: string; text: string }[]): { where: string; text: string; problem: string; fix: string } | null {
+  if (!texts.some((t) => LABOR_DOC.test(t.text)) || texts.some((t) => /误工(?:费|损失)|交通事故/.test(t.text))) return null;
+  // 按句看：同一段里对方主张一句、我方算出来一句
+  const hit = texts.flatMap((t) => t.text.split(/(?<=[。；\n])/).map((x) => ({ where: t.where, text: x }))).find((t) => MONTHLY_AVG.test(t.text) && !PUBLIC_WAGE.test(t.text) && !CLAIMED_WAGE.test(t.text));
+  if (!hit || texts.some((t) => (/工资|收入/.test(t.text) && MONTH_RANGE.test(t.text)) || /(?:解除|终止|离职|辞退|支付)[^。；]{0,8}?前的?\s*(?:12|十二)\s*个月/.test(t.text))) return null;
+  return {
+    where: hit.where,
+    text: MONTHLY_AVG.exec(hit.text)![0],
+    problem: "写了月均工资的数，整份文件没有写明是哪几个月的平均",
+    fix: "写明起止月份并核对期间：经济补偿、赔偿金按解除或终止前十二个月，未休年休假工资按支付前（离职的为离职前）十二个月并剔除加班工资，不按未休的那一年度",
+  };
 }

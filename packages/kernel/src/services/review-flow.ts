@@ -24,6 +24,7 @@ import { canonicalJson, verifyBytes, type DeviceCertificate } from "@zr-legal/ke
 import type { SyncRow } from "@zr-legal/sync";
 import type { KernelDb } from "../db.ts";
 import type { KernelKeyContext } from "../devices.ts";
+import { certInDirectory } from "../device-directory.ts";
 import { certVerifying, verifyCertSignature } from "../ledger-signer.ts";
 import { chainView, hasChain, revokedAtOf, roleAtHeads, type ChainView } from "../member-log.ts";
 
@@ -143,14 +144,15 @@ export function writeReviewEvent(
 }
 
 /** 设备证书核验（律所根签发、设备编号与成员对得上）。 */
-function certOk(deps: FlowDeps, certJson: unknown, deviceId: string, member: string): DeviceCertificate | null {
+export function certOk(deps: FlowDeps, certJson: unknown, deviceId: string, member: string): DeviceCertificate | null {
   const c = parseJson<DeviceCertificate>(certJson);
   if (!c || c.deviceId !== deviceId || c.memberId !== member) return null;
-  return verifyCertSignature(c, deps.keyctx.firm.rootPublicKeyPem) ? c : null;
+  // V55 G0⑧：只验律所根的签名不够（持根私钥的人能离线签一张冒充他人的证书）——还须是进过设备目录的设备
+  return verifyCertSignature(c, deps.keyctx.firm.rootPublicKeyPem) && certInDirectory(deps.db, deps.tenantId, c) ? c : null;
 }
 
 /** 签名时刻之前设备已被吊销 → 不算。 */
-function revokedBefore(db: KernelDb, deviceId: string, at: string): boolean {
+export function revokedBefore(db: KernelDb, deviceId: string, at: string): boolean {
   const r = revokedAtOf(db, deviceId);
   return !!r && Date.parse(r) <= Date.parse(at);
 }
@@ -199,8 +201,9 @@ function signerCert(deps: FlowDeps, deviceId: string, data: Uint8Array, signatur
   const dev = db.get<{ cert_json: string }>(`SELECT cert_json FROM devices WHERE device_id = ?`, [deviceId]);
   const cur = parseJson<DeviceCertificate>(dev?.cert_json ?? null);
   const root = deps.keyctx.firm.rootPublicKeyPem;
-  if (cur && cur.deviceId === deviceId && verifyCertSignature(cur, root) && verifyBytes(cur.signPublicKeyPem, data, signature)) return cur;
-  return certVerifying(db, deviceId, cur, root, data, signature, witnessSeq);
+  if (cur && cur.deviceId === deviceId && verifyCertSignature(cur, root) && verifyBytes(cur.signPublicKeyPem, data, signature)) return certInDirectory(db, deps.tenantId, cur) ? cur : null;
+  const old = certVerifying(db, deviceId, cur, root, data, signature, witnessSeq);
+  return old && certInDirectory(db, deps.tenantId, old) ? old : null;
 }
 
 /** 已发出登记行的签名（不看批准是否有效）。 */
@@ -226,13 +229,13 @@ export function verifyDeliveryRow(deps: FlowDeps, row: Record<string, unknown>):
   return { ok: true, p };
 }
 
-type Verdict = "ok" | "pending" | { invalid: string };
+export type Verdict = "ok" | "pending" | { invalid: string };
 
 /**
  * 作者在签名时刻的资格：有链的按签名里的链头（因果过去）判断；作者此刻已不具备资格、且决定他现在角色的链上事件写于签名之前 → 不算。
  * 没有链的团队事项（未锚定的旧事项）按本机成员行。
  */
-function authorized(deps: FlowDeps, matterId: string, view: ChainView | null, user: string, heads: readonly string[] | null, at: string, allowed: ReadonlySet<string>): Verdict {
+export function authorized(deps: FlowDeps, matterId: string, view: ChainView | null, user: string, heads: readonly string[] | null, at: string, allowed: ReadonlySet<string>): Verdict {
   if (!view) {
     const role = deps.db.get<{ matter_role: string }>(`SELECT matter_role FROM matter_members WHERE matter_id = ? AND user_id = ? AND removed_at IS NULL`, [matterId, user])?.matter_role ?? null;
     return role && allowed.has(role) ? "ok" : { invalid: `role:${role ?? "none"}` };
@@ -286,6 +289,8 @@ export interface ReviewFlow {
   status: "draft" | "pending_review" | "approved" | "issued" | null;
   submitted_by: string | null;
   submitted_at: string | null;
+  /** 送签发时写的一句话 */
+  submit_note: string | null;
   assignee_id: string | null;
   approved_by: string | null;
   approved_at: string | null;
@@ -321,7 +326,7 @@ const cmp = (a: Item, b: Item) => (a.seq ?? Number.MAX_SAFE_INTEGER) - (b.seq ??
 export function deriveReviewFlow(deps: FlowDeps, art: { artifact_version_id: string; matter_id: string; sha256: string }): ReviewFlow {
   const { db } = deps;
   const view = hasChain(db, art.matter_id) ? chainView(deps, art.matter_id) : null;
-  const out: ReviewFlow = { status: null, submitted_by: null, submitted_at: null, assignee_id: null, approved_by: null, approved_at: null, returned_by: null, returned_at: null, return_note: null, withdrawn_by: null, sent_by: null, sent_at: null, invalid: [], pending: 0, any: false, max_seq: 0 };
+  const out: ReviewFlow = { status: null, submitted_by: null, submitted_at: null, submit_note: null, assignee_id: null, approved_by: null, approved_at: null, returned_by: null, returned_at: null, return_note: null, withdrawn_by: null, sent_by: null, sent_at: null, invalid: [], pending: 0, any: false, max_seq: 0 };
   /** 等链事件到齐的记录的序号（下一条序号要避开它们）。 */
   const pendingSeqs: number[] = [];
   const items: Item[] = [];
@@ -439,6 +444,7 @@ export function deriveReviewFlow(deps: FlowDeps, art: { artifact_version_id: str
   if (last) {
     out.submitted_by = last.author;
     out.submitted_at = last.at;
+    out.submit_note = last.note ?? null;
     out.assignee_id = last.assignee ?? null;
     for (const a of win) if (a.kind === "assign") out.assignee_id = a.assignee ?? out.assignee_id;
   }

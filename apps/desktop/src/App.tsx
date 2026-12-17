@@ -4,6 +4,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { isModKey } from "./lib/platform.ts";
+import { timeTarget, useWorkTime } from "./lib/work-timer.ts";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { account, api, members, onKernelEvent, recovery, updates, type UpdateStatus } from "./api.ts";
@@ -13,16 +14,21 @@ import { Home } from "./pages/Home.tsx";
 import { MattersPage } from "./pages/Matters.tsx";
 import { MatterPage } from "./pages/Matter.tsx";
 import { RunView } from "./pages/RunView.tsx";
+import { DocPage } from "./pages/Doc.tsx";
+import { parseDocTarget, type DocTarget } from "./lib/doc-page.ts";
 import { ReviewPage } from "./pages/Review.tsx";
+import { SignoffPage } from "./pages/Signoff.tsx";
+import { ExternalExportPage } from "./pages/ExternalExport.tsx";
 import { bootRetryDelay } from "./lib/boot-gate.ts";
 import { localDay, recoveryReminder, reminderSnoozed } from "./lib/recovery-reminder.ts";
 import { DeliverablesPage } from "./pages/Deliverables.tsx";
 import { MethodsPage } from "./pages/Methods.tsx";
+import { LearnedPage } from "./pages/Learned.tsx";
+import { LibraryPage } from "./pages/Library.tsx";
 import { ConnectionsPage } from "./pages/Connections.tsx";
 import { ChatPage } from "./pages/Chat.tsx";
 import { OfficePage, isOfficeMode } from "./pages/Office.tsx";
 import type { OfficeMode } from "./api.ts";
-import { NotOpenPage } from "./pages/NotOpen.tsx";
 import { RemindersPage } from "./pages/Reminders.tsx";
 import { ActivatePage, JoinFirmCheck } from "./pages/Activate.tsx";
 import { WelcomePage } from "./pages/Welcome.tsx";
@@ -103,13 +109,17 @@ export function settingsTabOf(a: string | undefined): SettingsTab {
 export type Route =
   | { page: "home"; matterId?: string; startScenario?: string }
   | { page: "matters" }
-  | { page: "matter"; matterId: string }
+  | { page: "matter"; matterId: string; tab?: string; sub?: string }
   | { page: "run"; runId: string; matterId: string }
   | { page: "review"; artifactId: string }
+  | { page: "doc"; target: DocTarget }
+  | { page: "signoff"; artifactId: string }
+  | { page: "export"; artifactId: string }
   | { page: "deliverables" }
-  | { page: "methods" }
+  | { page: "methods"; source?: "mine" | "team" | "firm" }
+  | { page: "learned"; sub?: string }
+  | { page: "library"; libraryId?: string }
   | { page: "reminders"; newForMatter?: string }
-  | { page: "inbox" }
   | { page: "connections"; tab: SettingsTab }
   | { page: "chat"; conversationId?: string }
   | { page: "office"; mode?: OfficeMode; jobId?: string }
@@ -117,7 +127,7 @@ export type Route =
 
 export function parseHash(hash: string): Route {
   const h = hash.replace(/^#\/?/, "");
-  const [page, a, b] = h.split("/").map((x) => decodeURIComponent(x));
+  const [page, a, b, c] = h.split("/").map((x) => decodeURIComponent(x));
   switch (page) {
     case "new":
       return a ? { page: "home", matterId: a } : { page: "home" };
@@ -128,23 +138,33 @@ export function parseHash(hash: string): Route {
     case "matters":
       return { page: "matters" };
     case "matter":
-      return a ? { page: "matter", matterId: a } : { page: "matters" };
+      // #/matter/<事项>/<页签>/<那一项>：首页、期限、签发页直接跳到争点的某一项、期限的某一次送达
+      return a ? { page: "matter", matterId: a, ...(b ? { tab: b } : {}), ...(c ? { sub: c } : {}) } : { page: "matters" };
     case "run":
       return a && b ? { page: "run", runId: a, matterId: b } : { page: "home" };
     case "review":
       return a ? { page: "review", artifactId: a } : { page: "deliverables" };
+    case "doc":
+      return a ? { page: "doc", target: parseDocTarget(a) } : { page: "deliverables" };
+    case "signoff":
+      return a ? { page: "signoff", artifactId: a } : { page: "deliverables" };
+    case "export":
+      return a ? { page: "export", artifactId: a } : { page: "deliverables" };
     case "deliverables":
       return { page: "deliverables" };
     case "methods":
-      return { page: "methods" };
+      return a === "mine" || a === "team" || a === "firm" ? { page: "methods", source: a } : { page: "methods" };
+    // V55：#/learned、#/learned/points、#/learned/<某一条>；#/library/<知识库>
+    case "learned":
+      return a ? { page: "learned", sub: a } : { page: "learned" };
+    case "library":
+      return a ? { page: "library", libraryId: a } : { page: "library" };
     // 独立的“看板”页已撤（V18 第 43 批）：内容与事项页“概览”相同；旧地址落到事项列表
     case "boards":
       return { page: "matters" };
     case "reminders":
       // #/reminders/new/<事项>：打开设提醒表单并选好该事项（事项头“设提醒”）
       return a === "new" && b ? { page: "reminders", newForMatter: b } : { page: "reminders" };
-    case "inbox":
-      return { page: "inbox" };
     case "connections":
       // 旧链接兼容见 settingsTabOf（device → 备份与安全，sources / data → 数据去向，policy → 管理）
       return { page: "connections", tab: settingsTabOf(a) };
@@ -230,6 +250,7 @@ export function App() {
   useEffect(loadBoot, []);
   // 恢复与备份的提醒（第 14 批；第二轮复核 R2B-05）：缺恢复包、缺备份位置只在首页与事项页提醒；备份失败、多日未成功在各页都提醒
   const [reminder, setReminder] = useState<ReturnType<typeof recoveryReminder>>(null);
+  const [firmRootDue, setFirmRootDue] = useState(false);
   const [snoozedUntil, setSnoozedUntil] = useState<string | null>(null);
   const snooze = () => {
     const until = localDay(1);
@@ -387,6 +408,7 @@ export function App() {
       setUpdateDismissed(false);
     });
   }, []);
+  useWorkTime(timeTarget(route as unknown as { page: string }));
   const routeKey = route.page === "run" ? `run:${route.runId}` : route.page === "matter" ? `matter:${route.matterId}` : route.page;
   if (boot === null) {
     return (
@@ -447,7 +469,7 @@ export function App() {
       <Sidebar route={route} />
       <div className="shell-main">
         {kernelNotice && <div className={`banner ${kernelNotice.status === "stopped" ? "banner-red" : "banner-orange"} kernel-banner`}>{kernelNotice.message ?? "后台服务正在恢复…"}</div>}
-        {update && !updateDismissed && route.page !== "run" && route.page !== "review" && <UpdateBanner status={update} onDismiss={() => setUpdateDismissed(true)} />}
+        {update && !updateDismissed && route.page !== "run" && route.page !== "review" && route.page !== "doc" && <UpdateBanner status={update} onDismiss={() => setUpdateDismissed(true)} />}
         {revokedPersonal && (
           <div className="banner banner-orange" role="status">
             这台电脑已从账号移除。你在这台电脑上还有{[revokedPersonal.writing_prefs ? "写作偏好" : "", revokedPersonal.qa_conversations > 0 ? `${revokedPersonal.qa_conversations} 个问答` : ""].filter(Boolean).join("和")}，要清除吗？事项材料与成果按律所制度处理，这里不删。{" "}
@@ -472,10 +494,10 @@ export function App() {
             这台电脑是从备份恢复的（{fmtDate(boot.restoredAt)}）。如果原来那台电脑丢了或被偷，请马上告诉律所管理员：当前版本不能单独停用原电脑，管理员会为你重新办理入组。
           </div>
         )}
-        {reminder && route.page !== "welcome" && !reminderSnoozed(reminder, snoozedUntil, localDay()) && (reminder.everywhere ? route.page !== "run" && route.page !== "review" : route.page === "home" || route.page === "matters") && (
+        {reminder && route.page !== "welcome" && !reminderSnoozed(reminder, snoozedUntil, localDay()) && (reminder.everywhere ? route.page !== "run" && route.page !== "review" && route.page !== "doc" : route.page === "home" || route.page === "matters") && (
           // 第 47 批：主区顶部居中的提示胶囊（Kimi 首页顶部胶囊同位），不再是整宽黄条
           <div className={`top-notice ${reminder.tone === "red" ? "tone-red" : "tone-orange"}`} role="status">
-            <span className="top-notice-text">{reminder.text}</span>
+            <span className="top-notice-text">{reminder.text}{firmRootDue && reminder.kind === "package" ? "全所也没法再确认新电脑。" : ""}</span>
             <button
               className="btn-link"
               onClick={() => {
@@ -496,7 +518,8 @@ export function App() {
         )}
         <div id={SHELL_NOTICE_SLOT} className="shell-notice-slot" />
         {/* 第 74 批 FX9（M2，设计评分第二轮）：持有律所根的电脑还没备份——首次进入首页时一枚提示胶囊（不弹窗、不挡操作；侧栏与团队页另有常显提醒） */}
-        <FirmRootHomeNotice onHome={route.page === "home"} />
+        {/* 缺恢复包时上面那一条已经说了，导出一份两样都解决，不再摆第二条 */}
+        <FirmRootHomeNotice onHome={route.page === "home"} merged={reminder?.kind === "package" && !reminderSnoozed(reminder, snoozedUntil, localDay())} onDue={setFirmRootDue} />
         <ErrorBoundary key={routeKey} routeLabel={route.page}>
           <Page route={route} />
         </ErrorBoundary>
@@ -617,16 +640,26 @@ function Page({ route }: { route: Route }) {
     case "matters":
       return <MattersPage />;
     case "matter":
-      return <MatterPage matterId={route.matterId} />;
+      return <MatterPage matterId={route.matterId} {...(route.tab ? { tab: route.tab } : {})} {...(route.sub ? { sub: route.sub } : {})} />;
     case "run":
       return <RunView key={route.runId} runId={route.runId} matterId={route.matterId} />;
+    case "doc":
+      return <DocPage target={route.target} />;
     case "review":
       // key：换一份成果即重建页面，上一份的勾选不带到下一份（复核 A-13）
       return <ReviewPage key={route.artifactId} artifactId={route.artifactId} />;
+    case "signoff":
+      return <SignoffPage key={route.artifactId} artifactId={route.artifactId} />;
+    case "export":
+      return <ExternalExportPage key={route.artifactId} artifactId={route.artifactId} />;
     case "deliverables":
       return <DeliverablesPage />;
     case "methods":
-      return <MethodsPage />;
+      return <MethodsPage {...(route.source ? { source: route.source } : {})} />;
+    case "learned":
+      return <LearnedPage key={route.sub ?? ""} {...(route.sub ? { sub: route.sub } : {})} />;
+    case "library":
+      return <LibraryPage {...(route.libraryId ? { matterId: route.libraryId } : {})} />;
     case "connections":
       return <ConnectionsPage tab={route.tab} />;
     case "chat":
@@ -637,7 +670,5 @@ function Page({ route }: { route: Route }) {
       return <RemindersPage {...(route.newForMatter ? { newForMatter: route.newForMatter } : {})} />;
     case "welcome":
       return <WelcomePage />;
-    case "inbox":
-      return <NotOpenPage title="收件区" phase="" lines={["收件区即将推出：手机和工作群发来的文件先放这里，再归入事项。"]} />;
   }
 }

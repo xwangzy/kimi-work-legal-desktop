@@ -22,7 +22,7 @@ test("任务名：场景卡发起的用卡名；自由描述的用描述前 30 �
 
 test("任务名接到各处：执行页、侧栏“任务”分组（第 47 批接替首页“继续工作”）、看板、事项 AI 记录、搜索、发起时把卡名交给内核", () => {
   assert.match(read("../src/pages/RunView.tsx"), /function runTitle\(run: any\): string \{\s*return runName\(run\);/);
-  assert.match(read("../src/components/Sidebar.tsx"), /\{runName\(r\)\}\s*<\/button>/);
+  assert.match(read("../src/components/Sidebar.tsx"), /\{runName\(r\)\}[\s\S]{0,400}?r\.matter_title\}<\/span>\}\s*<\/button>/);
   assert.match(read("../src/pages/Boards.tsx"), /\{runName\(r, 20\)\}/);
   assert.match(read("../src/pages/Matter.tsx"), /r\.title \? r\.title :/);
   assert.match(read("../src/lib/search.ts"), /title: x\.title \? x\.title :/);
@@ -211,7 +211,7 @@ test("场景卡（评审 S2 §3）：律师函字段键与方法参数 letter_ty
   assert.ok(card("appeal").fields.some((f) => f.key === "domicile"));
   assert.ok(card("enforcement").fields.some((f) => f.key === "due_on"));
   assert.deepEqual(getsPlain(card("casefile")), ["证据目录", "事实时间轴", "争点证据矩阵（框架）", "补证清单"], "你得到什么不写扩展名");
-  assert.match(read("../src/pages/Home.tsx"), /key=\{starting\.card\.id\}/, "换卡时重新挂载，上一张卡的字段不带过去");
+  assert.match(read("../src/pages/Home.tsx"), /key=\{`\$\{starting\.method\?\.id \?\? ""\}\$\{starting\.card\.id\}`\}/, "换卡时重新挂载，上一张卡的字段不带过去");
 });
 
 test("弹窗里再弹两步确认时，Esc 只关最上面一个（结案与删除、当事人名单、期限提醒都在弹窗里用长说明确认）", () => {

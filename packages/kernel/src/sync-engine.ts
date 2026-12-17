@@ -17,7 +17,7 @@
  * 段体（按事项密钥加密）内另附 `_relay_blob` 行——引用的每个密文块的封装摘要、大小与切块摘要，供接收方取块与核对
  * （块在中继上按**密文**摘要寻址，明文内容摘要只在加密的段体里）；事项没有新内容时不出段（总是附带的用户、设备等行另按摘要比对）。
  */
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { canonicalJson, signSyncWith, unwrapMatterKey, verifyBytes, type DeviceCertificate } from "@zr-legal/keys";
@@ -47,6 +47,7 @@ import {
 import { importTokenRows, markTokensExported, resetTokenExport, TOKEN_ALWAYS_TABLES, TOKEN_KEY_TABLE, TOKEN_ROW_TABLE, PARTY_TABLE, tokenExportRows } from "./egress/matter-token-sync.ts";
 import { importShareBasisRows, SHARE_BASIS_TABLE, shareBasisExportRows } from "./services/share-basis.ts";
 import { REVIEW_SYNC_TABLES, applyReviewRow, collectReviewRows, reconcileArtifactStatus } from "./services/review-flow.ts";
+import { WORK_RECORD_TABLE, applyWorkRecord, collectWorkRecords } from "./services/work-records.ts";
 import { FACT_TABLE, factExportRows, factsBackfilled, importFactRows, markFactsBackfilled, resetFactBackfill } from "./services/fact-sync.ts";
 import {
   MATERIAL_REMOVAL_TABLE,
@@ -59,6 +60,8 @@ import {
   materialRemovalExportRows,
   type QuarantinedStorage,
 } from "./services/material-removal.ts";
+import { isDirectoryStamp } from "@zr-legal/firm-trust";
+import { certInDirectory, directoryGated, directoryNewerThan, noteDirectoryStamp, noteUnlistedDevice, ownStamp, wrappableDevices } from "./device-directory.ts";
 import { AUTH_COLUMNS, AUTH_RECORD_TABLE, applyCurrentAuthorization, authorizationExportRows, authorizationGoverned, importAuthorizationRows } from "./services/authorization-sync.ts";
 
 export interface SyncDeps {
@@ -235,7 +238,7 @@ function collectRows(deps: SyncDeps, matterId: string, deviceId: string, lamport
   )) {
     push("run_events", String((r as any).event_id), r as Record<string, unknown>);
   }
-  for (const r of db.all(`SELECT * FROM artifact_versions WHERE matter_id = ? AND created_at > ?`, [matterId, w])) push("artifact_versions", (r as any).artifact_version_id, r as Record<string, unknown>);
+  for (const r of db.all(`SELECT * FROM artifact_versions WHERE matter_id = ? AND created_at > ? AND artifact_version_id NOT IN (SELECT artifact_version_id FROM held_artifacts)`, [matterId, w])) push("artifact_versions", (r as any).artifact_version_id, r as Record<string, unknown>);
   for (const r of db.all(
     `SELECT a.* FROM approvals a JOIN artifact_versions av ON av.artifact_version_id = a.artifact_version_id WHERE av.matter_id = ? AND a.created_at > ?`,
     [matterId, w],
@@ -256,6 +259,8 @@ function collectRows(deps: SyncDeps, matterId: string, deviceId: string, lamport
   for (const r of db.all(`SELECT * FROM im_bindings WHERE tenant_id = ?`, [tenantId])) push("im_bindings", `${(r as any).platform}|${(r as any).im_user_id}`, r as Record<string, unknown>);
   // 第 74 批（D-327、F-5）：复核事件、对外发出登记（元数据）、引用确认、论点确认、材料用途——规则见 services/review-flow.ts
   collectReviewRows(db, matterId, w, push);
+  // V55：意见、段落与主张的对应、争点、期限、待办指派、签发逐条确认等事项记录（设备签名、只追加）——规则见 services/work-records.ts
+  collectWorkRecords(db, matterId, w, push);
   // 第 76 批（U-8）：律师移除材料的记录——同事电脑收到后按本机移除同一处理（services/material-removal.ts）；
   // 只发本机成员做的移除（R4-04：收下的同事的移除不转发，否则收方看到的是“别人替他移除”）
   for (const r of materialRemovalExportRows(db, matterId, w, deps.keyctx.device.cert.memberId)) push(MATERIAL_REMOVAL_TABLE, String(r.document_version_id), r);
@@ -269,7 +274,7 @@ export const RELAY_PART_BLOB_BYTES = 1024 * 1024 * 1024;
 
 export function syncExport(
   deps: SyncDeps,
-  args: { shareDir: string; matterId?: string; medium?: "folder" | "relay"; partBytes?: number; partBlobBytes?: number; relayJoinedAt?: (matterId: string) => string | null; relayFullResend?: (matterId: string) => boolean },
+  args: { shareDir: string; matterId?: string; medium?: "folder" | "relay"; partBytes?: number; partBlobBytes?: number; relayJoinedAt?: (matterId: string) => string | null; relayFullResend?: (matterId: string) => boolean; skipMatter?: (matterId: string) => boolean },
 ): SyncExportResult {
   const relay = args.medium === "relay";
   const stateTable = relay ? "relay_export_state" : "sync_state";
@@ -306,6 +311,8 @@ export function syncExport(
       result.skippedPersonal.push(m.matter_id);
       continue;
     }
+    // V55 §8：本人在这个事项里只能看，中继不收本机的段——不出段，水位不动
+    if (args.skipMatter?.(m.matter_id)) continue;
     // 成员链（第 12 批）：没有起点的存量事项由锚定者锚定；有链的做自动处置（吊销标记、补轮换），告警随之重写
     const chainErr = prepareChain(deps, m.matter_id);
     if (chainErr) result.chainErrors.push(`${m.matter_id}：${chainErr}`);
@@ -500,6 +507,7 @@ export function syncExport(
           event_count: partRows.length,
           created_at: nowIso(),
           device_cert_json: deviceCertJson,
+          ...ownStamp(db, tenantId),
         },
         keyRows,
         rows: partRows,
@@ -587,6 +595,21 @@ export function prepareChain(deps: SyncDeps, matterId: string): string | null {
   return maintain(deps, matterId);
 }
 
+/** V55 G0⑧：设备目录摄取之后，各团队事项的成员链按新目录重算一次（待定的生效、告警解除或留下）。 */
+export function reevaluateChains(deps: SyncDeps): void {
+  for (const { matter_id } of deps.db.all<{ matter_id: string }>(`SELECT matter_id FROM member_chain WHERE root_id IS NOT NULL`, [])) {
+    try {
+      deps.db.tx(() => {
+        const view = chainView(deps, matter_id);
+        applyProjection(deps, matter_id, view);
+        refreshChainAlerts(deps, matter_id, chainHealth(deps, matter_id, view));
+      });
+    } catch {
+      // 一个事项算不成不影响其他事项；下一次导出时的自动处置会再算
+    }
+  }
+}
+
 /**
  * 退回导出水位，重发本机写的内容（第 12 批：本机的纪元密钥在分叉中落选、或本机的轮换在链上不成立，之前用那把密钥加密发出的内容别人解不开）。
  * 退到 since 之前 1 毫秒；since 为空时退回到最早（全部重发；合并规则幂等）。
@@ -621,7 +644,7 @@ function exportChainOnly(
   const keyRows = keyRowsNow;
   const segmentId = `seg_${keyctx.device.deviceId}_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
   const sealed = sealSegment({
-    header: { segment_id: segmentId, device_id: keyctx.device.deviceId, matter_id: matterId, from_lamport: head, to_lamport: head, key_epoch: o.epoch, event_count: rows.length, created_at: nowIso(), device_cert_json: o.certJson },
+    header: { segment_id: segmentId, device_id: keyctx.device.deviceId, matter_id: matterId, from_lamport: head, to_lamport: head, key_epoch: o.epoch, event_count: rows.length, created_at: nowIso(), device_cert_json: o.certJson, ...ownStamp(db, tenantId) },
     keyRows,
     rows,
     matterKey: o.matterKey,
@@ -654,7 +677,7 @@ function stampOrigin(db: KernelDb, table: string, pk: string, device: string, la
 }
 
 
-function applyRow(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportResult["conflicts"]; warnings: string[]; matterId: string; segDeviceId: string; bodyRows: SyncRow[]; bootstrap: boolean; segMember?: string }): boolean {
+function applyRow(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportResult["conflicts"]; warnings: string[]; matterId: string; segDeviceId: string; bodyRows: SyncRow[]; bootstrap: boolean; segMember?: string; segCert?: DeviceCertificate }): boolean {
   const { db, keyctx } = deps;
   const table = r.t;
   const row = r.row as any;
@@ -688,6 +711,7 @@ function applyRow(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportResult
   }
   if (table === "artifact_versions") return applyArtifact(deps, r, ctx);
   // 第 74 批（D-327、F-5）：复核签发与材料用途的几张表（核验与合并规则在 services/review-flow.ts）
+  if (table === WORK_RECORD_TABLE) return applyWorkRecord(deps, r, { matterId: ctx.matterId, warnings: ctx.warnings });
   if (REVIEW_SYNC_TABLES.has(table)) return applyReviewRow(deps, r, { matterId: ctx.matterId, segMember: ctx.segMember ?? null, warnings: ctx.warnings });
   // 成员行由 applyMemberRows 按因果顺序整批处理（第四轮复核 S11A-35/S11B-35）
   if (table === "matter_members") return false;
@@ -716,8 +740,35 @@ function applyRow(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportResult
   }
   // devices：归属设备自证——只有设备自己的行由它自己更新（其余设备对它无可写权）；已吊销的设备行冻结，同步不能把它改回有效（复核 S6-C08）
   if (table === "devices") {
-    if (r.src_device !== row.device_id) return false;
-    const existing = db.get<{ device_id: string; status: string }>(`SELECT device_id, status FROM devices WHERE device_id = ?`, [row.device_id]);
+    if (r.src_device !== row.device_id || String(row.device_id) !== ctx.segDeviceId) return false;
+    // V55 G0⑧（a）：设备行的归属成员、角色、两把公钥、租户必须等于这一段段头证书里的那些；自报的行不能把自己改挂到别人名下、也不能换掉公钥
+    const sc = ctx.segCert;
+    const key = (x: unknown) => String(x ?? "").trim();
+    let rowCert: DeviceCertificate | null = null;
+    try {
+      rowCert = JSON.parse(String(row.cert_json)) as DeviceCertificate;
+    } catch {
+      rowCert = null;
+    }
+    const why =
+      !sc || sc.deviceId !== row.device_id
+        ? "cert"
+        : sc.memberId !== row.member_id || rowCert?.memberId !== sc.memberId
+          ? "member"
+          : sc.role !== row.role || rowCert?.role !== sc.role
+            ? "role"
+            : key(sc.signPublicKeyPem) !== key(row.sign_pub_pem) || key(rowCert?.signPublicKeyPem) !== key(sc.signPublicKeyPem)
+              ? "sign_key"
+              : key(sc.encPublicKeyPem) !== key(row.enc_pub_pem) || key(rowCert?.encPublicKeyPem) !== key(sc.encPublicKeyPem)
+                ? "enc_key"
+                : row.tenant_id !== deps.tenantId
+                  ? "tenant"
+                  : null;
+    if (why) {
+      noteDeviceRowInvalid(db, ctx, why);
+      return false;
+    }
+    const existing = db.get<{ device_id: string; status: string; member_id: string; sign_pub_pem: string; enc_pub_pem: string }>(`SELECT device_id, status, member_id, sign_pub_pem, enc_pub_pem FROM devices WHERE device_id = ?`, [row.device_id]);
     if (existing?.status === "revoked" || deviceTombstoned(db, String(row.device_id))) return false;
     if (!existing) {
       const cols = Object.keys(row);
@@ -726,6 +777,11 @@ function applyRow(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportResult
     }
     const origin = originOf(db, "devices", row.device_id, keyctx.device.deviceId);
     if (r.src_lamport <= origin.lamport) return false;
+    // 启用设备目录的律所：已登记设备换公钥、换归属只经目录与安全码核对（governance.confirmKeyChange），同步来的行不能先行改掉
+    if (directoryGated(db, deps.tenantId) && (existing.member_id !== row.member_id || key(existing.sign_pub_pem) !== key(row.sign_pub_pem) || key(existing.enc_pub_pem) !== key(row.enc_pub_pem))) {
+      noteDeviceRowInvalid(db, ctx, "key_change");
+      return false;
+    }
     const cols = Object.keys(row).filter((c) => c !== "device_id");
     db.run(`UPDATE devices SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE device_id = ?`, [...cols.map((c) => row[c]), row.device_id]);
     stampOrigin(db, "devices", row.device_id, r.src_device, r.src_lamport);
@@ -822,6 +878,43 @@ export function withoutDeviceLocal(table: string, row: Record<string, unknown>):
   return out;
 }
 
+/** 合并、取舍时一并处理掉的另一版：也是这一版的来处，一律排在它前面（那台电脑的钟快了，合并好的版本会被排到旧版后面）。 */
+const overOf = (manifest: string | null): string[] => {
+  try {
+    const over = (JSON.parse(manifest ?? "{}") as { draft?: { over?: unknown } }).draft?.over;
+    return Array.isArray(over) ? over.map(String) : [];
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * 同一组成果在每台电脑上排成同一个顺序（V55 真实多人走查：两位同事同时从第 1 版各改一份，自己的电脑上都把自己那份叫“第 2 版”，
+ * 电话里说“看第 2 版”说的是两份东西）。顺序只看各台都有的内容：先有上一版才有下一版，其余按产生时刻、再按编号；
+ * 只重排已有的版本号，不新增、不改内容。本机独有（没交给同事看的）的版本仍会占一个号，这一点各台不会一样。
+ */
+export function alignArtifactOrder(db: KernelDb, g: { matter_id: string; kind: string; audience: string }): void {
+  type R = { artifact_version_id: string; version: number; created_at: string; baseline_id: string | null; manifest: string | null };
+  const rows = db.all<R>(`SELECT artifact_version_id, version, created_at, baseline_id, manifest FROM artifact_versions WHERE matter_id = ? AND kind = ? AND audience = ? ORDER BY version`, [g.matter_id, g.kind, g.audience]);
+  const by = new Map(rows.map((x) => [x.artifact_version_id, x]));
+  const at = new Map<string, number>();
+  const timeOf = (x: R, seen: Set<string>): number => {
+    const done = at.get(x.artifact_version_id);
+    if (done !== undefined) return done;
+    if (seen.has(x.artifact_version_id)) return 0;
+    seen.add(x.artifact_version_id);
+    const parents = [...(x.baseline_id ? [x.baseline_id] : []), ...overOf(x.manifest)].flatMap((id) => by.get(id) ?? []);
+    const t = Math.max(Date.parse(x.created_at.includes("T") ? x.created_at : `${x.created_at.replace(" ", "T")}Z`) || 0, ...parents.map((p) => timeOf(p, seen) + 1));
+    at.set(x.artifact_version_id, t);
+    return t;
+  };
+  for (const x of rows) timeOf(x, new Set());
+  const want = [...rows].sort((a, b) => at.get(a.artifact_version_id)! - at.get(b.artifact_version_id)! || (a.artifact_version_id < b.artifact_version_id ? -1 : 1));
+  const moved = want.map((x, i) => ({ id: x.artifact_version_id, from: x.version, to: rows[i]!.version })).filter((m) => m.from !== m.to);
+  for (const m of moved) db.run(`UPDATE artifact_versions SET version = ? WHERE artifact_version_id = ?`, [-m.to, m.id]);
+  for (const m of moved) db.run(`UPDATE artifact_versions SET version = ? WHERE artifact_version_id = ?`, [m.to, m.id]);
+}
+
 function applyArtifact(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportResult["conflicts"]; warnings: string[]; matterId: string; segDeviceId: string; bodyRows: SyncRow[]; bootstrap: boolean }): boolean {
   const { db } = deps;
   const row = r.row as any;
@@ -839,6 +932,7 @@ function applyArtifact(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportR
     stampOrigin(db, "artifact_versions", String(row.artifact_version_id), r.src_device, r.src_lamport);
     // 第 76 批 R4-07：同事电脑在本机移除（或隔离）之后才发来的成果——所用材料本机已隔离的，补标与移除当时相同的待处置项
     markRunSourcesQuarantined(db, row.run_id);
+    alignArtifactOrder(db, row);
     return true;
   }
   // 并发冲突（§7.1：同一成果的并发修改保留两个版本 + 旗标 + conflict.detected 审计）
@@ -847,6 +941,7 @@ function applyArtifact(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportR
   db.run(`INSERT INTO artifact_versions (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`, cols.map((c) => (c === "version" ? maxV + 1 : row[c])));
   stampOrigin(db, "artifact_versions", String(row.artifact_version_id), r.src_device, r.src_lamport);
   markRunSourcesQuarantined(db, row.run_id);
+  alignArtifactOrder(db, row);
   const conflictId = `conf_${randomUUID()}`;
   const detail = JSON.stringify({ artifact_version_id: row.artifact_version_id, concurrent_with: holder.artifact_version_id, kind: row.kind, audience: row.audience, kept_version: maxV + 1 });
   db.run(`INSERT INTO sync_conflicts (conflict_id, matter_id, kind, detail) VALUES (?,?,?,?)`, [conflictId, ctx.matterId, "concurrent_artifact_versions", detail]);
@@ -1003,7 +1098,7 @@ function authorCertOf(deps: SyncDeps, row: Record<string, unknown>, author: stri
   } catch {
     return null;
   }
-  if (!ac || ac.deviceId !== author || !verifyCertSignature(ac, deps.keyctx.firm.rootPublicKeyPem)) return null;
+  if (!ac || ac.deviceId !== author || !verifyCertSignature(ac, deps.keyctx.firm.rootPublicKeyPem) || !certInDirectory(deps.db, deps.tenantId, ac)) return null;
   return verifyBytes(ac.signPublicKeyPem, memberRowPayload(deps.tenantId, row), row.author_sig) ? ac : null;
 }
 
@@ -1067,7 +1162,55 @@ export function preverifySegment(deps: SyncDeps, seg: SegmentFile): { ok: true; 
       return { ok: false, outcome: "revoked" };
     }
   }
+  // V55 G0⑧：签发设备须进过设备目录。不在的延后（目录可能只是还没到；目录先于第一段到达是中继成员关系的常态），并告警——
+  // 持律所根的人能离线签出一台冒充他人的设备，只验根的签名拦不住
+  if (!certInDirectory(db, deps.tenantId, cert)) {
+    noteUnlisted(deps, cert, "segment", h.matter_id);
+    return { ok: false, outcome: "deferred" };
+  }
+  if (isDirectoryStamp(h.directory)) noteDirectoryStamp(db, deps.tenantId, h.directory, h.device_id);
   return { ok: true, cert };
+}
+
+/** 设备行与段头证书不一致（或想绕过安全码换公钥）：不收，记同步告警，同一设备、同一原因只记一次。 */
+function noteDeviceRowInvalid(db: KernelDb, ctx: { matterId: string; segDeviceId: string }, why: string): void {
+  const cid = `devrow_${createHash("sha256").update(`${ctx.segDeviceId}|${why}`).digest("hex").slice(0, 24)}`;
+  db.run(`INSERT OR IGNORE INTO sync_conflicts (conflict_id, matter_id, kind, detail) VALUES (?,?,?,?)`, [cid, ctx.matterId, "device_row_invalid", JSON.stringify({ device_id: ctx.segDeviceId, why })]);
+}
+
+/** 出现一台目录里没有的设备：记一行、记一次签名审计（界面在“安全提醒”里读 unlisted_devices）。 */
+function noteUnlisted(deps: SyncDeps, cert: DeviceCertificate, where: "segment" | "record" | "device_row", matterId: string): void {
+  if (!noteUnlistedDevice(deps.db, deps.tenantId, cert, where)) return;
+  appendAuditEvent(deps.db, deps.keyctx.signer, {
+    tenantId: deps.tenantId,
+    actorId: "system",
+    action: "device.unlisted_seen",
+    kind: "device",
+    objectId: cert.deviceId,
+    matterId,
+    detailHash: JSON.stringify({ member: cert.memberId, where }),
+  });
+}
+
+/** 段里的记录自带的作者证书（成员行与成员事件除外——它们各按自己的规则判）中，律所根签发、却不在目录里的第一张。 */
+function unlistedRecordCert(deps: SyncDeps, rows: SyncRow[]): DeviceCertificate | null {
+  if (!directoryGated(deps.db, deps.tenantId)) return null;
+  const seen = new Set<string>();
+  for (const r of rows) {
+    if (r.t === "matter_members" || r.t === MEMBER_EVENTS_TABLE || r.t === "devices") continue;
+    for (const c of ["author_cert", "origin_cert"]) {
+      const raw = (r.row as Record<string, unknown>)[c];
+      if (typeof raw !== "string" || seen.has(raw)) continue;
+      seen.add(raw);
+      try {
+        const cert = JSON.parse(raw) as DeviceCertificate;
+        if (cert?.deviceId && verifyCertSignature(cert, deps.keyctx.firm.rootPublicKeyPem) && !certInDirectory(deps.db, deps.tenantId, cert)) return cert;
+      } catch {
+        // 不是证书：由各表自己的核验拒收
+      }
+    }
+  }
+  return null;
 }
 
 export function syncImport(deps: SyncDeps, args: { shareDir: string; bootstrapController?: (matterId: string) => string | null }): SyncImportResult {
@@ -1184,8 +1327,19 @@ export function syncImport(deps: SyncDeps, args: { shareDir: string; bootstrapCo
       out("deferred");
       continue;
     }
+    // V55 G0⑧：段里的记录（签发、意见、期限确认、依据……）由目录里没有的设备写的：本机收下这一段之后还没有更新的目录来过——整段延后；
+    // 目录已经看过仍没有它——照收其余内容，那几条由各表的核验拒收（review-flow certOk 等），不让一条伪造的记录拖住整段
+    const strange = unlistedRecordCert(deps, rows);
+    if (strange) {
+      noteUnlisted(deps, strange, "record", h.matter_id);
+      if (!directoryNewerThan(db, tenantId, statSync(cand.path).mtime.toISOString())) {
+        result.segmentsSkipped += 1;
+        out("deferred");
+        continue;
+      }
+    }
     // 撤权回填拒收（§5.2 不依赖时钟；devices 行可能就在本段——先应用 devices 行再判）
-    for (const r of rows.filter((x) => x.t === "devices")) applyRow(deps, r, { conflicts: result.conflicts, warnings: result.originConflicts, matterId: h.matter_id, segDeviceId: h.device_id, bodyRows: rows, bootstrap: !db.get(`SELECT 1 AS x FROM matters WHERE matter_id = ?`, [h.matter_id]) });
+    for (const r of rows.filter((x) => x.t === "devices")) applyRow(deps, r, { segCert: cert, conflicts: result.conflicts, warnings: result.originConflicts, matterId: h.matter_id, segDeviceId: h.device_id, bodyRows: rows, bootstrap: !db.get(`SELECT 1 AS x FROM matters WHERE matter_id = ?`, [h.matter_id]) });
     try {
       assertIncomingEventAcceptable(db, { signerDeviceId: h.device_id, keyEpoch: h.key_epoch });
     } catch {
@@ -1196,6 +1350,7 @@ export function syncImport(deps: SyncDeps, args: { shareDir: string; bootstrapCo
     }
 
     const ctx = {
+      segCert: cert,
       conflicts: result.conflicts,
       warnings: result.originConflicts,
       matterId: h.matter_id,
@@ -1277,6 +1432,8 @@ export function syncImport(deps: SyncDeps, args: { shareDir: string; bootstrapCo
         if (ctx.bootstrap) throw new BootstrapDeferred("成员链的起点暂不能采用（起点作者不是负责人，或中继上的控制成员不符）");
         if (keyFromSegment) throw new BootstrapDeferred("本机正在重新引导该事项，段里的包裹须等链的起点采用后核对");
       } else {
+        // V55 G0⑧（c）：启用设备目录的律所拒收没有成员链的首同步段——第 11 批的成员行引导对它们不可达；等带链的段先到，这一段再收
+        if (ctx.bootstrap && directoryGated(db, tenantId)) throw new BootstrapDeferred("首同步的段没有成员链，不收");
         if (ctx.bootstrap) mem = applyMemberRows(deps, rows, memberCtx());
         result.rowsApplied += mem.applied;
         const signerOwner = !!db.get(`SELECT 1 AS x FROM matter_members WHERE matter_id = ? AND user_id = ? AND matter_role = 'owner' AND removed_at IS NULL`, [h.matter_id, cert.memberId]);
@@ -1469,13 +1626,12 @@ function noteSyncAlert(db: KernelDb, matterId: string, kind: "epoch_conflict" | 
 
 /** 本机认得的在册负责人名下是否还有在用（未吊销）的设备。 */
 function liveOwnerDevice(db: KernelDb, matterId: string): boolean {
-  for (const d of db.all<{ device_id: string }>(
-    `SELECT d.device_id FROM devices d JOIN matter_members mm ON mm.user_id = d.member_id AND mm.matter_id = ? AND mm.matter_role = 'owner' AND mm.removed_at IS NULL WHERE d.status = 'active'`,
+  const owners = db.all<{ user_id: string }>(
+    `SELECT user_id FROM matter_members WHERE matter_id = ? AND matter_role = 'owner' AND removed_at IS NULL`,
     [matterId],
-  )) {
-    if (!deviceTombstoned(db, d.device_id)) return true;
-  }
-  return false;
+  ).map((r) => r.user_id);
+  const tenant = db.get<{ tenant_id: string }>(`SELECT tenant_id FROM matters WHERE matter_id = ?`, [matterId])?.tenant_id;
+  return !!tenant && wrappableDevices(db, tenant, owners).length > 0;
 }
 
 /** 未解除的团队同步告警（解除见 syncImport）；已删除的事项的告警一并清掉。 */
@@ -1564,13 +1720,15 @@ export function syncStatus(deps: SyncDeps, args: { shareDir?: string }): Record<
 /**
  * 任务记录随团队事项同步时去掉发起人的写作偏好（v9.4 第 22 批，复核 Q4-07）：偏好是律师个人的格式设置（落款里有本人姓名），
  * 不属于事项；同事的设备只需要知道这个任务做了什么。本事项的审查要点快照照常同步（它是事项内容，工作台要用它显示要点原文）。
+ * V55：本人的写法、要点、方法（learned）同样不出本机——同事能看到哪几条由 learned.used 记录决定（04 §6.5 第 5 条）。
  */
 export function withoutWritingPrefs(row: Record<string, unknown>): Record<string, unknown> {
-  if (typeof row.input_snapshot !== "string" || !row.input_snapshot.includes("writing_prefs")) return row;
+  if (typeof row.input_snapshot !== "string" || !/"(?:writing_prefs|learned)"/.test(row.input_snapshot)) return row;
   try {
     const snap = JSON.parse(row.input_snapshot) as Record<string, unknown>;
-    if (!("writing_prefs" in snap)) return row;
+    if (!("writing_prefs" in snap) && !("learned" in snap)) return row;
     delete snap.writing_prefs;
+    delete snap.learned;
     return { ...row, input_snapshot: JSON.stringify(snap) };
   } catch {
     return row;

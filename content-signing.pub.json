@@ -1,0 +1,4 @@
+{
+  "_comment": "生产内容签名公钥（第 60 批 H2；随包内置）",
+  "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAkTdvQlwnW/juDiIoWUX6e9a5WU7J7EFr0E8oMaGU+XE=\n-----END PUBLIC KEY-----\n"
+}

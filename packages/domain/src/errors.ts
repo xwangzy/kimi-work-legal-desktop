@@ -9,6 +9,12 @@ export const FaultCode = {
   revoked: "revoked",
   // 并发与版本
   staleBaseline: "stale_baseline",
+  /** V55：要处理的那处修改已经不在这一版里（版本换了或已被处理） */
+  staleChange: "stale_change",
+  /** V55：要改的地方还有没处理的修改（AI、同事或外部的） */
+  pendingChange: "pending_change",
+  /** V55：段里有脚注、超链接、图片等，不能当纯文字改 */
+  notPlainText: "not_plain_text",
   leaseConflict: "lease_conflict",
   approvalInvalidated: "approval_invalidated",
   // 材料与解析
@@ -43,6 +49,8 @@ export const FaultCode = {
   outlineUnconfirmed: "outline_unconfirmed",
   /** 第 28 批：签发版里还有【待填】【待确认】等占位，签发须勾选“已知悉，发出前补齐”。 */
   placeholdersOpen: "placeholders_open",
+  /** V55 签发页：还有没处理、没确认的项（detail.blockers 逐类列出）。 */
+  signoffIncomplete: "signoff_incomplete",
   // 控制面与许可（v9 阶段 6；第 02 篇 §10 退出模式）
   exitMode: "exit_mode",
   /** 第 13 批：本机尚未用开通码 / 邀请码激活（待激活模式只开放开通相关方法）。 */
@@ -86,6 +94,9 @@ export const FaultCode = {
   officeUnavailable: "office_unavailable",
   /** 第 78 批：要求或附件涉及本人事项的当事人（detail.matters）或个人、案件标识（detail.kinds）——请在事项里处理。 */
   officeBlocked: "office_blocked",
+  /** V55 G0②：通用办公没给这位开通；个人第一次用还没确认告知。 */
+  officeClosed: "office_closed",
+  officeNotice: "office_notice",
   /** 第 78 批：附件不合格（detail.reason：type / empty / too_large / unreadable / expired / too_many）。 */
   officeAttachment: "office_attachment",
   /** 第 78 批：本人在做的办公任务已到上限。 */
@@ -94,6 +105,13 @@ export const FaultCode = {
   officeJobClosed: "office_job_closed",
   /** 第 78 批：上一轮还在做。 */
   officeTurnRunning: "office_turn_running",
+  // V55 G0：本机密钥与设备安全
+  /** 恢复份额还没分发完、或没有可信的恢复托管公钥（detail.reason）：不能新建团队事项、不能包密钥。 */
+  escrowNotReady: "escrow_not_ready",
+  /** 团队事项的删除、解除保全须本所风控 / 质控角色确认（detail.reason）。 */
+  riskConfirmRequired: "risk_confirm_required",
+  /** 入组核对码连续三次不一致，申请已自动拒绝（detail.reason）。 */
+  checkCodeLocked: "check_code_locked",
   // 通用
   validation: "validation",
   notFound: "not_found",

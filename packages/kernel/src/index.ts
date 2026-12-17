@@ -6,6 +6,7 @@
  * 事项密钥分发/恢复托管分持）+ 法律工具（内核内模块）+ 本机模型代理 + 出站闸门 +
  * 内核 API（§15.2）+ 本机端点（MCP / OpenAI 兼容，供 Agent 宿主）。
  */
+import { mainCacheTtlOf } from "./services/run-ledger.ts";
 import { excludeFromContentIndex } from "./services/not-indexed.ts";
 import { purgeWsKeys } from "./ws-keys.ts";
 import { zoneKeysFor } from "./ws-keys.ts";
@@ -15,13 +16,14 @@ import { dirname, join } from "node:path";
 import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { signSyncWith, SoftwareSigner, verifyBytes, verifyDeviceCertificate, type DeviceCertificate } from "@zr-legal/keys";
 import { collectRecoveryContent, openRecoveryPackage, peekRecoveryPackage, sealRecoveryPackage } from "./services/recovery-package.ts";
+import { dropPreUpgradeCopies, migrateWithCopy, preUpgradeCopies } from "./services/pre-upgrade.ts";
 import { cleanupRestoreStaging, configureBackup, markPrunePending, readBackupState, RESTORED_MARKER, restoreFromBackup, runBackup, type BackupDeps } from "./services/backup.ts";
-import { ActivityOutbox, loadOrCreateActivityKey, noteTaskFinished, pruneActivity, type ActivityContext } from "./services/activity-outbox.ts";
+import { ActivityOutbox, loadOrCreateActivityKey, noteTaskFinished, pruneActivity, runAttemptNo, type ActivityContext } from "./services/activity-outbox.ts";
 import { writeExportFile } from "./services/export-file.ts";
 
 import { EgressGate, type DestinationKind } from "@zr-legal/egress";
 import { ModelBroker } from "@zr-legal/model-broker";
-import { DomainError, LEGAL_MCP_TOOLS } from "@zr-legal/domain";
+import { CollabScope, DomainError, LEGAL_MCP_TOOLS } from "@zr-legal/domain";
 import { activationFilePath, loadConfig, defaultGatePath, defaultPipePath, validActivation, type KernelConfig, type KernelOptions } from "./config.ts";
 import { KernelDb } from "./db.ts";
 import { BlobStore } from "./blobs.ts";
@@ -33,6 +35,7 @@ import { runChildSelftest, type ChildSelftestResult } from "./services/child-sel
 import { resolveIdentity, taskTokenKey, type Identity } from "./identity.ts";
 import { startEarlyDigest } from "./egress/runtime-digest.ts";
 import { accountMetaOf, readAccountMeta, writeAccountMeta, type AccountMeta } from "./services/workspaces.ts";
+import { recordOwnDevice } from "./device-directory.ts";
 import { applyStagedJoin, applyStagedRecovery, configureSecretSealing, ensureFirmIdentity, ensureDevice, getFirmRootPrivateKey, keysDirOf, readSecretFile, renewOwnDeviceCertificate, writeStagedSecret } from "./devices.ts";
 import { onboardingStateText, seatQaReason } from "./account-session.ts";
 import { accountErrorText, CREDENTIAL_ROTATED_RE, dropAccountSession, dropLoginRequired, maskedPhoneOrNull, modelRejectionProblem, readAccountSession, readLoginRequired, writeAccountSession, writeLoginRequired, type AccountSessionFile } from "./account-session.ts";
@@ -52,14 +55,20 @@ import { materializeSkillsBundle } from "./skills-bundle.ts";
 import { ContentUpdater, LawdbHolder, contentKeyTable, contentKeysFromEnv, markProblem, selectLawdb, selectSkills } from "./services/content-updates.ts";
 import { totalmem } from "node:os";
 import { createBlobCipher } from "./blob-cipher.ts";
-import { syncExport, syncImport } from "./sync-engine.ts";
+import { reevaluateChains, syncExport, syncImport, type SyncDeps } from "./sync-engine.ts";
 import { chainEncryptEpoch, hasChain } from "./member-log.ts";
-import { createLegalWorkflow, expireOrphanedAgentWaits } from "./executor/executor.ts";
+import { createLegalWorkflow, expireOrphanedAgentWaits, systemFailureOf } from "./executor/executor.ts";
 import { createKapAgentClient, type KapAgentClient, type KapMatterPolicy } from "./executor/kap-agent-client.ts";
 import type { AgentClient } from "./executor/agent-client.ts";
+import { materialTextOf } from "./services/material-text.ts";
+import { recordBlock } from "./services/matter-record.ts";
+import { recordReviewerRequests } from "./services/reviewer-requests.ts";
+import type { WorkDeps } from "./tools/tools/issues.ts";
+import type { Reader } from "./services/analysis.ts";
 import { startLocalServer, localServerPort, type LocalServers } from "./local-server.ts";
 import { ResearchJobs, socketGatePort } from "./services/research-jobs.ts";
-import { OfficeJobs, officeSocketPort } from "./services/office-jobs.ts";
+import { OFFICE_NOTICE_VERSION, OfficeJobs, officeSocketPort } from "./services/office-jobs.ts";
+import { recordOfficeTrace } from "./services/firm-records.ts";
 import { ProdbService, socketProdbPort } from "./services/prodb.ts";
 import type { ProdbSource } from "@zr-legal/research-contract/prodb";
 import { legalToolManifests, setLegalToolLock } from "./tools/registry.ts";
@@ -67,6 +76,13 @@ import { MatterTokenStore } from "./egress/matter-tokens.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { ReviewNotices } from "./services/review-notices.ts";
 import { readRosterCache } from "./services/team-roster.ts";
+import { BUNDLED } from "./build-flags.ts";
+import { EscrowService, escrowSettled } from "./services/escrow.ts";
+import { createEscrowApi, rewrapForEscrow } from "./services/escrow-api.ts";
+import { confirmationAt, enqueueOutbox, FirmGovernanceService, governanceBody, outboxState, riskMembers } from "./services/firm-governance.ts";
+import { noteDailyCounts, noteEscrowCustody, noteTrustReports, queueRefund, removedCopySealed, runKeyWipe } from "./services/firm-duties.ts";
+import { enqueueRemovals, everOwnersOf, ownersOf, relayRemovalOf, removalEventsOf, secondPersonNeeded } from "./services/firm-governance-api.ts";
+import { wrappableDevices } from "./device-directory.ts";
 import { gateRuntimePath, KernelGate } from "./egress/kernel-gate.ts";
 import { aiAuthorizedOf, dataLevelOf, GATE_KNOWN_ONLY_SCOPE } from "./egress/gate-host.ts";
 import { EgressApprovalStore } from "./services/egress-approvals.ts";
@@ -102,10 +118,14 @@ export interface Kernel {
   contentCheckScheduled: boolean;
   /** 撤权擦除（审计 S3 1-4）：清理本机律师已不是成员的事项的 Agent 数据与工作区密钥；返回处理的事项。同步后与启动时自动执行。 */
   purgeRevokedAgentData(): Promise<string[]>;
+  /** 同步引擎的依赖（测试直接驱动引擎用）。 */
+  syncDeps(): SyncDeps;
   /**
    * 随包子进程自检（第 52 批，安装冒烟用；偏离 D-215 的验证缺口）：经产品同一代码路径逐个真拉起出站闸门、隔离解析进程、Agent 宿主与 W 执行域，
    * 只回结果码。不发网络请求、不调用模型。主进程经专用消息 kernel.child_selftest 调用，不在内核方法表里。
    */
+  /** 内部（测试用）：本机签名记录的依赖（争点、复核意见入稿）。 */
+  workDeps(tenantId: string): WorkDeps;
   childSelftest(): Promise<ChildSelftestResult>;
   onBroadcast(cb: (msg: Record<string, unknown>) => void): void;
   close(): Promise<void>;
@@ -193,7 +213,11 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
   slog.event("KERNEL_BOOT_PHASE", { phase: "init_wait", ms: bootSinceProc, onboarding: bootOnboarding });
 
   const db = new KernelDb(config.dbFile, { key: config.dbKey });
-  db.migrate();
+  // 有没跑过的迁移时先留一份升级前的账本；迁移失败即放回原样（services/pre-upgrade.ts）
+  const upgraded = migrateWithCopy(db, config.dbFile);
+  const copyMissing = upgraded.skipped === "no_space" || upgraded.skipped === "copy_failed" ? upgraded.skipped : null;
+  if (upgraded.copied || copyMissing) slog.event("KERNEL_PRE_UPGRADE_COPY", { result: copyMissing ?? "kept", bytes: upgraded.copied?.bytes ?? 0 });
+  else dropPreUpgradeCopies(config.dbFile);
   bootPhase("db_open_migrate");
   const identity = resolveIdentity(db, config.firmSlug, config.userSlug);
   // 经开通码激活（第 13 批）：成员角色以开通码 / 邀请码为准；占位工作区已无用
@@ -293,7 +317,10 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
       throw new DomainError("conflict", "入组没有完成：管理员批准的结果核对不通过。请重新打开应用，用邀请码再申请一次", 409);
     }
   }
-  const firm = ensureFirmIdentity(db, keysDir, identity.tenantId);
+  // V55 G0⑤：随客户端分发的制品恒为严格；直接跑源码时（开发、用例）可用 ZR_ESCROW_GATE=on 打开，环境变量只能收紧、不能放宽
+  const escrowStrict = BUNDLED || env.ZR_ESCROW_GATE === "on";
+  const escrowRef: { current: EscrowService | null } = { current: null };
+  const firm = ensureFirmIdentity(db, keysDir, identity.tenantId, escrowStrict);
   // 暂存的设备恢复在任何组件装载设备密钥之前生效（复核 B4-R09）
   const recovery = applyStagedRecovery(db, keysDir, { firmSlug: config.firmSlug, userSlug: config.userSlug, ...(config.activation?.device_id ? { deviceId: config.activation.device_id } : {}) }, firm.rootPublicKeyPem);
   if (recovery.rejected) slog.event("KERNEL_RECOVERY_REJECTED", {});
@@ -307,6 +334,8 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
   }
   if (renewedCert) slog.event("KERNEL_DEVICE_CERT", { action: "renewed" });
   const device = renewedCert ? { ...loadedDevice, cert: renewedCert } : loadedDevice;
+  // V55 G0⑧：本机自己那一行目录记录（目录摄取按定义跳过本机；自签、续期、恢复、换证之后都以此刻的证书为准）
+  recordOwnDevice(db, identity.tenantId, device.cert);
   const signer = createLedgerSigner({ db, deviceId: device.deviceId, signer: device.signer, tenantId: identity.tenantId });
   bootPhase("identity_device");
   // 第 75 批（V49）：使用统计（4 种事件，services/activity-outbox.ts）。每个账号档案一把本机随机钥（keys/activity-key.json，封装、不进备份）；
@@ -314,7 +343,7 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
   let activity: ActivityContext | null = null;
   if (device.cert.role !== "node" && !config.onboarding) {
     try {
-      activity = { key: loadOrCreateActivityKey(keysDir), selfDeviceId: device.deviceId };
+      activity = { key: loadOrCreateActivityKey(keysDir), selfDeviceId: device.deviceId, off: () => governanceBody(db, identity.tenantId)?.usage_stats === "off" };
       pruneActivity(db);
     } catch (e) {
       slog.event("KERNEL_ACTIVITY_UNAVAILABLE", errFields(e));
@@ -447,9 +476,16 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
     signer,
     resolveRoute: (alias) => resolveRouteForGate(alias),
     approvals,
+    deviceSigner: device.signer,
     // 自动档开始时的预授权（经事项策略钳制）：泛化后的检索；图像原样送模型不能预授权（逐次确认）
     preauth: (rid) => ({ searchGeneralized: runOptionsOf(db, rid, firmPolicy()).preauthorized.includes("search_generalized"), images: false }),
     governance,
+    // V55 §4.1“快一点”：只在所选模型支持低强度时压低
+    mainCacheTtl: mainCacheTtlOf(config.env),
+    fastPace: (rid) => {
+      const r = db.get<{ model: string | null; pace: string | null }>(`SELECT model, json_extract(input_snapshot,'$.pace') AS pace FROM runs WHERE run_id = ?`, [rid]);
+      return r?.pace === "fast" && (resolveRouteForGate(r.model ?? "legal/k3")?.allowedEfforts ?? []).includes("low");
+    },
   });
   // 第 44 批：账号会话（令牌在 keys/account-session.json，封装；只在内核与闸门之间流转）与“要重新登录”的原因
   let accountSession: AccountSessionFile | null = config.onboarding ? null : readAccountSession(keysDir);
@@ -516,6 +552,7 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
   let lastSyncOk: boolean | null = null;
   /** 第 71 批：控制面客户端的引用（会话核对在客户端建好之前就要定义）。 */
   const controlPlaneRef: { current: ControlPlaneClient | null } = { current: null };
+  const keyWipeRef: { current: (() => Promise<unknown>) | null } = { current: null };
   // 第 72 批（U-2）：成员电脑“接收团队共享事项”的事后确认（控制面客户端建好之后再建；同步发现证书已被换发时据此取回）
   const deviceShareRef: { current: DeviceShareConfirm | null } = { current: null };
   /** 退出登录后仍记住上次的邮箱与姓名（不含令牌）：重新登录页预填与称呼；第 64 批起重启后也记得（读本机记录）。 */
@@ -887,6 +924,15 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
             }
           },
           firmRootReport: () => firmRootReportRef?.() ?? null,
+          keyWipe: () => keyWipeRef.current?.() ?? Promise.resolve(),
+          governanceSync: () => {
+            // 经中继得知自己被移出的，随同步报给中软（不等律师来删本机副本）
+            for (const r of db.all<{ k: string }>(`SELECT k FROM relay_kv WHERE k LIKE 'removed:%'`)) {
+              const e = relayRemovalOf({ db, keyctx, tenantId: identity.tenantId }, r.k.slice("removed:".length), identity.userId);
+              if (e) enqueueRemovals(db, identity.tenantId, [e]);
+            }
+            return firmGov.sync().then(() => settleOffboardedRef.current?.());
+          },
           // 客户端版本（主进程从安装包取，经 ZR_APP_VERSION 给内核）：随登记请求上报，控制面只做版本分布统计
           clientVersion: env.ZR_APP_VERSION ?? null,
           // 第 75 批（V49）：使用统计发件箱——设备登记成功后随同步发出（POST /v1/devices/activity，同一设备签名通道），不另开定时器与连接
@@ -931,6 +977,38 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
         })
       : null;
   controlPlaneRef.current = controlPlane;
+  // V55 G0⑤～⑧、G1a、G1c：本所治理文件、确认记录、上报发件箱与每日链头（services/firm-governance.ts）
+  const settleOffboardedRef: { current: (() => Promise<void>) | null } = { current: null };
+  const firmGov: FirmGovernanceService = new FirmGovernanceService({
+    db,
+    tenantId: identity.tenantId,
+    userId: identity.userId,
+    call: controlPlane ? (m, p, b) => controlPlane.request(m, p, b) : null,
+    openSigned: (env, kind) => governance.openSigned(env, kind),
+    alert: (area, code, subject, detail) => governance.alert(area, code, subject, detail),
+    audit: (action, kind, objectId, detail) => appendAuditEvent(db, signer, { tenantId: identity.tenantId, actorId: identity.userId, action, kind, objectId, matterId: kind === "matter" ? objectId : null, ...(detail === undefined ? {} : { detailHash: createHash("sha256").update(JSON.stringify(detail)).digest("hex") }) }),
+    everOwnersOf: (mid) => everOwnersOf({ db, keyctx, tenantId: identity.tenantId }, mid),
+    beforeFlush: () => {
+      if (!governanceBody(db, identity.tenantId)?.team) return;
+      noteDailyCounts(db, identity.tenantId, identity.userId);
+      noteTrustReports(db, identity.tenantId);
+      if (escrowStrict && existsSync(join(keysDir, "firm-root.json"))) noteEscrowCustody(db, identity.tenantId, escrowSettled(db, identity.tenantId, keysDir), () => new SoftwareSigner((JSON.parse(readFileSync(join(keysDir, "firm-root.json"), "utf8")) as { privateKeyPem: string }).privateKeyPem));
+    },
+    onChanged: (body) => {
+      // 关闭使用统计：不再采集，待发的也清掉
+      if (body.usage_stats === "off") db.run(`DELETE FROM activity_outbox WHERE sent_at IS NULL AND dropped_at IS NULL`, []);
+      broadcastRef.current?.({ type: "governance.updated" });
+    },
+    onSent: (kind, ref) => {
+      if (kind === "device_receipt") db.run(`UPDATE own_device_notices SET reported_at = ? WHERE tenant_id = ? AND device_id = ? AND reported_at IS NULL`, [new Date().toISOString(), identity.tenantId, ref.slice(0, ref.lastIndexOf(":"))]);
+      // 移出的计数送到了：这台电脑上等着的擦除现在可以做
+      if (kind === "member_removal") wipeAfterReportRef.current?.();
+    },
+  });
+  const wipeAfterReportRef: { current: (() => void) | null } = { current: null };
+  /** 团队事项的删除要不要第二人确认（个人工作室、开发形态不要）。 */
+  const needsSecondPerson = (collabScope: string): boolean =>
+    secondPersonNeeded(db, { tenantId: identity.tenantId, collabScope, controlPlane: !!controlPlane, personal: !!acct && (!lockOwner || accountMeta?.workspace_kind === "personal") });
   // 只有目标档案的内核持有目标设备密钥。跨档案登录必须在此完成云端设备登记校验和会话绑定。
   if (controlPlane && accountSession?.device_pending === "device_binding_pending") {
     const pending = accountSession;
@@ -1008,6 +1086,7 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
   // 内核本机端点的命名管道（法律 MCP 与模型代理；Agent 宿主只经它与内核的 IPC 通信，§4.2 网络层）
   const pipePath = defaultPipePath(config);
   const broadcastRef: { current: ((msg: Record<string, unknown>) => void) | null } = { current: null };
+  const readerRef: { current: Reader | null } = { current: null };
   const researchRef: { current: ResearchJobs | null } = { current: null };
   const officeRef: { current: OfficeJobs | null } = { current: null };
   // 第 78 批（D-378）：律所自有订阅的专业数据库（北大法宝、威科先行官方 MCP）——授权经闸门 IPC、查询经闸门 /m/<事项>/prodb；
@@ -1124,6 +1203,7 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
   const redlineLimitMs = msEnv(env.ZR_REDLINE_LIMIT_MS);
   // 第 58 批（D-235）：独立复核与回看缺省高强度推理（第 57 批两卡对照：high 都抓到评分认定的头号问题，low 都漏了；每单多约 1.5～5.5 分钟、0.1～0.15 元）。
   // ZR_REVIEW_EFFORT=low 可调回低强度（例如额度紧张时）
+  const argumentBrief = independentReview && !/^(off|0|false)$/i.test(String(env.ZR_ARGUMENT_BRIEF ?? ""));
   const reviewEffort = env.ZR_REVIEW_EFFORT === "low" ? ("low" as const) : ("high" as const);
   // 第 77 批：本所开通了哪些专业数据库（用量视图缓存；过时 10 分钟在后台再取一次，本次照缓存）——写进任务提示词【专业数据库】一行
   const researchSources = (): readonly string[] | null => {
@@ -1133,7 +1213,13 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
     const r = (cp.cachedQuota()?.view as { research?: { sources?: unknown } } | undefined)?.research;
     return Array.isArray(r?.sources) ? r.sources.filter((x): x is string => typeof x === "string") : null;
   };
-  const workflowDeps = { db, blobs, selfDeviceId: device.deviceId, activity, broker, agentClient, lawdb, signer, tokens, agentWorkLimitMs, agentStallMs, agentWallMs, skillPrimaryOf, independentReview, researchSources, prodbSources: () => prodb.connectedSources(), reviewLimitMs, reviewRetryWaitMs, reviewFixLimitMs, redlineLimitMs, reviewEffort, vouchKnownOnly: (rid: string, text: string) => gate.vouchKnownOnly(rid, text), onAgentFailure: (error: string | null) => onModelRejection(error), modelSpecOf: (id: string) => { const m = modelCatalog.find(id); return m ? { capabilities: [...m.capabilities], max_context: m.max_context, thinking: m.thinking } : null; } };
+  // V55：争点、段落对应、复核意见要写本机签名的记录；keyctx 在后面才建好，这里延迟取
+  const workDepsRef: { fn: ((tenantId: string) => WorkDeps) | null } = { fn: null };
+  const workDeps = (tenantId: string): WorkDeps => {
+    if (!workDepsRef.fn) throw new DomainError("provider_unavailable", "内核还没有准备好，请稍后重试", 503);
+    return workDepsRef.fn(tenantId);
+  };
+  const workflowDeps = { recordBlock: (run: { matter_id: string; tenant_id: string }) => recordBlock(workDeps(run.tenant_id), run.matter_id), onReviewed: (run: { run_id: string; matter_id: string; created_by: string; tenant_id: string }) => void db.tx(() => recordReviewerRequests(workDeps(run.tenant_id), run)), db, blobs, selfDeviceId: device.deviceId, activity, broker, agentClient, lawdb, signer, tokens, agentWorkLimitMs, agentStallMs, agentWallMs, skillPrimaryOf, independentReview, argumentBrief, researchSources, prodbSources: () => prodb.connectedSources(), reviewLimitMs, reviewRetryWaitMs, reviewFixLimitMs, redlineLimitMs, reviewEffort, vouchKnownOnly: (rid: string, text: string) => gate.vouchKnownOnly(rid, text), onAgentFailure: (error: string | null) => onModelRejection(error), modelSpecOf: (id: string) => { const m = modelCatalog.find(id); return m ? { capabilities: [...m.capabilities], max_context: m.max_context, thinking: m.thinking } : null; } };
   queue.register("legalRun", createLegalWorkflow(workflowDeps));
 
   const ocrModelPaths = {
@@ -1142,6 +1228,17 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
     dict: join(config.ocrModelDir, "ppocrv5_dict.txt"),
   };
   const keyctx = { signer, device, firm, keysDir };
+  workDepsRef.fn = (tenantId) => ({
+    db,
+    keyctx,
+    tenantId,
+    blobs,
+    restore: (mid, text) => tokens.restore(mid, text),
+    memberName: () => null,
+    learn: (mid, texts) => void tokens.tokenizeAll(mid, [...texts]),
+    materialText: (mid, doc) => materialTextOf(db, mid, doc),
+    ...(readerRef.current ? { reader: readerRef.current } : {}),
+  });
   chainEpochRef.fn = (mid) => (config.legacyMemberRows || !hasChain(db, mid) ? undefined : chainEncryptEpoch({ db, keyctx, tenantId: identity.tenantId }, mid));
   // 无事项问答（第 04 篇 §5.3；W1）：当事人词典检查在本机；问题经出站闸门的问答路由（/q/<会话>）发往网关，不带事项编号；
   // 离线 mock 提供方时在本机模拟（不出站）；回答流式取回，部分内容经 chat.delta 广播给界面
@@ -1229,8 +1326,10 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
   }
 
   // 期限提醒（第 10 批 S9）：本机到时即提醒；配置了通知服务与控制面时另交中软通知服务调度（只见触发时刻、设备编号与密文）
+  const realignReminders: { current: (() => void) | null } = { current: null };
   const reminders = new ReminderService({
     db,
+    realign: () => realignReminders.current?.(),
     tenantId: identity.tenantId,
     userId: identity.userId,
     deviceId: device.deviceId,
@@ -1295,11 +1394,22 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
       return controlPlane.relayToken();
     },
     relay: (req) => gate.relay(req),
+    chainSupported: async () => ((await accountDeps.features?.().catch(() => null)) ?? []).includes("member_chain"),
+    deleteConfirmed: (mid, st) =>
+      !needsSecondPerson("team") || !!confirmationAt(db, identity.tenantId, { matterId: mid, action: "delete", at: st.at, author: st.member, chainOwners: ownersOf({ db, keyctx, tenantId: identity.tenantId }, mid) }),
     onApplied: (n) => {
+      // 同事更正或撤销了送达：本机的期限提醒马上跟着改，不等下一轮巡检
+      try {
+        realignReminders.current?.();
+      } catch (e) {
+        slog.event("KERNEL_REMINDER_TICK_FAILED", errFields(e));
+      }
       broadcastRef.current?.({ type: "sync.applied", segments: n });
       void reviewNotices.check().catch((e) => slog.event("KERNEL_REVIEW_NOTICE_FAILED", errFields(e)));
       // 第 74 批（D-316）：收到同事的改动（可能是成员变更、同步管理移交）：30 秒后看一眼交接计数，变了才报
       handoverAfterSync.current?.();
+      // V55 G1c：收到的改动里可能有“本人被移出”——先报后擦（启用设备目录的律所不走共享文件夹，原先只有那个定时器会触发擦除，等于要到下次启动）
+      wipeAfterReportRef.current?.();
     },
     // 第 74 批（D-320）：中软上的副本有了删除结果——补发删除回执（只改中软那一项；本机设备签名）；界面据广播重读
     onRemoteDelete: (mid, r) => {
@@ -1319,6 +1429,8 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
   });
   // 第 73 批（P2-1）：席位令牌变了（例如管理员刚分配了席位）：放下中继凭据的申领退避（原来要等 5 分钟才再申领）
   governance.onSeatChange(() => shareRelay.clearCredentialBackoff());
+  // V55 G0⑧：目录更新之后，待定的成员事件按新目录重算（同事的新电脑先写了事件、目录后到，是常态）
+  governance.onDirectoryApplied(() => reevaluateChains({ db, blobs, keyctx, tenantId: identity.tenantId, legacyMemberRows: config.legacyMemberRows }));
   // 发件每 5 秒（导出没有新内容时不出段）；收件长轮询（有新段即返回，约 5 秒内可见）；出错或不能收发时 30 秒后再试。
   // ZR_RELAY_SYNC_MS=off 只在显式调用 relay.sync 时收发（测试）
   let relayPushTimer: NodeJS.Timeout | null = null;
@@ -1369,6 +1481,7 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
     shutdownHooks.push(() => deviceShare.stop());
   }
   const api = createApi({
+    readerRef,
     research: () => researchRef.current,
     prodb: () => prodb,
     office: () => officeRef.current,
@@ -1406,6 +1519,9 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
     reminders,
     shareRelay,
     deviceShare,
+    firmGov,
+    needsSecondPerson,
+    escrow: { service: () => escrowRef.current, gate: escrowStrict },
   });
   // 第 74 批 FX9（M6）：“等你复核 / 被退回”通知按首页同一来源取对方姓名
   apiRef.current = api as unknown as Record<string, ((p: any, id: any) => unknown) | undefined>;
@@ -1435,6 +1551,47 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
    * 有进行中任务的事项跳过、下次再试。启动时、每次同步后与吊销时执行。
    */
   const membershipAlerted = new Set<string>();
+  /** 本人被移出这件事报到中软了没有（不需要报的返回 true）：没有控制面、云端没有这项能力、不是团队事项、没有成员链的照旧直接擦。 */
+  const removalReported = (matterId: string): boolean => {
+    if (!controlPlane || firmGov.supported === false) return true;
+    if (db.get<{ s: string }>(`SELECT collab_scope AS s FROM matters WHERE matter_id = ?`, [matterId])?.s !== CollabScope.team) return true;
+    if (db.get(`SELECT 1 AS x FROM matter_members WHERE matter_id = ? AND user_id = ? AND removed_at IS NULL`, [matterId, identity.userId])) return true;
+    const e = removalEventsOf({ db, keyctx, tenantId: identity.tenantId }, matterId, identity.userId)[0];
+    if (!e) return true;
+    db.run(`INSERT OR IGNORE INTO pending_wipes (matter_id, event_id, noted_at) VALUES (?,?,?)`, [matterId, e.event_id, new Date().toISOString()]);
+    enqueueRemovals(db, identity.tenantId, [e]);
+    return !!outboxState(db, identity.tenantId, "member_removal", e.event_id)?.sent_at;
+  };
+  const removalSealed = (matterId: string): boolean => {
+    const e = db.get<{ e: string | null }>(`SELECT event_id AS e FROM pending_wipes WHERE matter_id = ? AND wiped_at IS NULL`, [matterId])?.e;
+    return !!e && !!controlPlane && firmGov.supported !== false && removedCopySealed(db, identity.tenantId, matterId, identity.userId, [e]);
+  };
+  const stopLocalRuns = (matter_id: string, why: string): void => {
+    // 先终止该事项进行中的任务（复核 B3-A20：被移出或被吊销后不能继续运行、继续写会话与工作区），再擦除；
+    // 任务收尾需要片刻，本轮擦除若因“仍在运行”失败，下一次同步或启动时再试
+    // 内核自身的终止（不经成员校验：被移出的律师已过不了 runs.cancel 的成员门禁）：标为已取消并立即撤销任务令牌
+    // 只终止这台电脑发起的任务（第 74 批 FX4：同事电脑上发起的任务不在这里运行，本机副本随擦除一并处理）
+    for (const r of db.all<{ run_id: string }>(
+      `SELECT r.run_id FROM runs r WHERE r.matter_id = ? AND r.status NOT IN ('succeeded','partial','failed','cancelled','expired','timed_out','reconciling') AND ${localRunSql("r")}`,
+      [matter_id, device.deviceId],
+    )) {
+      // 第 75 批（V49）：内核自身的终止也是进入终态——使用统计 task.finished（cancelled）与迁移同一事务
+      const changed = db.tx(() => {
+        const n = db.run(
+          `UPDATE runs SET status = 'cancelled', cancel_reason = ?, status_version = status_version + 1, updated_at = ?
+            WHERE run_id = ? AND status NOT IN ('succeeded','partial','failed','cancelled','expired','timed_out','reconciling')`,
+          [why, new Date().toISOString(), r.run_id],
+        ).changes;
+        if (n > 0) noteTaskFinished(db, activity, r.run_id, "cancelled");
+        return n;
+      });
+      revokeRun(r.run_id);
+      // 内核自身的终止上签名链（复核 C-A20：不经状态机接口，也要留痕）
+      if (changed > 0) {
+        appendAuditEvent(db, keyctx.signer, { tenantId: identity.tenantId, actorId: identity.userId, action: "run.cancelled_by_kernel", kind: "run", objectId: r.run_id, matterId: matter_id, detailHash: createHash("sha256").update(why).digest("hex") });
+      }
+    }
+  };
   const purgeLocalAgentData = async (all: boolean): Promise<string[]> => {
     // 只凭正向证据擦除（复核 B3-A19）：本人在该事项的成员行已墓碑（removed_at 非空）且没有有效行、事项已结案或删除、或本设备被吊销；
     // “本机根本没有本人的成员行”（同步未到、本机数据重建、换了登录律师）不擦除，只告警——擦除不可逆
@@ -1461,32 +1618,17 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
     const done: string[] = [];
     for (const { matter_id } of rows) {
       try {
-        // 先终止该事项进行中的任务（复核 B3-A20：被移出或被吊销后不能继续运行、继续写会话与工作区），再擦除；
-        // 任务收尾需要片刻，本轮擦除若因“仍在运行”失败，下一次同步或启动时再试
-        // 内核自身的终止（不经成员校验：被移出的律师已过不了 runs.cancel 的成员门禁）：标为已取消并立即撤销任务令牌
-        // 只终止这台电脑发起的任务（第 74 批 FX4：同事电脑上发起的任务不在这里运行，本机副本随擦除一并处理）
-        for (const r of db.all<{ run_id: string }>(
-          `SELECT r.run_id FROM runs r WHERE r.matter_id = ? AND r.status NOT IN ('succeeded','partial','failed','cancelled','expired','timed_out','reconciling') AND ${localRunSql("r")}`,
-          [matter_id, device.deviceId],
-        )) {
-          const why = all ? "本设备已被吊销" : "你已被移出该事项";
-          // 第 75 批（V49）：内核自身的终止也是进入终态——使用统计 task.finished（cancelled）与迁移同一事务
-          const changed = db.tx(() => {
-            const n = db.run(
-              `UPDATE runs SET status = 'cancelled', cancel_reason = ?, status_version = status_version + 1, updated_at = ?
-                WHERE run_id = ? AND status NOT IN ('succeeded','partial','failed','cancelled','expired','timed_out','reconciling')`,
-              [why, new Date().toISOString(), r.run_id],
-            ).changes;
-            if (n > 0) noteTaskFinished(db, activity, r.run_id, "cancelled");
-            return n;
-          });
-          revokeRun(r.run_id);
-          // 内核自身的终止上签名链（复核 C-A20：不经状态机接口，也要留痕）
-          if (changed > 0) {
-            appendAuditEvent(db, keyctx.signer, { tenantId: identity.tenantId, actorId: identity.userId, action: "run.cancelled_by_kernel", kind: "run", objectId: r.run_id, matterId: matter_id, detailHash: createHash("sha256").update(why).digest("hex") });
-          }
+        stopLocalRuns(matter_id, all ? "本设备已被吊销" : "你已被移出该事项");
+        // V55 G1c：本人被移出的团队事项，擦除之前先把“谁在什么时候被移出、移出后还剩几人”报给中软（不含内容）；
+        // 报到了才擦，报不上去就留着、下次再报（任务已终止、不能再写；只是副本还没擦）
+        if (!all && !removalReported(matter_id)) {
+          void firmGov.flush("member_removal").catch(() => undefined);
+          continue;
         }
+        // 报到了也只是封存：有风控负责人的所，风控允许后才清除（每次与中软同步后再看一次）
+        if (!all && removalSealed(matter_id)) continue;
         await purgeAgentDataFor(matter_id);
+        db.run(`UPDATE pending_wipes SET wiped_at = ? WHERE matter_id = ?`, [new Date().toISOString(), matter_id]);
         appendAuditEvent(db, keyctx.signer, { tenantId: identity.tenantId, actorId: identity.userId, action: "matter.local_agent_data_purged", kind: "matter", objectId: matter_id, matterId: matter_id, detailHash: createHash("sha256").update(all ? "device_revoked" : "membership_removed").digest("hex") });
         done.push(matter_id);
       } catch {
@@ -1496,6 +1638,73 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
     return done;
   };
   governance.onSelfRevoked(() => void purgeLocalAgentData(true).catch(() => {}));
+  // V55 恢复第 8 项：停用或移出团队后，下次联网时删掉本机的团队事项密钥
+  if (controlPlane) {
+    keyWipeRef.current = () =>
+      runKeyWipe({
+        db,
+        tenantId: identity.tenantId,
+        deviceId: device.deviceId,
+        call: (m, p, b) => controlPlane.request(m, p, b),
+        openSigned: (env, kind) => governance.openSigned(env, kind),
+        purgeAgent: purgeAgentDataFor,
+        stopRuns: (mid) => stopLocalRuns(mid, "你已不在本所团队"),
+        dropCopies: () => void dropPreUpgradeCopies(config.dbFile, { all: true }),
+        audit: (action, objectId, detail) => appendAuditEvent(db, signer, { tenantId: identity.tenantId, actorId: identity.userId, action, kind: "device", objectId, matterId: null, detailHash: createHash("sha256").update(JSON.stringify(detail)).digest("hex") }),
+      }).then((r) => {
+        // 回执要在这一轮发出去：之后这台电脑可能再也不联网
+        if (r) return firmGov.flush("key_wipe").then(() => broadcastRef.current?.({ type: "governance.updated" }));
+      });
+  }
+  // 几处都会触发（收到同事的改动、与中软同步之后、移出报到之后）：同时只跑一轮，跑着的时候又来了就再跑一轮
+  let wiping = false;
+  let wipeAgain = false;
+  wipeAfterReportRef.current = () => {
+    if (wiping) {
+      wipeAgain = true;
+      return;
+    }
+    wiping = true;
+    void purgeLocalAgentData(false)
+      .catch(() => {})
+      .finally(() => {
+        wiping = false;
+        if (wipeAgain) {
+          wipeAgain = false;
+          wipeAfterReportRef.current?.();
+        }
+      });
+  };
+  // 启动后每次与中软同步完再看一次：之前没报到、或因任务在跑没擦成的
+  governance.onDirectoryApplied(() => wipeAfterReportRef.current?.());
+  /**
+   * V55 G1a：律所把某人离职停用后（治理文件 offboarded，他名下电脑已全部吊销），本机是在册负责人的团队事项把他移出并换新密钥——
+   * 走现有的“移出已离开的同事”，不另写一套。他是负责人的不自动移出：凭离开名单放宽权限的事要负责人在自己电脑上确认（界面“已离开成员”里办）。做不成的（例如他还管着同步、没有别的在用负责人）记下原因，下次同步再试。
+   */
+  settleOffboardedRef.current = async () => {
+    const body = governanceBody(db, identity.tenantId);
+    if (!body?.team || governance.exitMode()) return;
+    for (const g of body.offboarded) {
+      // 重新入职（名下又有在用电脑）的不动
+      if (g.uid === identity.userId || wrappableDevices(db, identity.tenantId, [g.uid]).length > 0) continue;
+      for (const m of db.all<{ matter_id: string; role: string }>(
+        `SELECT m.matter_id, x.matter_role AS role FROM matters m
+           JOIN matter_members me ON me.matter_id = m.matter_id AND me.user_id = ? AND me.removed_at IS NULL AND me.matter_role = 'owner'
+           JOIN matter_members x ON x.matter_id = m.matter_id AND x.user_id = ? AND x.removed_at IS NULL
+          WHERE m.tenant_id = ? AND m.collab_scope = 'team' AND m.lifecycle <> 'purged'`,
+        [identity.userId, g.uid, identity.tenantId],
+      )) {
+        const k = `offboard:${m.matter_id}:${g.uid}`;
+        try {
+          await (api["matters.members.remove"] as (p: unknown, id: Identity) => unknown)({ matter_id: m.matter_id, user_id: g.uid, confirm_departed: m.role !== "owner" }, identity);
+          db.run(`DELETE FROM relay_kv WHERE k = ?`, [k]);
+        } catch (e) {
+          const reason = String(((e as DomainError)?.detail as { reason?: unknown } | undefined)?.reason ?? (e as DomainError)?.code ?? "failed");
+          db.run(`INSERT INTO relay_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, [k, JSON.stringify({ at: new Date().toISOString(), reason, text: String((e as Error)?.message ?? "").slice(0, 200) })]);
+        }
+      }
+    }
+  };
   // 删除中途中断（复核 C-A09）：已删除事项残留的块目录在启动时补删（密钥早已删除，残留块本就不可解）
   for (const { matter_id } of db.all<{ matter_id: string }>(`SELECT matter_id FROM matters WHERE lifecycle = 'purged'`, [])) {
     try {
@@ -1519,6 +1728,9 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
   };
   queue.setOnSettle((runId) => {
     approvals.revokeRun(runId);
+    const done = db.get<{ status: string; terminal_reason: string | null }>(`SELECT status, terminal_reason FROM runs WHERE run_id = ?`, [runId]);
+    const system = done ? systemFailureOf(done.status, done.terminal_reason) : null;
+    if (system && runIsLocal(db, runId, device.deviceId) && governance.mode === "control_plane" && queueRefund(db, identity.tenantId, runId, runAttemptNo(db, runId), system)) void firmGov.flush("refund").catch(() => undefined);
     broadcast({ type: "run.settled", run_id: runId });
   });
   broadcastRef.current = broadcast;
@@ -1562,6 +1774,13 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
   if (hasEvents && !hasTodayCheckpoint) checkpointDaily();
   const dailyTimer = setInterval(checkpointDaily, 24 * 3600 * 1000);
   dailyTimer.unref();
+  // 成果页（V55 B1b）：空闲 10 分钟的编辑会话合成一个版本
+  const draftIdleTimer = setInterval(() => {
+    void Promise.resolve()
+      .then(() => api["drafts.commit_idle"]!({}, identity))
+      .catch((e) => slog.event("KERNEL_DRAFT_COMMIT_FAILED", errFields(e)));
+  }, 60_000);
+  draftIdleTimer.unref();
   // 主线程卡顿记录（第 79 批 D-399）：内核主线程忙约 40 秒时闸门授权超时、子进程心跳中断，进行中的任务失败却查不到原因；
   // 每秒一拍，晚到 5 秒以上记一条 KERNEL_LOOP_STALL（只有毫秒数），供诊断导出定位
   let loopTickAt = Date.now();
@@ -1582,6 +1801,8 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
     syncTimer = setInterval(() => {
       // 退出模式（许可到期或未取得、本设备被吊销；第 02 篇 §10）：同步不可用
       if (governance.exitMode()) return;
+      // V55 G0⑧（d）：启用设备目录的律所不走共享文件夹同步
+      if (governance.directoryGated()) return;
       try {
         const relayControl = { foreign: (mid: string) => shareRelay.foreignController(mid), controller: (mid: string) => shareRelay.controllerOf(mid) };
         const ex = syncExport({ db, blobs, keyctx, tenantId: identity.tenantId, relayControl, legacyMemberRows: config.legacyMemberRows }, { shareDir });
@@ -1637,6 +1858,24 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
   // 第 78 批（D-379）：通用办公——经出站闸门 /o/<本机任务>/office；令牌 mid = office、rid = 本机任务编号（闸门核对任务属于本人）
   const office = new OfficeJobs({
     db,
+    // V55 G0②、G1a：团队与律所缺省关，按治理文件里的名单开；取不到或过期的按没开；个人（与没有后台的单机）首次确认一次告知
+    access: (tid, uid) => {
+      if (controlPlane && !(!!acct && (!lockOwner || accountMeta?.workspace_kind === "personal"))) {
+        const g = governanceBody(db, tid);
+        if (!g || !(Date.parse(g.expires_at) > Date.now())) return { state: "closed", reason: "unknown" };
+        // 团队整个没开通，与开通了但没给这个人开，是两件事：前者找管理员开通，后者请管理员把他加进名单
+        if (!g.office.enabled) return { state: "closed", reason: "not_opened" };
+        return g.office.members === null || g.office.members.includes(uid) ? { state: "open" } : { state: "closed", reason: "not_listed" };
+      }
+      return db.get(`SELECT 1 AS x FROM office_notice_acks WHERE tenant_id = ? AND user_id = ? AND version = ?`, [tid, uid, OFFICE_NOTICE_VERSION]) ? { state: "open" } : { state: "needs_notice" };
+    },
+    readPdf: async (buf, filename) => {
+      const r = await parseWithPipeline(buf, filename, "application/pdf", { ocrModelPaths, mockOcr: env.ZR_PARSE_OCR_MOCK === "1", worker: { execPath: env.KWL_PARSE_NODE || undefined, entry: env.KWL_PARSE_WORKER_ENTRY || undefined } });
+      return { text: r.text, pageCount: r.pageCount, unreadablePages: r.pages.filter((p) => p.quality === "unreadable" || (p.kind !== "text" && p.charCount === 0)).length };
+    },
+    trace: (t, tid) => {
+      if (controlPlane && governanceBody(db, tid)) recordOfficeTrace(db, tid, t);
+    },
     gate: officeSocketPort({
       socket: async () => (await gate.ensure()).socketPath,
       token: (task) => mintTaskToken({ tid: task.tid, uid: task.uid, mid: "office", rid: task.jobId, jti: `of_${randomUUID()}`, scope: ["egress:office"] }, 300),
@@ -1644,7 +1883,7 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
     // 与无事项问答同一口径：本人在册事项的当事人词典（容忍写法变体）
     parties: (text, tid, uid) => {
       const ms = db.all<{ matter_id: string; title: string }>(
-        `SELECT m.matter_id, m.title FROM matters m JOIN matter_members mm ON mm.matter_id = m.matter_id AND mm.user_id = ? AND mm.removed_at IS NULL WHERE m.tenant_id = ?`,
+        `SELECT m.matter_id, m.title FROM matters m JOIN open_matter_members mm ON mm.matter_id = m.matter_id AND mm.user_id = ? AND mm.removed_at IS NULL WHERE m.tenant_id = ?`,
         [uid, tid],
       );
       return ms.filter((m) => tokens.partiesIn(m.matter_id, text).length > 0);
@@ -1658,7 +1897,7 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
   // 本机端点：回环 TCP（开发/桥接；ZR_KERNEL_TCP=off 关闭以验证纯管道模式）+ 命名管道（Agent 宿主通道）
   const tcpOff = env.ZR_KERNEL_TCP === "off";
   const servers: LocalServers = await startLocalServer(
-    { db, blobs, selfDeviceId: device.deviceId, broker, lawdb, secret: taskTokenKey(), revoked: { rids: revokedRids, jtis: revokedJtis }, stats: localStats, mcpToolsAllowlist: LEGAL_MCP_TOOLS, tokens, firmName: config.activation?.firm_name ?? null, research, prodb },
+    { db, blobs, selfDeviceId: device.deviceId, broker, lawdb, secret: taskTokenKey(), revoked: { rids: revokedRids, jtis: revokedJtis }, stats: localStats, mcpToolsAllowlist: LEGAL_MCP_TOOLS, tokens, firmName: config.activation?.firm_name ?? null, research, prodb, work: workDeps },
     { port: tcpOff ? -1 : Number(env.ZR_KERNEL_LOCAL_PORT ?? 0), pipePath },
   );
   const localPort = localServerPort(servers.tcp);
@@ -1685,7 +1924,7 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
     api["onboarding.check"] = () => onboarding.check();
     api["onboarding.reset"] = () => onboarding.reset();
     // 第 66 批（V40，D-292）：个人账号新电脑自动登记被风控暂停后，用短信验证码确认再登记
-    api["onboarding.device_confirm"] = (p) => onboarding.deviceConfirm((p ?? {}) as { phone?: unknown; sms_code?: unknown });
+    api["onboarding.device_confirm"] = (p) => onboarding.deviceConfirm((p ?? {}) as { phone?: unknown; sms_code?: unknown; on_device?: unknown });
     // 第 68 批（V42，D-295）：电脑数已满时就地移除一台再继续
     api["onboarding.unbind_device"] = (p) => onboarding.unbindForLogin((p ?? {}) as { device_id?: unknown });
     // 第 71 批（V45，D-298）：同时登录已满时就地让一台退出登录（可逆）再继续；等批准期间改用另一个账号（放弃那个申请）
@@ -1789,6 +2028,11 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
     call: controlPlane ? (m, p, b) => controlPlane.request(m, p, b) : null,
     audit: (action, kind, objectId) => appendAuditEvent(db, signer, { tenantId: identity.tenantId, actorId: identity.userId, action, kind, objectId, matterId: null }),
     ...(controlPlane ? { afterApprove: () => controlPlane.sync() } : {}),
+    riskNames: () => {
+      const roster = readRosterCache(keysDir, identity.tenantId)?.members ?? [];
+      const names = riskMembers(db, identity.tenantId).map((r) => roster.find((m) => m.user_id === r.uid)?.name ?? db.get<{ display_name: string }>(`SELECT display_name FROM users WHERE user_id = ?`, [r.uid])?.display_name ?? null).filter((n): n is string => !!n && !n.startsWith("usr_"));
+      return names.length ? names.join("、") : null;
+    },
   });
   api["members.invite"] = (p) => members.invite(p ?? {});
   api["members.list"] = () => members.list();
@@ -1974,7 +2218,7 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
       const st = readBackupState(backupDeps.stateFile);
       const { created: pk, verified: pv, latestVerified, recent } = packageStats();
       const staleDays = st.last_ok_at ? Math.floor((Date.now() - Date.parse(st.last_ok_at)) / 86400_000) : null;
-      return { configured: !!st.dir, last_ok_at: st.last_ok_at, last_error: st.last_error, stale_days: staleDays, running: backupProgress, files: st.last_files, bytes: st.last_bytes, packages_created: pk, packages_verified: pv, latest_package_verified: latestVerified, recent_packages: recent, revoked: revoked(), firm_root: firmRootBackup() };
+      return { configured: !!st.dir, last_ok_at: st.last_ok_at, last_error: st.last_error, stale_days: staleDays, running: backupProgress, files: st.last_files, bytes: st.last_bytes, packages_created: pk, packages_verified: pv, latest_package_verified: latestVerified, recent_packages: recent, revoked: revoked(), firm_root: firmRootBackup(), pre_upgrade_at: preUpgradeCopies(config.dbFile)[0]?.at ?? null, pre_upgrade_missing: copyMissing };
     };
     api["backup.configure"] = (p) => {
       notRevoked();
@@ -2013,6 +2257,8 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
       if (!purge) continue;
       api[name] = async (p, id) => {
         const r = await purge(p, id);
+        // 升级前留的那一份账本里还有这个事项的密钥包裹：一并删掉
+        dropPreUpgradeCopies(config.dbFile, { all: true });
         if (markPrunePending(backupDeps.stateFile) && !revoked()) {
           const inFlight = backupRun;
           if (inFlight) void inFlight.catch(() => {}).finally(backgroundBackup);
@@ -2021,6 +2267,46 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
         return r;
       };
     }
+    // V55 G0⑤：恢复份额的分发、删除回执与使用（services/escrow.ts；命令行工具经 escrow.tool_open 的一次性连接码接入）
+    const escrow = new EscrowService({
+      db,
+      tenantId: identity.tenantId,
+      keysDir,
+      firmName: config.activation?.firm_name ?? config.firmSlug,
+      firm,
+      insideDataRoot,
+      backup: {
+        dir: () => readBackupState(backupDeps.stateFile).dir,
+        pending: () => readBackupState(backupDeps.stateFile).prune_pending === true,
+        lastOkAt: () => readBackupState(backupDeps.stateFile).last_ok_at,
+        markPrune: () => void markPrunePending(backupDeps.stateFile),
+        // 正在跑的那次是删除份额之前开始的，等它结束再备份一次
+        run: async () => {
+          if (backupRun) await backupRun.catch(() => undefined);
+          await startBackup();
+        },
+      },
+      packagesCreated: () => db.all<{ at: string }>(`SELECT created_at AS at FROM audit_events WHERE action = 'recovery.package_created' AND tenant_id = ? ORDER BY audit_event_id DESC`, [identity.tenantId]).map((r) => r.at),
+      rewrap: (pub) => rewrapForEscrow(db, identity.tenantId, device.deviceId, device.keys.encPrivateKeyPem, pub),
+      audit: (action, objectId, detail) => {
+        const matter = objectId.startsWith("mat_");
+        appendAuditEvent(db, signer, { tenantId: identity.tenantId, actorId: identity.userId, action, kind: matter ? "matter" : "device", objectId: matter ? objectId : device.deviceId, matterId: matter ? objectId : null, ...(detail === undefined ? {} : { detailHash: createHash("sha256").update(JSON.stringify(detail)).digest("hex") }) });
+      },
+      notifyUse: (useId, body) => {
+        if (controlPlane) enqueueOutbox(db, identity.tenantId, { kind: "escrow_use", ref: useId, path: "/v1/escrow-uses", body });
+      },
+      requireHolder: () => {
+        notRevoked();
+        if (!existsSync(join(keysDir, "firm-root.json"))) throw new DomainError("forbidden", "恢复份额只能在律所开通时的那台电脑上分发", 403, { reason: "not_root_device" });
+        if (!isFirmAdmin()) throw new DomainError("forbidden", "需要律所管理员或合伙人角色", 403);
+      },
+      externalOnly: BUNDLED,
+    });
+    const isFirmAdmin = () => ["firm_admin", "partner"].includes(db.get<{ role: string }>(`SELECT role FROM memberships WHERE tenant_id = ? AND user_id = ?`, [identity.tenantId, identity.userId])?.role ?? "");
+    escrowRef.current = escrow;
+    const escrowApi = createEscrowApi({ escrow, isAdmin: isFirmAdmin, invoke: async (m, p) => await api[m]!(p as never, identity) });
+    Object.assign(api, escrowApi.api);
+    shutdownHooks.push(() => escrowApi.host.close());
     shutdownHooks.push(() => {
       if (backupFirst) clearTimeout(backupFirst);
       if (backupTimer) clearInterval(backupTimer);
@@ -2070,6 +2356,10 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
   let handoverTimer: NodeJS.Timeout | null = null;
   let handoverFirst: NodeJS.Timeout | null = null;
   let handoverSyncTimer: NodeJS.Timeout | null = null;
+  realignReminders.current = () => {
+    const r: unknown = api["deadlines.realign"]?.({}, identity);
+    if (r instanceof Promise) r.catch((e: unknown) => slog.event("KERNEL_REMINDER_TICK_FAILED", errFields(e)));
+  };
   if (controlPlane && !config.onboarding && env.ZR_HANDOVER_REPORT_MS !== "off") {
     const every = Math.max(60_000, Number(env.ZR_HANDOVER_REPORT_MS ?? 6 * 3600_000) || 6 * 3600_000);
     const run = (reason: string) => void Promise.resolve(api["members.handover_report"]?.({ reason }, identity)).catch(() => undefined);
@@ -2102,7 +2392,17 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
     signer,
     gate,
     contentCheckScheduled: contentTimer !== null,
+    /** 同步引擎的依赖（测试直接驱动引擎用；接口与定时器都不经它）。 */
+    syncDeps: () => ({
+      db,
+      blobs,
+      keyctx,
+      tenantId: identity.tenantId,
+      legacyMemberRows: config.legacyMemberRows,
+      relayControl: { foreign: (mid: string) => shareRelay.foreignController(mid), controller: (mid: string) => shareRelay.controllerOf(mid) },
+    }),
     purgeRevokedAgentData: () => purgeLocalAgentData(false),
+    workDeps,
     childSelftest: () =>
       runChildSelftest({
         gate,
@@ -2175,12 +2475,14 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
       await gate.close().catch(() => {});
       clearInterval(dailyTimer);
       clearInterval(loopStallTimer);
+      clearInterval(draftIdleTimer);
       if (syncTimer) clearInterval(syncTimer);
       if (sessionCheckTimer) clearInterval(sessionCheckTimer);
       if (handoverTimer) clearInterval(handoverTimer);
       if (handoverFirst) clearTimeout(handoverFirst);
       if (handoverSyncTimer) clearTimeout(handoverSyncTimer);
       handoverAfterSync.current = null;
+      realignReminders.current = null;
       if (contentTimer) clearInterval(contentTimer);
       if (reminderTimer) clearInterval(reminderTimer);
       if (contentFirst) clearTimeout(contentFirst);
@@ -2243,14 +2545,12 @@ function materialCountOf(db: KernelDb, matterId: string): number {
 }
 
 /**
- * 单次运行的工具调用与子任务预算（第 78 批）：原为固定 200 次、2 个子任务——尽调一单 89 份材料，光逐份读就要上百次调用，
- * 诉讼全景会派 4～6 个子任务，每超一次律师要点一次“允许”（第 78 批盲评 T3 实测）。按材料份数放宽：每份材料多给 4 次调用；
- * 子任务每 5 份多给 1 个（向上取整），上限 1,000 次、10 个子任务。第 6 轮 T3：34 份材料原只给 4 个，方法要求的“一批不超过 6 组”
- * 照做也要问两次，实际派了 11 个、律师连点 8 次；现给 9 个，方法照做不打扰律师。预算仍是失控兜底（超了照旧出确认卡），不是工作量配额。纯函数。
+ * 单次运行的工具调用预算（第 78 批）：尽调一单 89 份材料，光逐份读就要上百次调用，按材料份数放宽：每份多给 4 次，上限 1,000 次。
+ * 预算是失控兜底（超了出确认卡），不是工作量配额。V55 A3：子任务名额为 0——材料多时用 materials.digest，由内核逐份读。纯函数。
  */
 export function runBudgetFor(materials: number): { maxToolCalls: number; maxSubagents: number } {
   const n = Math.max(0, Math.floor(materials));
-  return { maxToolCalls: Math.min(1_000, 200 + 4 * n), maxSubagents: Math.min(10, 2 + Math.ceil(n / 5)) };
+  return { maxToolCalls: Math.min(1_000, 200 + 4 * n), maxSubagents: 0 };
 }
 
 const MODE_RANK = { chat: 0, manual: 1, default: 2, auto: 3 } as const;

@@ -58,8 +58,8 @@ interface Item {
 // 事项、任务改为下面的分组（对应 Kimi 的“项目”“任务”）；问答移到顶部 Work / Chat 切换。
 const WORK_NAV: Item[] = [
   { key: "deliverables", label: "成果", icon: Icon.file, href: "/deliverables" },
-  { key: "reminders", label: "期限提醒", icon: Icon.bell, href: "/reminders" },
-  { key: "methods", label: "方法库", icon: Icon.plug, href: "/methods" },
+  { key: "reminders", label: "期限", icon: Icon.bell, href: "/reminders" },
+  { key: "methods", label: "方法", icon: Icon.plug, href: "/methods" },
 ];
 
 /** 侧栏收起（对齐 Kimi：头部右侧的收起按钮；收起后点品牌标识展开）记在本机偏好。 */
@@ -356,12 +356,12 @@ export function Sidebar({ route }: { route: Route }) {
               </span>
             </button>
             {WORK_NAV.map((it) => {
-              const active = route.page === it.key || (it.key === "deliverables" && route.page === "review");
+              const active = route.page === it.key || (it.key === "deliverables" && (route.page === "review" || route.page === "doc"));
               return (
                 <button key={it.key} className={`nav-item${active ? " active" : ""}`} onClick={() => nav(it.href)} title={it.label} data-tour={`nav-${it.key}`}>
                   <span className="nav-icon">{it.icon()}</span>
                   <span className="nav-label">{it.label}</span>
-                  {it.key === "deliverables" && pending > 0 && <span className="badge" aria-label={`${pending} 份待复核`}>{pending}</span>}
+                  {it.key === "deliverables" && pending > 0 && <span className="badge" aria-label={`${pending} 份等签发`}>{pending}</span>}
                   {it.key === "reminders" && unreadReminders > 0 && <span className="badge" aria-label={`${unreadReminders} 条未读提醒`}>{unreadReminders}</span>}
                 </button>
               );
@@ -446,6 +446,8 @@ export function Sidebar({ route }: { route: Route }) {
                         </>
                       ) : null}
                       {runName(r)}
+                      {/* 几件事都叫“代理词”时，光看名字分不清是哪一件 */}
+                      {runs.some((x) => x.run_id !== r.run_id && x.matter_id !== r.matter_id && runName(x) === runName(r)) && <span className="muted"> · {r.matter_title}</span>}
                     </button>
                   );
                 })}

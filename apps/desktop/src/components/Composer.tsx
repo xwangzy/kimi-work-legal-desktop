@@ -73,14 +73,12 @@ export function Composer(props: {
    * 打开该场景的开始面板。未提供时菜单只有“自由描述”。
    */
   onPickScenario?: (card: ScenarioCard) => void;
-  /** 意图建议（UIUX P0-2）：根据描述建议一个业务场景，不自动切换。 */
-  suggestion?: { title: string; gets: string; onUse: () => void; onDismiss: () => void } | null;
   /** 输入框上方的提示条（Kimi 首页同款：贴在输入框顶边的灰色条）；没有要提示的事时不传。 */
   notice?: ReactNode;
 }) {
   const { value, onChange } = props;
   const [menu, setMenu] = useState<"method" | "material" | "matter" | "add" | "place" | null>(null);
-  /** 材料弹层标题栏的“上传文件”：打开弹层里 MaterialPicker 的选择文件（进度与结果在弹层里显示）。 */
+  /** 材料弹层标题栏的“选择文件”：打开弹层里 MaterialPicker 的选择文件（进度与结果在弹层里显示）。 */
   const pickInPop = useRef<(() => void) | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // 第 66 批（V40 P0-4）：拖到输入框上的文件；没选事项时先暂存，选好事项再存进去
@@ -198,11 +196,11 @@ export function Composer(props: {
         }
         right={
           <>
-            {/* 模型（Kimi 输入框右下同位）：任务固定用 K3（子步骤用 K2.6），具体型号由律所的云端路由决定——只显示、不做假的下拉 */}
+            {/* 模型（Kimi 输入框右下同位）：任务用 K3，具体型号由律所的云端路由决定——只显示、不做假的下拉 */}
             {props.models && props.models.length > 0 && props.onModelChange ? (
-              <ModelPicker title="任务模型" choices={props.models} value={props.model ?? null} onChange={props.onModelChange} foot="任务的主要步骤用所选模型，辅助步骤用 K2.6；按实际用量计入你的额度。" problem={props.modelProblem ?? null} />
+              <ModelPicker title="任务模型" choices={props.models} value={props.model ?? null} onChange={props.onModelChange} foot="按实际用量计入你的额度。" problem={props.modelProblem ?? null} />
             ) : (
-              <span className="model-label" title="任务由 Kimi K3 处理（辅助步骤用 K2.6）">K3</span>
+              <span className="model-label" title="任务由 Kimi K3 处理">K3</span>
             )}
           </>
         }
@@ -223,25 +221,6 @@ export function Composer(props: {
         // 回车发送、Shift + 回车换行（拍板第 23 项，与 Chat 统一）；中文输入法组字时回车不发送
         onKeyDown={sendOnEnter(send)}
       />
-      {/* 第 72 批第二轮（C2 必改 3）：“放进哪个事项”打开时建议条收起（并进浮层一行文字链接），同屏只留一个黑色主按钮 */}
-      {props.suggestion && menu !== "place" && (
-        <div className="suggest-bar" role="status">
-          <span className="suggest-text">
-            这看起来是<b>「{props.suggestion.title}」</b>：会得到{props.suggestion.gets}。
-          </span>
-          <button className="btn-ghost btn-sm" onClick={props.suggestion.onUse}>使用{props.suggestion.title}</button>
-          {/* 第 27 批走查：点完焦点回到输入框，回车照常能发起（原来焦点停在这个按钮上，快捷键失效） */}
-          <button
-            className="btn-link"
-            onClick={() => {
-              props.suggestion?.onDismiss();
-              textRef.current?.focus();
-            }}
-          >
-            仍按我的描述处理
-          </button>
-        </div>
-      )}
       {(value.scenario !== "a1.agent_task" || value.documentIds.length > 0) && (
         <div className="composer-chips">
           {value.scenario !== "a1.agent_task" && (
@@ -349,7 +328,7 @@ export function Composer(props: {
                   <span className="mat-pop-name"><Icon.folder /> <span className="mat-pop-name-text">{clipTitle(matter?.title ?? "本事项")}</span></span>
                   {props.importOne && (
                     <button type="button" className="btn-ghost btn-sm mat-pop-upload" onClick={() => pickInPop.current?.()}>
-                      <Icon.upload /> 上传文件
+                      <Icon.upload /> 选择文件
                     </button>
                   )}
                 </div>
@@ -412,17 +391,6 @@ export function Composer(props: {
           matters={props.matters}
           goal={value.goal}
           anchor={chipRef.current}
-          suggestion={
-            props.suggestion
-              ? {
-                  title: props.suggestion.title,
-                  onUse: () => {
-                    setMenu(null);
-                    props.suggestion?.onUse();
-                  },
-                }
-              : null
-          }
           onPlace={(m, created) => {
             setMenu(null);
             props.onPlace?.(m, created);

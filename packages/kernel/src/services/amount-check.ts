@@ -27,6 +27,10 @@ export interface AmountBlocks {
 export interface AmountDoc extends AmountBlocks {
   filename: string;
   kind: "docx" | "xlsx";
+  /** 文书自己的标题（Word 成果）。 */
+  title?: string;
+  /** 文件名认不出类型时补认的类型（见 doc-type.ts）。 */
+  docType?: string;
 }
 export interface AmountCheckInput {
   docs: AmountDoc[];
@@ -333,6 +337,9 @@ function runEquations(blocks: AmountBlocks): EqOutcome {
   return out;
 }
 
+/** 成立的算式里出现的数（分）。 */
+export const equationNumbers = (blocks: AmountBlocks): Set<number> => new Set(runEquations(blocks).okNums.map(cents));
+
 /** 算式复核：写出来的算式复算不成立的，逐条报出。 */
 export function equationIssues(blocks: AmountBlocks): EquationIssue[] {
   return runEquations(blocks).issues;
@@ -341,7 +348,7 @@ export function equationIssues(blocks: AmountBlocks): EquationIssue[] {
 // ───────────────────────── B. 跨成果金额对账 ─────────────────────────
 
 /** 文字里所有的数（出处集合用）：带“万 / 万元”的另存换算值。 */
-function allNumbers(text: string, into: Set<number>): void {
+export function allNumbers(text: string, into: Set<number>): void {
   const s = normalize(text);
   for (const m of s.matchAll(/(\d+(?:,\d+)*(?:\.\d+)?)(\s*万)?/g)) {
     const n = parseNum(m[1]!);
@@ -356,6 +363,45 @@ function allNumbers(text: string, into: Set<number>): void {
     into.add(cents(n));
     if (m[2]) into.add(cents(n * 10000));
   }
+}
+const CN = "零一二三四五六七八九";
+/** “十三”“十二”“24”→ 数。 */
+function monthsOf(t: string): number {
+  if (/^\d+$/.test(t)) return Number(t);
+  const [a, b] = t.includes("十") ? [t.split("十")[0]!, t.split("十")[1]!] : ["", t];
+  return (t.includes("十") ? (a ? CN.indexOf(a) : 1) * 10 : 0) + (b ? CN.indexOf(b) : 0);
+}
+/**
+ * 材料表格里某一列连续几行之和也算有出处（V55 m25：“十三个月应发合计 451,086.21 元除以 12”是对方算错的证据，
+ * 各月数就在工资表里，却被报成“找不到出处”，修改轮把这句最有力的证明删了）。每列至少三行连续的数；表太长的不算。
+ */
+function columnRunSums(text: string, into: Map<number, Set<number>>): void {
+  let table: (number | null)[][] = [];
+  const flush = (): void => {
+    const rows = table;
+    table = [];
+    if (rows.length < 3 || rows.length > 120) return;
+    const width = Math.min(30, Math.max(...rows.map((r) => r.length)));
+    for (let c = 0; c < width; c++) {
+      for (let i = 0; i < rows.length; i++) {
+        let sum = 0;
+        for (let j = i; j < rows.length; j++) {
+          const v = rows[j]![c];
+          if (v === null || v === undefined) break;
+          sum += v;
+          if (j - i >= 2) (into.get(cents(sum)) ?? into.set(cents(sum), new Set()).get(cents(sum))!).add(j - i + 1);
+        }
+      }
+    }
+  };
+  for (const line of text.split("\n")) {
+    if (!line.includes("\t")) {
+      flush();
+      continue;
+    }
+    table.push(line.split("\t").map((x) => (/^\s*-?\d[\d,]*(?:\.\d+)?\s*元?\s*$/.test(x) ? parseNum(normalize(x).replace(/元/g, "").trim()) : null)));
+  }
+  flush();
 }
 function cellNumbers(v: unknown, into: Set<number>): void {
   if (typeof v === "number") {
@@ -372,8 +418,10 @@ const NOT_MONEY_COL_RE = /率|比例|天数|日数|日期|期限|编号|序号|�
 /** 算出来的金额：≥1,000，且有非零角分或不是 100 的整数倍（整百整千的多是约定数，不是算的）。 */
 const isComputed = (n: number) => n >= 1000 && cents(n) % 10000 !== 0;
 
-interface Found {
+export interface Found {
   amount: number;
+  /** 在原文里的位置 */
+  at: number;
   where: string;
   text: string;
   /** 所在段落或表格行里出现的全部数（按出现顺序，元）：用来认“就地算出来的”金额。 */
@@ -381,7 +429,7 @@ interface Found {
 }
 
 /** 一段文字里按出现顺序的全部数（带“万 / 万元”的换算成元；百分比不收）。 */
-function numbersInOrder(text: string): number[] {
+export function numbersInOrder(text: string): number[] {
   const out: number[] = [];
   const s = normalize(text);
   for (const m of s.matchAll(/(\d+(?:,\d+)*(?:\.\d+)?)(\s*万元?)?(?![\d%‰])/g)) {
@@ -392,7 +440,7 @@ function numbersInOrder(text: string): number[] {
 }
 
 /** 文字里带“元 / 万元”的金额。 */
-function textAmounts(where: string, text: string, into: Found[], local?: number[]): void {
+export function textAmounts(where: string, text: string, into: Found[], local?: number[]): void {
   const s = normalize(text);
   const nums = local ?? numbersInOrder(text);
   for (const m of s.matchAll(/(\d+(?:,\d+)*(?:\.\d+)?)\s*(万元|元)/g)) {
@@ -407,7 +455,7 @@ function textAmounts(where: string, text: string, into: Found[], local?: number[
     if (/(?:案号|编号|证号|电话|手机|账号|卡号|号码)[:：\s]*$/.test(before)) continue;
     // 估算的数（“约 7,975 元”“3,000 元左右”）：本来就不是逐分算的，不追出处
     if (APPROX_BEFORE_RE.test(before) || APPROX_AFTER_RE.test(s.slice(at + m[0].length, at + m[0].length + 4)) || approxInClause(s, at)) continue;
-    into.push({ amount: n, where, text: clip(text.slice(Math.max(0, at - 16), at + m[0].length + 8).trim(), 60), local: nums });
+    into.push({ amount: n, at, where, text: clip(text.slice(Math.max(0, at - 16), at + m[0].length + 8).trim(), 60), local: nums });
   }
 }
 
@@ -420,7 +468,7 @@ function docAmounts(doc: AmountDoc): Found[] {
       const col = String(r.columns?.[j] ?? "");
       const a = typeof c === "string" ? cellAmount(c) : null;
       if (a && (a.unit || (MONEY_COL_RE.test(col) && !NOT_MONEY_COL_RE.test(col)))) {
-        found.push({ amount: a.n, where: r.where, text: clip(`${col ? `${col}：` : ""}${String(c).trim()}`, 60), local });
+        found.push({ amount: a.n, at: 0, where: r.where, text: clip(`${col ? `${col}：` : ""}${String(c).trim()}`, 60), local });
         return;
       }
       if (typeof c === "string" && !a) textAmounts(r.where, c, found, local);
@@ -463,7 +511,7 @@ function derivable(f: Found, pool: number[]): boolean {
   return false;
 }
 
-const ORPHAN_FIX = "这个金额在本任务最新的计算表和材料里都找不到出处：是旧数就改成计算表里的数；是新算出来的，把它补进计算表，或在文书里写出算式";
+const ORPHAN_FIX = "这个金额在本任务最新的计算表和材料里都找不到出处：是旧数就改成计算表里的数；是新算出来的，把它补进计算表或核对清单，写明怎么算的；算式不写进诉讼请求、答辩请求和论证正文";
 const MAX_ORPHANS_PER_DOC = 12;
 
 interface OrphanOutcome {
@@ -481,7 +529,15 @@ function runOrphans(input: AmountCheckInput, eqByDoc: Map<AmountDoc, EqOutcome>)
     for (const p of x.paragraphs ?? []) allNumbers(p.text, known), sheetNums.push(...numbersInOrder(p.text));
     for (const r of x.rows ?? []) for (const c of [...r.cells, ...(r.columns ?? [])]) cellNumbers(c, known), sheetNums.push(...(typeof c === "number" ? [c] : numbersInOrder(String(c ?? ""))));
   }
-  for (const s of input.sources ?? []) allNumbers(s, known);
+  const runs = new Map<number, Set<number>>();
+  for (const s of input.sources ?? []) allNumbers(s, known), columnRunSums(s, runs);
+  /** 写了“十二个月合计”而加的是十一行：少加了一个月，不算有出处。 */
+  const summed = (f: Found): boolean => {
+    const lens = runs.get(cents(f.amount));
+    if (!lens) return false;
+    const said = [...f.text.matchAll(/(\d{1,3}|[一二三四五六七八九十]{1,3})\s*个月/g)].map((m) => monthsOf(m[1]!));
+    return said.length === 0 || said.some((n) => lens.has(n));
+  };
   for (const doc of input.docs) {
     if (doc.kind !== "docx") continue;
     const eq = eqByDoc.get(doc) ?? runEquations(doc);
@@ -497,7 +553,8 @@ function runOrphans(input: AmountCheckInput, eqByDoc: Map<AmountDoc, EqOutcome>)
       if (known.has(k) || own.has(k) || covered.has(k) || cleared.has(k)) continue;
       // 同一行已有不成立的算式：那一行已经报了，不再逐格另报
       if (eq.badRows.has(f.where)) continue;
-      if (derivable(f, pool)) {
+      // “请求 5,000 元、认可 2,166.67 元，其余 2,833.33 元驳回”：与同段一个数相加等于材料里的数，读者一减就知道（V55 m25：为此把算式写进了答辩请求）
+      if (summed(f) || derivable(f, pool) || f.local.some((x) => x > 0 && known.has(k + cents(x)))) {
         cleared.add(k);
         groups.delete(k);
         continue;

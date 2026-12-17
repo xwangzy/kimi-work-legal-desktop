@@ -339,7 +339,9 @@ export function submitRiskCards(deps: ReviewDeps, scope: ToolScope, input: { doc
   const docId = optStr(input.document_version_id, 80) ?? soleDocument(deps.db, scope);
   const view = docId ? documentView(deps, scope.matterId, docId) : null;
   const base = runSeqBase(deps.db, "risk_cards", scope.matterId, scope.runId);
-  if (base.count + cards.length > RISK_CARD_LIMITS.perRun) throw new DomainError("validation", `本任务风险卡已达上限 ${RISK_CARD_LIMITS.perRun}`, 422);
+  // replaces：更正本任务已提交、律师还没处理的某一张（独立复核之后改了意见书，工作台的卡要跟着改）；编号与位置不变，不占名额
+  const replacing = cards.filter((c: any) => c?.replaces !== undefined && c?.replaces !== null).length;
+  if (base.count + cards.length - replacing > RISK_CARD_LIMITS.perRun) throw new DomainError("validation", `本任务风险卡已达上限 ${RISK_CARD_LIMITS.perRun}`, 422);
   const out: { card_id: string; seq: number; anchor_status: string; basis_checks: string[]; duplicate_of?: string; updated?: string; searched_found?: string[]; no_anchor?: true }[] = [];
   let seqOffset = 0;
   let relatedMissing = 0;
@@ -352,6 +354,13 @@ export function submitRiskCards(deps: ReviewDeps, scope: ToolScope, input: { doc
       const anchor = str(kind === "missing" ? (c?.insert_after ?? c?.anchor_text) : c?.anchor_text, RISK_CARD_LIMITS.anchor);
       const issue = str(c?.issue, RISK_CARD_LIMITS.field);
       if ((!anchor && kind !== "missing") || !issue) throw new DomainError("validation", `第 ${i + 1} 张卡缺少 anchor_text 或 issue`, 422);
+      const old = c?.replaces === undefined || c?.replaces === null ? null : (deps.db.get<{ card_id: string; seq: number; status: string }>(`SELECT card_id, seq, status FROM risk_cards WHERE matter_id = ? AND run_id = ? AND seq = ?`, [scope.matterId, scope.runId, Number(c.replaces)]) ?? undefined);
+      if (old === undefined) throw new DomainError("validation", `第 ${i + 1} 张卡：replaces 写的 ${String(c.replaces)} 不是本任务已提交的卡，编号见 riskcards.list 的 seq（this_task_only: true）`, 422);
+      if (old) seqOffset--;
+      if (old && old.status !== "proposed") {
+        out.push({ card_id: old.card_id, seq: old.seq, anchor_status: "located", basis_checks: [], updated: "lawyer_decided_not_updated" });
+        return;
+      }
       const searchedTerms = strList(c?.searched_terms, 30, 60);
       const searchedDocs = strList(c?.searched_docs, 30, 200);
       if (kind === "missing" && searchedTerms.length === 0)
@@ -379,7 +388,7 @@ export function submitRiskCards(deps: ReviewDeps, scope: ToolScope, input: { doc
       const storedAnchor = loc.status === "located" || loc.status === "cross_paragraph" ? canonical : anchor;
       const suggestion = typeof c?.suggestion === "string" ? c.suggestion.slice(0, RISK_CARD_LIMITS.field) : null;
       // 跨任务去重（复核 C-B05）：同一合同上锚点、问题与建议都相同、且仍有效（未被不采纳）的卡不再新增，回报已有的卡
-      const dup = docId
+      const dup = docId && !old
         ? deps.db.get<{ card_id: string; seq: number; anchor_status: string }>(
             `SELECT card_id, seq, anchor_status FROM risk_cards WHERE matter_id = ? AND document_version_id = ? AND anchor_text = ? AND issue = ? AND COALESCE(suggestion, '') = ? AND status <> 'rejected' LIMIT 1`,
             [scope.matterId, docId, storedAnchor, issue, suggestion ?? ""],
@@ -412,13 +421,18 @@ export function submitRiskCards(deps: ReviewDeps, scope: ToolScope, input: { doc
       const basis = verifyBasis(deps, scope.matterId, c?.basis);
       const related = relatedQuotes(deps, scope, docId, c?.related, i);
       const searchedFound = kind === "missing" ? recheckMissing(deps, scope, docId, view?.view ?? null, searchedTerms) : [];
-      const id = newId("riskCard");
-      const seq = base.next + i + seqOffset;
+      const id = old?.card_id ?? newId("riskCard");
+      const seq = old?.seq ?? base.next + i + seqOffset;
       deps.db.run(
         `INSERT INTO risk_cards (card_id, tenant_id, matter_id, run_id, document_version_id, seq, clause_ref, anchor_text, anchor_quote, anchor_start, anchor_end, anchor_status,
            severity, category, issue, basis, suggestion, fallback, needs_client_decision, assumptions, nature, bottom_line,
            kind, rule_source, rule_ref, searched_terms, searched_docs, searched_found, related)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(card_id) DO UPDATE SET document_version_id = excluded.document_version_id, clause_ref = excluded.clause_ref, anchor_text = excluded.anchor_text, anchor_quote = excluded.anchor_quote,
+           anchor_start = excluded.anchor_start, anchor_end = excluded.anchor_end, anchor_status = excluded.anchor_status, severity = excluded.severity, category = excluded.category, issue = excluded.issue,
+           basis = excluded.basis, suggestion = excluded.suggestion, fallback = excluded.fallback, needs_client_decision = excluded.needs_client_decision, assumptions = excluded.assumptions,
+           nature = excluded.nature, bottom_line = excluded.bottom_line, kind = excluded.kind, rule_source = excluded.rule_source, rule_ref = excluded.rule_ref,
+           searched_terms = excluded.searched_terms, searched_docs = excluded.searched_docs, searched_found = excluded.searched_found, related = excluded.related`,
         [
           id,
           scope.tenantId,
@@ -452,7 +466,7 @@ export function submitRiskCards(deps: ReviewDeps, scope: ToolScope, input: { doc
         ],
       );
       relatedMissing += related.filter((r) => r.anchor_status === "not_found").length;
-      out.push({ card_id: id, seq, anchor_status: loc.status, basis_checks: basis.map((b) => b.check), ...(searchedFound.length > 0 ? { searched_found: searchedFound.map((f) => f.term) } : {}), ...(!anchor ? { no_anchor: true as const } : {}) });
+      out.push({ card_id: id, seq, ...(old ? { updated: "replaced" } : {}), anchor_status: loc.status, basis_checks: basis.map((b) => b.check), ...(searchedFound.length > 0 ? { searched_found: searchedFound.map((f) => f.term) } : {}), ...(!anchor ? { no_anchor: true as const } : {}) });
     });
   });
   // 没写插入位置的缺失卡本来就没有锚点，不算“引文找不到”（复核 Q2-07）
@@ -476,6 +490,12 @@ export function submitRiskCards(deps: ReviewDeps, scope: ToolScope, input: { doc
     cards: out,
     note: notes.length > 0 ? notes.join("；") : "已提交，律师将在审查工作台逐张决定是否采纳",
   };
+}
+
+/** 本任务提交、律师还没处理的卡，写成一段文字给独立复核回看（代号形态）。没有卡时为空。 */
+export function openCardsText(db: KernelDb, matterId: string, runId: string): string {
+  return db.all<{ seq: number; clause_ref: string | null; issue: string; suggestion: string | null; fallback: string | null }>(`SELECT seq, clause_ref, issue, suggestion, fallback FROM risk_cards WHERE matter_id = ? AND run_id = ? AND status = 'proposed' ORDER BY seq`, [matterId, runId])
+    .map((c) => `第 ${c.seq} 张｜${c.clause_ref ?? ""}｜问题：${c.issue}${c.suggestion ? `｜首选条文：${c.suggestion}` : ""}${c.fallback ? `｜可退让：${c.fallback}` : ""}`).join("\n");
 }
 
 export interface RiskCardRow {
@@ -844,7 +864,7 @@ function currentAnchor(deps: ReviewDeps & { tokens: MatterTokenStore }, matterId
  */
 function planRedline(
   deps: ReviewDeps & { tokens: MatterTokenStore },
-  input: { matter_id: string; document_version_id: string; run_id?: string | null; skip_card_ids?: readonly string[]; audience?: RedlineAudience },
+  input: { matter_id: string; document_version_id: string; run_id?: string | null; skip_card_ids?: readonly string[] },
 ): { cards: RiskCardRow[]; patches: StructuredPatch[]; unchanged: RiskCardRow[]; no_insert_point: RiskCardRow[] } {
   const skip = new Set(input.skip_card_ids ?? []);
   let all = listRiskCards(deps.db, input.matter_id, {
@@ -863,19 +883,18 @@ function planRedline(
   const cards: RiskCardRow[] = [];
   const patches: StructuredPatch[] = [];
   const unchanged: RiskCardRow[] = [];
-  const internal = (input.audience ?? "internal") === "internal";
   for (const c of all) {
     const basis = c.basis.length > 0 ? `（依据：${c.basis.map((b) => `《${b.law}》${b.article ? `第${b.article}条` : ""}`).join("、")}）` : "";
     const rule = c.rule_ref ? `（规则：${c.rule_ref}）` : "";
     // 律师改写的文本是原文：先按本事项令牌化成与视图同一形态，再与引文比出最小修改范围（结构化补丁引擎会把代号还原回原文）
     const full = c.status === "modified" ? deps.tokens.tokenize(input.matter_id, c.final_text ?? "").text : acceptedText(c);
-    // 对外版（C1 §2.2 第 6 条）：只有修订、不加本产品的批注（理由、规则号、依据都是内部意见）；原件原有的批注不动（修订引擎在原有 comments.xml 上追加，不删原有的）
-    const comment = internal ? `${KIND_TAG[c.kind]}${c.severity === "high" ? "【重大】" : c.severity === "mid" ? "【一般】" : "【提示】"}${c.issue}${rule}${basis}${c.status === "modified" ? "（律师已修改）" : c.chosen_level === "fallback" ? "（选用可退让方案）" : ""}` : undefined;
+    // 批注（理由、规则、依据）供合伙人复核；导出对外版时由导出流程去掉
+    const comment = `${KIND_TAG[c.kind]}${c.severity === "high" ? "【重大】" : c.severity === "mid" ? "【一般】" : "【提示】"}${c.issue}${rule}${basis}${c.status === "modified" ? "（律师已修改）" : c.chosen_level === "fallback" ? "（选用可退让方案）" : ""}`;
     if (c.kind === "missing") {
       // 缺失条款：在 insert_after 段落之后插入新段落；没给插入位置或找不到的，只进意见表（预览里写明）
       const at = currentAnchor(deps, input.matter_id, c.anchor_text, view);
       cards.push(c);
-      patches.push({ anchor: at, expected_text_hash: sha256Hex(at), proposed_text: full, insert_after: true, ...(c.clause_ref ? { paragraph_hint: c.clause_ref } : {}), ...(comment ? { comment } : {}) });
+      patches.push({ anchor: at, expected_text_hash: sha256Hex(at), proposed_text: full, insert_after: true, ...(c.clause_ref ? { paragraph_hint: c.clause_ref } : {}), comment });
       continue;
     }
     const anchor = currentAnchor(deps, input.matter_id, c.anchor_text, view);
@@ -890,14 +909,11 @@ function planRedline(
       expected_text_hash: sha256Hex(m.anchor),
       proposed_text: m.proposed,
       ...(c.clause_ref ? { paragraph_hint: c.clause_ref } : {}),
-      ...(comment ? { comment } : {}),
+      comment,
     });
   }
   return { cards, patches, unchanged, no_insert_point: noInsertPoint };
 }
-
-/** 修订稿的两版（评审 C1 §2.2 第 6 条）：对外版只有修订；内部版另带批注（理由、规则、依据）供合伙人复核。 */
-export type RedlineAudience = "external" | "internal";
 
 const KIND_TAG: Readonly<Record<RiskCardKind, string>> = { risk: "", missing: "【缺失】", deviation: "【偏离规则】", consistency: "【前后不一致】" };
 
@@ -944,11 +960,10 @@ export function previewRedlineFromCards(
 
 export function buildRedlineFromCards(
   deps: ReviewDeps & { tokens: MatterTokenStore },
-  input: { matter_id: string; document_version_id: string; run_id?: string | null; skip_card_ids?: readonly string[]; created_by: string; audience?: RedlineAudience; author?: string | null },
+  input: { matter_id: string; document_version_id: string; run_id?: string | null; skip_card_ids?: readonly string[]; created_by: string; author?: string | null },
 ): { result: PatchResult; cards: { card_id: string; index: number }[]; skipped: string[]; no_insert_point: string[] } {
   const skip = new Set(input.skip_card_ids ?? []);
-  const audience: RedlineAudience = input.audience === "external" ? "external" : "internal";
-  const { cards, patches, no_insert_point } = planRedline(deps, { ...input, audience });
+  const { cards, patches, no_insert_point } = planRedline(deps, input);
   if (cards.length === 0) throw new DomainError("validation", "没有需要写进修订稿的修改：请先在工作台接受有建议文本的卡，或修改后接受（改后与原文相同的不算）", 422);
   // 修订稿归哪次任务（复核 RB16B-10）：没指定时，写进去的卡都来自同一次任务就挂到那次任务（交付件按任务分组时与意见书、清单在一组）
   const runs = new Set(cards.map((c) => c.run_id));
@@ -965,7 +980,7 @@ export function buildRedlineFromCards(
         run_id: attributedRun,
         // 修订署名（v9.4 第 22 批，C1 #4）：这台电脑设置的署名，没设用缺省
         author: input.author || LAWYER_APPROVED_AUTHOR,
-        filename_suffix: audience === "external" ? "（修订稿·对外版）" : "（修订稿·内部版）",
+        filename_suffix: "（修订稿·内部版）",
       },
     );
     if (result.status === "applied") {
@@ -988,7 +1003,7 @@ export function buildRedlineFromCards(
         manifest = {};
       }
       deps.db.run(`UPDATE artifact_versions SET manifest = ? WHERE artifact_version_id = ?`, [
-        JSON.stringify({ ...manifest, audience, lawyer_decisions: decisions, lawyer_decisions_sha256: sha256Hex(JSON.stringify(decisions)), skipped_card_ids: [...skip], no_insert_point_card_ids: no_insert_point.map((c) => c.card_id) }),
+        JSON.stringify({ ...manifest, audience: "internal", lawyer_decisions: decisions, lawyer_decisions_sha256: sha256Hex(JSON.stringify(decisions)), skipped_card_ids: [...skip], no_insert_point_card_ids: no_insert_point.map((c) => c.card_id) }),
         result.artifact_version_id,
       ]);
     }

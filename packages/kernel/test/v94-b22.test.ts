@@ -196,7 +196,7 @@ test("我的写作偏好：读写、清空；拦下像案号、金额、证件�
   assert.equal(tk.kernel.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM user_writing_prefs`)!.n, 0, "全空即删除");
 });
 
-test("修订署名：这台电脑设置的作者名写进 Word 修订；不设用缺省；超长拒绝；旧调用不清掉", async () => {
+test("修订署名只用于对外版：工作台出的内部修订稿一律写“律师审定”，不跟着设置走；超长拒绝；旧调用不清掉", async () => {
   const { inv } = tk;
   const { matter } = await inv("matters.create", { title: "署名", stance: "买方", consent_status: "agreed" });
   const m = matter.matter_id;
@@ -206,14 +206,14 @@ test("修订署名：这台电脑设置的作者名写进 Word 修订；不设�
   const card = (await inv("riskcards.list", { matter_id: m })).cards[0];
   await inv("riskcards.decide", { matter_id: m, card_id: card.card_id, decision: "accept" });
   const authorOf = async () => {
-    const red = await inv("riskcards.redline", { matter_id: m, document_version_id: doc.document_version_id, audience: "external" });
+    const red = await inv("riskcards.redline", { matter_id: m, document_version_id: doc.document_version_id });
     assert.equal(red.status, "applied", JSON.stringify(red));
     const xml = readZipText(Buffer.from((await inv("artifacts.download", { artifact_version_id: red.artifact_version_id, restore: false })).data_base64, "base64"), "word/document.xml")!;
     return /<w:ins [^>]*w:author="([^"]+)"/.exec(xml)?.[1];
   };
   assert.equal(await authorOf(), "律师审定（Kimi Work 辅助起草）");
   assert.equal((await inv("doc_style.set", { letterhead: "auto", redline_author: "某某律师事务所 王律师" })).redline_author, "某某律师事务所 王律师");
-  assert.equal(await authorOf(), "某某律师事务所 王律师");
+  assert.equal(await authorOf(), "律师审定（Kimi Work 辅助起草）");
   // 没带 redline_author 的旧调用不清掉
   assert.equal((await inv("doc_style.set", { letterhead: "auto" })).redline_author, "某某律师事务所 王律师");
   await assert.rejects(inv("doc_style.set", { redline_author: "字".repeat(31) }), /至多 30 字/);
@@ -225,6 +225,9 @@ test("材料初判：文书类型、合同类型、篇幅；证据里提到“�
   assert.deepEqual([t("采购合同.docx", "采购合同\n甲方：").kind, t("采购合同.docx", "").contract_type], ["contract", "买卖"]);
   assert.equal(t("补充协议（二）.docx", "").kind, "supplement");
   assert.equal(t("股权转让协议.docx", "").contract_type, "股权转让");
+  // V55 走查：当事人行里的“采购方”不决定合同类型
+  assert.equal(t("技术服务合同.docx", "技术服务合同\n甲方（采购方）：云岚零售有限公司\n乙方：青禾科技有限公司").contract_type, "服务 / 技术服务");
+  assert.equal(t("协议.docx", "协议\n设备购销\n甲方：云岚公司").contract_type, "买卖");
   assert.equal(t("增资协议.docx", "").contract_type, "投资协议（增资 / 股权收购）");
   assert.equal(t("材料1.pdf", "民事起诉状\n原告：").kind, "complaint");
   assert.equal(t("材料2.pdf", "上海市某区人民法院\n民事判决书\n（2025）沪0101民初123号").kind, "judgment_first");
@@ -240,6 +243,8 @@ test("材料初判：文书类型、合同类型、篇幅；证据里提到“�
   assert.equal(t("起诉状.docx", "民事起诉状\n原告：张三\n被告：某公司\n诉讼请求：\n原告不服北京市朝阳区劳动人事争议仲裁委员会京朝劳人仲字[2025]第1号仲裁裁决书，现起诉。").kind, "complaint");
   assert.equal(t("答辩状.docx", "民事答辩状\n答辩人：某公司\n答辩人就原告诉答辩人一案，针对起诉状及（2024）京01民终5号民事判决书...").kind, "defense");
   assert.equal(t("强制执行申请书.pdf", "强制执行申请书\n申请执行人：甲\n被执行人：乙\n申请执行依据：（2025）京0105民初1号民事调解书").kind, "application");
+  // V55：庭审笔录开头写着“宣读起诉状”，法院通知里写着“起诉状副本”，都不是起诉状
+  assert.deepEqual([t("03-庭审笔录（2026-09-15）.docx", "庭审笔录\n案号：（2026）\n审判员：请原告宣读起诉状").kind, t("扫描件.pdf", "某某人民法院\n举证通知书\n现送达起诉状副本").kind], ["transcript", "court_notice"]);
   assert.deepEqual([t("证据目录.pdf", "证据目录\n证据一：采购合同\n证据二：发票").kind, t("材料.pdf", "证据一：采购合同\n证据二：发票").kind], ["evidence_list", "other"]);
   assert.equal(triageText("a.txt", "", 25_000, 12).size, "long");
   assert.equal(triageText("a.txt", "", 800, null).size, "short");
@@ -256,11 +261,11 @@ test("引文页码：按页解析的材料给出第几页（引文唯一才算�
   const { inv } = tk;
   const { matter } = await inv("matters.create", { title: "页码", stance: "原告", consent_status: "agreed" });
   const m = matter.matter_id;
-  const pdfLike = await importText(inv, m, "证据.txt", "第一页：双方签订合同。\f第二页：买方于 2026 年 3 月 1 日签收全部货物。\f第三页：签收人张三。");
+  const pdfLike = await importText(inv, m, "证据.txt", "第一页：双方签订合同。\f第二页：买方于 2026 年 3 月 1 日签收全部货物。\f第三页：以上货物经核对无误。");
   const word = await importBytes(inv, m, "合同.docx", createDocx("合同", [{ heading: "一", paragraphs: ["买方于 2026 年 3 月 1 日签收全部货物。"] }]), DOCX);
   const deps = { db: tk.kernel.db, blobs: tk.kernel.blobs };
   const pages = quotePages(deps, m, [
-    { key: "a", document_version_id: pdfLike.document_version_id, quote: "签收人张三。" },
+    { key: "a", document_version_id: pdfLike.document_version_id, quote: "以上货物经核对无误。" },
     { key: "b", document_version_id: pdfLike.document_version_id, quote: "买方于 2026 年 3 月 1 日签收全部货物。" },
     { key: "c", document_version_id: pdfLike.document_version_id, quote: "第" },
     { key: "d", document_version_id: word.document_version_id, quote: "买方于 2026 年 3 月 1 日签收全部货物。" },
@@ -279,7 +284,7 @@ test("引文页码：按页解析的材料给出第几页（引文唯一才算�
   const table = (await inv("tables.create", { matter_id: m, template: "evidence_list", document_version_ids: [pdfLike.document_version_id] })).table;
   const col = table.columns[0].key;
   const { fillCells } = await import("../src/services/review-tables.ts");
-  fillCells(deps, { matterId: m, runId: live.rid }, { table_id: table.table_id, cells: [{ document_version_id: pdfLike.document_version_id, column: col, value: "张三", quote: "签收人张三。" }] });
+  fillCells(deps, { matterId: m, runId: live.rid }, { table_id: table.table_id, cells: [{ document_version_id: pdfLike.document_version_id, column: col, value: "核对无误", quote: "以上货物经核对无误。" }] });
   const cell = (await inv("tables.get", { matter_id: m, table_id: table.table_id })).cells.find((c: any) => c.col_key === col);
   assert.equal(cell.page, 3);
 });

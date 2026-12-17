@@ -5,6 +5,7 @@
 import { downloadPlan } from "./lib/download.ts";
 import { GENERIC_FAILURE } from "./lib/errors.ts";
 import { ask } from "./lib/ask.ts";
+import type { ArchiveLayout } from "./api-archive.ts";
 import type { KernelPreviewCard } from "./lib/accept-preview.ts";
 import type { AccountDevice, AccountSession, RegistrationMeta, SmsPurpose } from "./lib/account.ts";
 
@@ -36,6 +37,10 @@ declare global {
       setWindowTheme?: (theme: "light" | "dark", dim?: boolean) => void;
       /** 第 78 批：专业数据库授权页（系统浏览器；主进程只放行北大法宝、威科先行的授权请求）；旧主进程没有。 */
       openAuth?: (url: string) => Promise<{ ok: boolean; reason?: string }>;
+      /** V55 G0⑤：恢复份额工具（主进程开的独立窗口）；旧主进程没有。 */
+      /** V55 恢复第 9 项：让系统听写对着当前光标开始（只有 macOS 能由应用唤起；别的系统 started 为 false）；旧主进程没有。 */
+      startDictation?: () => Promise<{ started: boolean }>;
+      openEscrowTool?: (o: { code: string; expires_at: string; theme: "light" | "dark" }) => Promise<{ ok: boolean; connected?: boolean }>;
     };
   }
 }
@@ -61,19 +66,20 @@ export interface PickedFile {
   folder?: boolean;
 }
 export type MaterialFile = File | PickedFile;
-const isPicked = (f: MaterialFile): f is PickedFile => typeof (f as PickedFile).handle === "string";
+export const isPicked = (f: MaterialFile): f is PickedFile => typeof (f as PickedFile).handle === "string";
 export type SaveRisk = "onedrive" | "cloud" | "network";
 const SAVE_PLACE: Record<SaveRisk, string> = {
   onedrive: "这个位置在 OneDrive 同步文件夹里",
   cloud: "这个位置在云盘的同步文件夹里",
   network: "这个位置是网络共享文件夹",
 };
+export const savePlaceText = (r: SaveRisk): string => SAVE_PLACE[r];
 
 /**
  * 选保存位置（桌面客户端）：返回句柄；取消返回 null；不是桌面客户端返回 undefined（改用浏览器下载）。
  * 同步或网络位置先说明后果（复核 S5B-09：按文件是否含案件内容分别措辞；选“取消”会重新选择位置，而不是直接保存）。
  */
-async function chooseSaveTarget(name: string, content: "case" | "none" = "case"): Promise<{ handle: string; name: string } | null | undefined> {
+export async function chooseSaveTarget(name: string, content: "case" | "none" = "case"): Promise<{ handle: string; name: string } | null | undefined> {
   const pick = window.zrKernel?.pickSave;
   if (!pick) return undefined;
   for (let i = 0; i < 3; i++) {
@@ -204,7 +210,7 @@ function textToBase64(text: string): string {
   return btoa(bin);
 }
 
-function browserDownload(dataBase64: string, filename: string, type: string): void {
+export function browserDownload(dataBase64: string, filename: string, type: string): void {
   const bin = Uint8Array.from(atob(dataBase64), (c) => c.charCodeAt(0));
   const url = URL.createObjectURL(new Blob([bin], { type }));
   const a = document.createElement("a");
@@ -228,7 +234,7 @@ export class KernelError extends Error {
   }
 }
 
-async function invoke<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+export async function invoke<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   if (window.zrKernel?.invoke) {
     try {
       return (await window.zrKernel.invoke(method, params)) as T;
@@ -392,6 +398,8 @@ export interface Matter {
   jurisdiction: string;
   confidentiality: string;
   model_endpoint: "standard" | "byok" | "private" | "none";
+  /** V55：本事项的外部检索（联网检索、专业数据库、打开网页）关了没有；null 或缺 = 这台电脑没有这个开关。 */
+  search_blocked?: boolean | null;
   collab_scope: "personal" | "team";
   consent_status: "agreed" | "pending" | "refused" | "not_required";
   node_allowed?: 0 | 1;
@@ -437,6 +445,8 @@ export interface Matter {
   can_write?: boolean;
   /** 第 73 批：负责人已把我移出这个事项（本机如实得知；已有内容只能查看）。 */
   removed_me?: boolean;
+  /** 被移出、副本封存着：清除要先由本所风控负责人允许 */
+  removed_sealed?: boolean;
   /** 第 74 批（D-320）：负责人已删除这个团队共享事项（删除声明核验通过；本机转只读，可删本机副本）；旧内核没有。 */
   deleted_by_owner?: boolean;
   /** 第 74 批（D-330）：中软上的副本被异常删除（原因未确认：没有负责人签名的删除声明）——照常可写、不转只读，同步自动重试；旧内核没有。 */
@@ -613,13 +623,16 @@ export interface EgressRecord {
   completed?: number;
   /** 第 74 批：同事电脑上发起的任务留下的记录（团队共享事项经同步收到）——只读，不要求在这台电脑上核对。 */
   foreign?: boolean;
+  /** V55 S1：这次发出的用途与发出内容（替换代号之后）的摘要值；升级前的记录没有。 */
+  use?: string | null;
+  sent_sha256?: string | null;
   /** 发起那个任务的同事（foreign 时）。 */
   by_name?: string | null;
 }
 
 /** 第 78 批（D-379）：通用办公任务（PPT、文档、表格、深度研究、设计；不挂事项）。 */
 export type OfficeMode = "ppt" | "doc" | "sheet" | "research" | "design";
-export const OFFICE_ATTACH_EXTENSIONS = ["docx", "xlsx", "pptx", "pdf", "md", "txt", "csv", "png", "jpg", "jpeg"];
+export const OFFICE_ATTACH_EXTENSIONS = ["docx", "xlsx", "pptx", "pdf", "md", "txt", "csv"];
 export type OfficeJobStatus = "queued" | "running" | "ready" | "failed" | "closed";
 export interface OfficeFile {
   path: string;
@@ -660,8 +673,12 @@ export interface OfficeStaged {
   name: string;
   size: number;
   sha256: string;
-  checked: "text" | "image";
+  checked: "text";
+  /** 本机核对不了的地方：文件里嵌着的图片张数、没认出文字的页数。 */
+  unchecked: { images: number; pages: number };
 }
+/** V55 G0②：能不能用通用办公。 */
+export type OfficeAccess = { state: "open" } | { state: "needs_notice" } | { state: "closed"; reason: "not_opened" | "not_listed" | "unknown" };
 
 /** 第 78 批：本所订阅的专业数据库连接状态（prodb.status；不含任何令牌）。 */
 export type ProdbSourceId = "pkulaw" | "wkinfo";
@@ -1010,7 +1027,7 @@ export function utf8ToBase64(text: string): string {
   return btoa(bin);
 }
 
-function fileToBase64(file: File): Promise<string> {
+export function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
     r.onload = () => resolve(String(r.result).split(",")[1] ?? "");
@@ -1053,6 +1070,8 @@ export interface ReminderItem {
   my_role: string | null;
   /** 当前版本已经响过（改动后会再提醒一次）。 */
   fired: boolean;
+  /** 这条提醒是哪一项登记的期限带出来的（V55）；自己设的为空。 */
+  deadline_id?: string | null;
 }
 /** 收到的提醒（本机到时或云端送来、核对签名后）。 */
 export interface ReminderInboxItem {
@@ -1137,6 +1156,10 @@ export interface QuotaStatus {
     paused: "allowance" | "cap" | "burst" | "seat" | null;
     /** 第 68 批：本人进行中的任务预留（同一分母；旧云端没有）。 */
     in_flight_ratio?: number;
+    /** V55：本期因系统失败返还的（used_ratio 已扣掉；按天之和 − 它 = used_ratio）；没有则不带。 */
+    refunded_ratio?: number;
+    /** V55：本期同事调给我的净额，占每席额度；负数是调出去的；没有则不带。 */
+    transfer_ratio?: number;
     /** 第 69 批（V43）：本期按天（北京日期 YYYY-MM-DD 升序，只含有调用的日子；ratio 与 used_ratio 同一分母，各日之和 = used_ratio）。旧云端没有。 */
     daily?: { day: string; ratio: number; requests: number; qa_requests: number }[];
     /** 第 69 批（V43）：本期按用途（任务 + 问答 = used_ratio）。旧云端没有。 */
@@ -1238,7 +1261,7 @@ export interface ControlPlaneStatus {
     version: number | null;
     issued_at: string | null;
     expires_at: string | null;
-    body: { max_mode: RunMode; auto_preauthorizations: string[]; fetch_allowlist_extra: string[]; l3a_standard_model: "deny" | "allow"; support_upload?: "deny" | "allow"; share_relay?: "deny" | "allow" };
+    body: { max_mode: RunMode; auto_preauthorizations: string[]; fetch_allowlist_extra: string[]; l3a_standard_model: "deny" | "allow"; support_upload?: "deny" | "allow"; share_relay?: "deny" | "allow"; material_read_ahead?: "off" | "on"; dictation?: "off" | "on"; archive_layout?: ArchiveLayout };
     relaxations: string[];
     signers: string[];
     fallback_reason: "none_received" | "expired" | "signers_insufficient" | "unrecognized_newer" | null;
@@ -1301,8 +1324,9 @@ export const api = {
   setShareBasis: (id: string, shareBasis: { basis: ShareBasisKind; note?: string | null; ref?: string | null }) =>
     invoke<{ matter: Matter; share_basis: ShareBasisView | null; lawyer_note?: string }>("matters.share_basis.set", { matter_id: id, share_basis: shareBasis }),
   // 数据生命周期（结案 → 保留期 → 删除；法律保全）
-  matterLifecycle: (id: string) => invoke<{ lifecycle: MatterLifecycle; retention_years: { min: number; max: number; default: number }; receipt: DeletionReceiptView | null }>("matters.lifecycle", { matter_id: id }),
-  closeMatter: (id: string, retentionYears: number) => invoke<{ lifecycle: MatterLifecycle; agent_data_purged: boolean }>("matters.close", { matter_id: id, retention_years: retentionYears }),
+  matterLifecycle: (id: string) => invoke<{ lifecycle: MatterLifecycle; retention_years: { min: number; max: number; default: number }; retention_default_days?: number | null; second_person?: import("./api-trust.ts").SecondPerson; receipt: DeletionReceiptView | null }>("matters.lifecycle", { matter_id: id }),
+  /** 保留期不给 = 按本所定的（没有定的 10 年）。 */
+  closeMatter: (id: string, retentionYears?: number) => invoke<{ lifecycle: MatterLifecycle; agent_data_purged: boolean }>("matters.close", { matter_id: id, ...(retentionYears ? { retention_years: retentionYears } : {}) }),
   reopenMatter: (id: string) => invoke<{ lifecycle: MatterLifecycle }>("matters.reopen", { matter_id: id }),
   setLegalHold: (id: string, on: boolean, reason?: string) => invoke<{ lifecycle: MatterLifecycle }>("matters.hold", { matter_id: id, on, reason }),
   /** 结案归档：桌面客户端由内核直接写到律师选定的位置；返回 null = 律师取消。 */
@@ -1372,7 +1396,7 @@ export const api = {
     invoke<{ document_version_id: string; chars: number; sha256: string; note: string }>("materials.import", { matter_id: matterId, data_base64: utf8ToBase64(text), filename, mime: "text/plain", ...(supersedes ? { supersedes } : {}) }),
   /** 材料用途（我方 / 对方 / 参考；null 清除）。 */
   setMaterialRole: (documentVersionId: string, role: "ours" | "theirs" | "reference" | null) => invoke<{ role: string | null }>("materials.set_role", { document_version_id: documentVersionId, role }),
-  /** 把本事项的 Word 成果作为新材料（V14 第 39 批：在上一轮修订稿 / 清洁稿 / 起草稿上继续修改）。 */
+  /** 把本事项的 Word 成果作为新材料（V14 第 39 批：在上一轮修订稿 / 起草稿上继续修改）。 */
   artifactToMaterial: (artifactVersionId: string) => invoke<{ document_version_id: string; filename: string; note: string }>("materials.from_artifact", { artifact_version_id: artifactVersionId }),
   mountMaterial: async (matterId: string, file: MaterialFile) => {
     if (isPicked(file)) return invoke("materials.mount", { matter_id: matterId, file_handle: file.handle, filename: file.name });
@@ -1424,13 +1448,13 @@ export const api = {
   listSuspects: (matterId: string, documentVersionIds: string[], goal?: string) => invoke<{ suspects: SuspectView[]; summary: SendSummaryView }>("matters.suspects.list", { matter_id: matterId, document_version_ids: documentVersionIds, ...(goal ? { goal } : {}) }),
   reviewSuspects: (matterId: string, items: { value: string; decision: "name" | "not_name" }[]) =>
     invoke<{ added_to_parties: number; dismissed: number; rejected: string[] }>("matters.suspects.review", { matter_id: matterId, items }),
-  startRun: (matterId: string, body: { estimate_id: string; idempotency_key: string; goal?: string; title?: string; topic_hint?: string; mode?: RunMode; plan_first?: boolean; preauthorizations?: Preauthorization[]; skill?: string; skill_args?: Record<string, string>; primary_output?: string; review_rules?: boolean; followup_of?: string; mode_raise_confirmed?: boolean; review_apply?: boolean; /** 第 78 批“接着做”：在卡住、超时或中途失败的任务的原会话上接着做（须同时给 followup_of）。 */ resume?: boolean; /** 第 66 批：所选模型（ModelOption.id）；不给 = 律师在首页记住的或缺省；追问沿用上一轮（给了不同的被拒）。 */ model?: string }) =>
+  startRun: (matterId: string, body: { estimate_id: string; idempotency_key: string; goal?: string; title?: string; topic_hint?: string; mode?: RunMode; plan_first?: boolean; preauthorizations?: Preauthorization[]; skill?: string; skill_args?: Record<string, string>; primary_output?: string; review_rules?: boolean; followup_of?: string; mode_raise_confirmed?: boolean; review_apply?: boolean; /** 第 78 批“接着做”：在卡住、超时或中途失败的任务的原会话上接着做（须同时给 followup_of）。 */ resume?: boolean; /** 第 66 批：所选模型（ModelOption.id）；不给 = 律师在首页记住的或缺省；追问沿用上一轮（给了不同的被拒）。 */ model?: string; /** V55 §4.1“快一点”。 */ pace?: "fast"; /** V55 §7：这次不带的、先问过本人说“用”的写法与要点。 */ learned?: { use: string[]; skip: string[] }; /** 用自己的或知识库里的方法发起。 */ method_id?: string; /** V55 恢复第 3、9 项：说话时正在看的那一项；目标篇幅。 */ viewing?: { kind: string; id?: string | null }; length_target?: { max?: number; keep?: true } }) =>
     invoke<{ run_id: string; status: string; mode?: RunMode; /** 第 66 批：这次任务实际用的模型与显示名。 */ model?: string; model_label?: string }>("runs.start", { matter_id: matterId, ...body }),
   getRun: (runId: string) =>
     invoke<{ run: any; artifacts: any[]; inflight?: { model: number; search: number; fetch: number }; unresolved_operations?: UnresolvedOperation[]; waiting_ahead?: number }>("runs.get", { run_id: runId }),
   /** 方法模板（Kimi Code Skills）：已验签、会在任务中提供给 Agent 的方法模板。 */
   listSkills: () =>
-    invoke<{ ok: boolean; reason?: string; skills: { id: string; title: string; description: string; version: string; tier: string; lines: string[] }[] }>("skills.list", {}),
+    invoke<{ ok: boolean; reason?: string; skills: { id: string; title: string; description: string; version: string; tier: string; lines: string[]; not_for: string[]; origin: string | null; license: string | null }[] }>("skills.list", {}),
   /** 人工对账：逐项确认结果不明的操作是否已生效（applied / not_applied）。 */
   reconcileOperation: (runId: string, toolOperationId: string, resolution: "applied" | "not_applied") =>
     invoke<{ remaining_unresolved: number; run_status: string }>("runs.reconcile", { run_id: runId, tool_operation_id: toolOperationId, resolution }),
@@ -1614,10 +1638,10 @@ export const api = {
   /** “接受后”预览：与生成修订稿同一套定位（只读，余项续复核 RC-B-01）。 */
   previewRedline: (matterId: string, documentVersionId: string, o: { run_id?: string } = {}) =>
     invoke<{ status: "ok" | "conflicts" | "not_docx" | "document_version_superseded" | "no_patches"; paragraphs: string[]; cards: KernelPreviewCard[] }>("riskcards.preview_redline", { matter_id: matterId, document_version_id: documentVersionId, ...o }),
-  /** audience：对外版只有修订、内部版另带批注（C1 §2.2 第 6 条）。 */
-  buildRedline: (matterId: string, documentVersionId: string, o: { run_id?: string; skip_card_ids?: string[]; audience?: "external" | "internal" } = {}) =>
+  /** 生成内部修订稿（V55 G0③：对外版与清洁稿走成果页的导出流程）。 */
+  buildRedline: (matterId: string, documentVersionId: string, o: { run_id?: string; skip_card_ids?: string[] } = {}) =>
     invoke<
-      | { status: "applied"; artifact_version_id: string; filename: string; applied: number; skipped: string[]; no_insert_point?: string[]; clean?: { artifact_version_id: string; filename: string } }
+      | { status: "applied"; artifact_version_id: string; filename: string; applied: number; skipped: string[]; no_insert_point?: string[] }
       | { status: "preview"; reason: string; conflicts: { index: number; reason: string; detail?: string; card_id: string | null }[]; skipped: string[]; no_insert_point?: string[] }
     >("riskcards.redline", { matter_id: matterId, document_version_id: documentVersionId, ...o }),
   /** 导出审查意见表（Excel 草稿成果，C1 §2.2 第 8 条）。 */
@@ -1679,7 +1703,7 @@ export const api = {
 
   // 复核与签发
   /** 提交复核；团队共享事项可带“交给谁复核”（第 74 批 D-327：本事项负责人或可签发成员；不带即第一位负责人）。 */
-  submitReview: (artifactVersionId: string, assignee?: string | null) => invoke<{ status: string; assignee?: string; assignee_name?: string | null; lawyer_note?: string }>("review.submit", { artifact_version_id: artifactVersionId, ...(assignee ? { assignee } : {}) }),
+  submitReview: (artifactVersionId: string, assignee?: string | null, note?: string) => invoke<{ status: string; assignee?: string; assignee_name?: string | null; lawyer_note?: string }>("review.submit", { artifact_version_id: artifactVersionId, ...(assignee ? { assignee } : {}), ...(note ? { note } : {}) }),
   /** 第 74 批（D-327）：团队共享事项里待复核的改交给别人 / 撤回复核。 */
   reassignReview: (artifactVersionId: string, assignee: string) => invoke<{ status: string; assignee: string; assignee_name: string | null }>("review.assign", { artifact_version_id: artifactVersionId, assignee }),
   withdrawReview: (artifactVersionId: string) => invoke<{ status: string }>("review.withdraw", { artifact_version_id: artifactVersionId }),
@@ -1711,6 +1735,8 @@ export const api = {
 
   // 数据去向
   egressRecords: (args: { runId?: string; matterId?: string }) => invoke<{ records: EgressRecord[] }>("egress.records", args.runId ? { run_id: args.runId } : { matter_id: args.matterId }),
+  /** 不挂事项的出站（问答、通用办公）：只有本人、只列这台电脑发出的。 */
+  egressPersonal: () => invoke<{ records: EgressRecord[] }>("egress.personal", {}),
   egressSummary: (runId: string) => invoke<EgressSummary>("egress.summary", { run_id: runId }),
   /** 结果不明的出站（预写后中断，待人工对账；阶段 4 复核 S4-21）。 */
   egressUnresolved: (matterId?: string) => invoke<{ records: any[] }>("egress.unresolved", matterId ? { matter_id: matterId } : {}),
@@ -1724,7 +1750,19 @@ export const api = {
   prodbCheck: (source: ProdbSourceId) => invoke<ProdbStatus>("prodb.check", { source }),
   prodbDisconnect: (source: ProdbSourceId) => invoke<{ revoked: boolean }>("prodb.disconnect", { source }),
   // ─── 第 78 批（D-379）：通用办公 ───
-  officeList: () => invoke<{ configured: boolean; jobs: OfficeJob[] }>("office.list"),
+  officeList: () => invoke<{ configured: boolean; access: OfficeAccess; notice_version: string; jobs: OfficeJob[] }>("office.list"),
+  /** 用时（V55 M）：只记在本机；律师自己看、自己导出，表里只有数值与类别 */
+  metricsTime: (p: { session_id: string; page: string; seconds: number; matter_id?: string; run_id?: string; artifact_version_id?: string }) => invoke<{ ok: boolean }>("metrics.time", p),
+  metricsOutside: (artifactVersionId: string, minutes: number) => invoke<{ ok: boolean }>("metrics.outside", { artifact_version_id: artifactVersionId, minutes }),
+  metricsView: () => invoke<{ rows: TaskTime[]; summary: TimeSummary }>("metrics.view", {}),
+  metricsExport: async () => {
+    const target = await chooseSaveTarget("用时（只含数值）.xlsx", "none");
+    if (target === null) return null;
+    const r = await invoke<{ filename: string; saved?: boolean; data_base64?: string }>("metrics.export", target ? { save_handle: target.handle } : {});
+    if (!target && r.data_base64) browserDownload(r.data_base64, r.filename, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    return r;
+  },
+  officeAckNotice: (version: string) => invoke<{ version: string; acked_at: string }>("office.ack_notice", { version }),
   officeGet: (jobId: string) => invoke<OfficeJob>("office.get", { job_id: jobId }),
   /** 选附件（主进程对话框）并逐个在本机核对；取消返回 null；不是桌面客户端返回 undefined。 */
   officePickAttachments: async (): Promise<OfficeStaged[] | null | undefined> => {
@@ -2014,6 +2052,8 @@ export const onboarding = {
   confirmJoin: () => invoke<{ ok: true; cleared: boolean }>("onboarding.confirm_join"),
   reset: () => invoke<any>("onboarding.reset"),
   /** 第 66 批（V40）：个人账号新电脑自动登记被风控暂停后，用账号绑定手机号的短信验证码（account.smsSend(phone, "login")）确认再登记。 */
+  /** V55：已在别的电脑上点了“是我”，回到这台继续。 */
+  deviceConfirmed: () => invoke<any>("onboarding.device_confirm", { on_device: true }),
   deviceConfirm: (phone: string, smsCode: string) => invoke<any>("onboarding.device_confirm", { phone, sms_code: smsCode }),
   /** 第 68 批（V42）：电脑数已满时，用刚完成的登录就地移除这个账号的一台旧电脑，再继续登记这台电脑（结果同登录）。 */
   unbindDevice: (deviceId: string) => invoke<any>("onboarding.unbind_device", { device_id: deviceId }),
@@ -2090,7 +2130,8 @@ export const members = {
   attention: () => invoke<{ pending_joins: number }>("members.attention"),
   invite: (name: string, role: string) => invoke<any>("members.invite", { name, role }),
   /** 第 72 批（U-2）：“接收团队共享事项”的确认要带对方念出的 12 位核对码（内核逐位核对，不一致不签发）。 */
-  approve: (joinRequestId: string, checkCode?: string, acceptRole?: string) => invoke<any>("members.approve", { join_request_id: joinRequestId, ...(checkCode ? { check_code: checkCode } : {}), ...(acceptRole ? { accept_role: acceptRole } : {}) }),
+  /** V55 G0⑧：一律要带对方念出的 12 位核对码与“怎么核对的”。 */
+  approve: (joinRequestId: string, checkCode: string, how: "in_person" | "phone" | "video", acceptRole?: string) => invoke<any>("members.approve", { join_request_id: joinRequestId, check_code: checkCode, verified_how: how, ...(acceptRole ? { accept_role: acceptRole } : {}) }),
   reject: (joinRequestId: string) => invoke<any>("members.reject", { join_request_id: joinRequestId }),
   revokeInvitation: (activationId: string) => invoke<any>("members.revoke_invitation", { activation_id: activationId }),
   // 成员离所（B-10）：成员列表、移出前提醒、移出律所（停用全部电脑 + 释放席位）、停用一台电脑
@@ -2473,7 +2514,7 @@ export const matterMembers = {
   /** 第 74 批（K-3）：把已离开团队的负责人从事项移出（内核要求中软已确认他离开、本机另有在用负责人；移出即换新密钥）。 */
   removeDeparted: (matterId: string, userId: string) => invoke<{ matter_id: string; removed: string; name?: string | null; lawyer_note?: string; note?: string }>("matters.members.remove", { matter_id: matterId, user_id: userId, confirm_departed: true }),
   /** 第 74 批（D-315）：由我接手同步管理（负责同步的同事已离开团队）。 */
-  takeover: (matterId: string) => invoke<{ matter_id: string; controller: string; previous: string | null; already: boolean; lawyer_note?: string }>("matters.relay_takeover", { matter_id: matterId }),
+  takeover: (matterId: string) => invoke<{ matter_id: string; controller: string; previous: string | null; already: boolean; lawyer_note?: string }>("matters.relay_takeover", { matter_id: matterId, confirm: true }),
 };
 /** matters.owner_transfer 的应答（第 74 批）。 */
 export interface OwnerTransferResult {
@@ -2530,4 +2571,33 @@ export interface DeviceShareStatus {
   problem?: string;
   restart?: boolean;
   offline?: boolean;
+}
+
+/** 每份文书的用时（本机账本；口径见内核 services/metrics.ts） */
+export interface TaskTime {
+  matter_id: string;
+  run_id: string;
+  title: string;
+  started_at: string;
+  litigation: boolean;
+  outcome: "external" | "signed" | "abandoned" | "open";
+  minutes: number;
+  by_page: Record<string, number>;
+  outside: number | null;
+  rounds: number;
+  word_rounds: number;
+  first_draft_minutes: number | null;
+  hits: number;
+  false_hits: number;
+  inferred_hits: number;
+}
+export interface TimeSummary {
+  tasks: number;
+  litigation: number;
+  finished: number;
+  abandon_rate: number | null;
+  minutes_median: number | null;
+  issues_median: number | null;
+  signoff_median: number | null;
+  hits_median: number | null;
 }

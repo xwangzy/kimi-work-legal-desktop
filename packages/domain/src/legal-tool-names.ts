@@ -34,7 +34,7 @@ export const LEGAL_MCP_TOOLS = [
   "calc.court_fee",
   // 2026-10-22 v9.4 第 22 批：从范本起草本事项的审查要点（只存草稿，律师审定启用后才用于审查）
   "rules.propose",
-  // 2026-10-28 第 28 批：在律师上传的 Word 原件副本上写修订（修订稿 + 清洁稿，写本事项草稿；原件不变）
+  // 2026-10-28 第 28 批：在律师上传的 Word 原件副本上写修订（修订稿 + 修改对照表，写本事项草稿；原件不变）
   "docx.revise",
   // 2026-12-04 第 76 批：补交修订（参数平铺的 amend 入口；压缩上下文后模型对 docx.revise 连发空 patches 的出路）
   "docx.amend_revision",
@@ -55,6 +55,13 @@ export const LEGAL_MCP_TOOLS = [
   "research.record_table",
   // 2026-12-08 第 78 批（D-378）：律所自有订阅的专业数据库查询（北大法宝、威科先行官方 MCP；每次律师确认）
   "prodb.query",
+  // 2026-12-15 V55 B2a：列出对方主张与程序性事项、读律师定下的回应方式（答辩类文书）
+  "issues.submit",
+  "issues.get",
+  // 2026-12-16 V55 B2a 后半：任务结束写回本案指示、采用的依据、取舍理由与新事实（下一个任务只读得到事项记录）
+  "record.write_back",
+  // 2026-12-15 V55 A3：逐份材料要点（内核有界映射，代替引擎子任务）
+  "materials.digest",
 ] as const;
 
 export type LegalMcpToolName = (typeof LEGAL_MCP_TOOLS)[number];

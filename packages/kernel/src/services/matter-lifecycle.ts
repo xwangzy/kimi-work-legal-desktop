@@ -90,14 +90,21 @@ export function requireActiveMatter(db: KernelDb, matterId: string): void {
   }
 }
 
-export async function closeMatter(d: LifecycleDeps, matterId: string, retentionYears?: unknown): Promise<{ lifecycle: ReturnType<typeof lifecycleOf>; agent_data_purged: boolean }> {
+export async function closeMatter(d: LifecycleDeps, matterId: string, retentionYears?: unknown, firmDays: number | null = null): Promise<{ lifecycle: ReturnType<typeof lifecycleOf>; agent_data_purged: boolean }> {
   const r = row(d.db, matterId);
   if (r.lifecycle !== "active") throw new DomainError("conflict", "事项不在进行中，无法结案", 409);
   if (d.db.get<{ n: number }>(OPEN_RUN, [matterId])!.n > 0) throw new DomainError("conflict", "事项还有进行中的任务：请等它们结束或取消后再结案", 409);
   const years = retentionYears === undefined ? RETENTION_YEARS.default : Number(retentionYears);
   if (!Number.isInteger(years) || years < RETENTION_YEARS.min || years > RETENTION_YEARS.max) throw new DomainError("validation", `保留期须为 ${RETENTION_YEARS.min}–${RETENTION_YEARS.max} 年`, 422);
   const now = new Date().toISOString();
-  d.db.run(`UPDATE matters SET lifecycle = 'closed', closed_at = ?, retention_until = ? WHERE matter_id = ? AND lifecycle = 'active'`, [now, addYears(now, years), matterId]);
+  // V55 G1a：本所定了保留期的团队事项，没选就按本所的；负责人只能选更长的。重新打开过再结案的，也不能比上一次定的更早到期
+  const floor = d.db.get<{ u: string }>(`SELECT floor_until AS u FROM matter_retention_floor WHERE matter_id = ?`, [matterId])?.u ?? null;
+  const firmUntil = firmDays === null ? null : new Date(Date.parse(now) + firmDays * 86_400_000).toISOString();
+  let until = retentionYears === undefined && firmUntil ? firmUntil : addYears(now, years);
+  if (firmUntil && until < firmUntil) throw new DomainError("validation", `本所规定团队事项结案后至少保留 ${firmDays} 天：只能选更长的`, 422, { reason: "retention_below_firm", firm_days: firmDays });
+  if (firmUntil && floor && until < floor) until = floor;
+  d.db.run(`UPDATE matters SET lifecycle = 'closed', closed_at = ?, retention_until = ? WHERE matter_id = ? AND lifecycle = 'active'`, [now, until, matterId]);
+  if (firmUntil) d.db.run(`INSERT INTO matter_retention_floor (matter_id, floor_until) VALUES (?,?) ON CONFLICT(matter_id) DO UPDATE SET floor_until = MAX(floor_until, excluded.floor_until)`, [matterId, until]);
   // 结案后不再有 Agent 工作：本机的会话、工作区与材料快照一并清理（交付件已登记为成果，不受影响）；
   // 宿主忙（例如尚有收尾中的会话）时不阻断结案，由启动与同步后的清扫补做（kernel index purgeLocalAgentData）
   let purged = true;
@@ -150,10 +157,10 @@ export interface DeletionReceipt {
 export const RELAY_COPY_WHERE = "中软共享中继（同步段与块的密文）";
 /**
  * 中软“已删除”的时限与不包括的两处（如实写进回执；运维手册 5.4 同口径）。第 74 批（D-330 第 3 条）：中软按 7 天软删除——
- * 删除即停止同步、谁都取不到，同步段与材料块删除后 7 天内彻底清除（期间只有中软运营能按律所要求撤销）。
+ * 删除即停止同步、谁都取不到，同步段与材料块删除后 7 天内清除（期间只有中软运营能按律所要求撤销）。
  */
-export const RELAY_DELETE_WINDOW = "删除后 7 天内彻底清除";
-const RELAY_DELETE_LIMITS = "中软的每日备份（保留最近 14 份）里的旧副本在彻底清除后随备份轮换 14 天内删除；中软访问日志里的随机事项编号保留 190 天";
+export const RELAY_DELETE_WINDOW = "删除后 7 天内清除";
+const RELAY_DELETE_LIMITS = "中软的每日备份（保留最近 14 份）里的旧副本再过 14 天内随备份轮换清除；中软访问日志里的随机事项编号保留 190 天";
 
 /**
  * 删除团队共享事项时中软上的副本怎么处理（matters.purge 按本机所知的中继控制成员给出）：
@@ -172,7 +179,7 @@ export function relayCopyOf(r: { outcome: "deleted"; already?: boolean } | { out
         note: `中软上本事项的同步段与材料块已删除，${RELAY_DELETE_WINDOW}；登记记录只留一条删除记录（随机事项编号、时刻、删除人与你签名的删除声明）；同事的电脑随之停止同步这个事项。${RELAY_DELETE_LIMITS}`,
       };
     case "absent":
-      return { where, status: "deleted", note: "中软上没有登记过本事项的内容，已留下删除记录（同事电脑上还没发出的改动不会再上传）；上传到一半、没有登记的密文块 7 天内彻底清除" };
+      return { where, status: "deleted", note: "中软上没有登记过本事项的内容，已留下删除记录（同事电脑上还没发出的改动不会再上传）；上传到一半、没有登记的密文块 7 天内清除" };
     case "not_controller":
       return {
         where,
@@ -186,7 +193,9 @@ export function relayCopyOf(r: { outcome: "deleted"; already?: boolean } | { out
         note:
           r.error === "delete_cooldown"
             ? "本机的事项密钥与收发件目录已删除；这个事项的同步是你接手负责的，接手满 7 天后中软上的加密副本才能删除，到时这台电脑会自动删除"
-            : `本机的事项密钥与收发件目录已删除；中软上的加密副本这次没删成，会自动重试${r.error && /not_allowed/.test(r.error) ? "（同事之间同步暂停期间删不了：本所规则续期或重新开通后自动删除）" : ""}`,
+            : r.error === "delete_confirmation_required"
+              ? "本机的事项密钥与收发件目录已删除；中软上的加密副本还没删：中软那边还没有本所风控对这次删除的有效确认（确认后 14 天内有效，刚确认的要过几分钟），有了确认会自动删除"
+              : `本机的事项密钥与收发件目录已删除；中软上的加密副本这次没删成，会自动重试${r.error && /not_allowed/.test(r.error) ? "（同事之间同步暂停期间删不了：本所规则续期或重新开通后自动删除）" : ""}`,
       };
     case "planned":
       return r.plan.by === "me"
@@ -248,6 +257,8 @@ export async function purgeMatter(
     todos: count(`SELECT COUNT(*) AS n FROM matter_todos WHERE matter_id = ?`),
     // v9.4 第 22 批：本事项的审查要点（律师写的为原文、AI 草稿为令牌形态）
     review_rules: count(`SELECT COUNT(*) AS n FROM matter_review_rules WHERE matter_id = ?`),
+    // V55：意见、争点、期限、签发确认等事项记录
+    work_records: count(`SELECT COUNT(*) AS n FROM work_records WHERE matter_id = ?`),
     key_wrappings: count(`SELECT COUNT(*) AS n FROM matter_keys WHERE matter_id = ?`),
     egress_records: count(`SELECT COUNT(*) AS n FROM egress_records WHERE matter_id = ?`),
     egress_sent: count(`SELECT COUNT(*) AS n FROM egress_records WHERE matter_id = ? AND outcome = 'sent'`),
@@ -315,6 +326,8 @@ export async function purgeMatter(
     // 复核事件（含退回意见）与本机推算的复核进度（第 74 批 D-327）
     d.db.run(`DELETE FROM artifact_review_events WHERE matter_id = ?`, [matterId]);
     d.db.run(`DELETE FROM artifact_review_state WHERE matter_id = ?`, [matterId]);
+    // V55：意见、争点、期限、签发确认等事项记录；本机的编辑工作副本、段落键缓存、按节停留时长
+    for (const t of ["work_records", "doc_drafts", "doc_block_keys", "section_views", "short_tasks", "argument_briefs", "word_imports", "held_artifacts", "artifact_seen", "work_time", "check_hits", "outside_minutes", "archive_copies", "calc_results"]) d.db.run(`DELETE FROM ${t} WHERE matter_id = ?`, [matterId]);
     d.db.run(`DELETE FROM artifact_payloads WHERE artifact_version_id IN (SELECT artifact_version_id FROM artifact_versions WHERE matter_id = ?)`, [matterId]);
     // 签名业务行（运行事件、去向记录）里的内容：登记删除清单后清除（链复核按清单报告“已清除”，清单摘要进签名的删除审计事件）；
     // 去向记录保留目的地、时间、结果、字数与代号计数，去掉备注（检索原文、URL、裁决）与材料文件名

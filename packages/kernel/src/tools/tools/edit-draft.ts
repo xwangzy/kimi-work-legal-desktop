@@ -15,6 +15,8 @@ import { applyRevisionsToDocx, extractParagraphs, keepHouseMark, locateAnchorInD
 import { findTokens } from "@zr-legal/tokenizer";
 import type { InvokeCtx } from "../registry.ts";
 import { registerToolArtifact } from "./review.ts";
+import { lengthNote } from "./length-note.ts";
+import { assertPlaceholdersKept, carryDraftRefs, marksInPatches } from "./issues.ts";
 import { factRefNos, isInternalDocument, scrubQualityLine, type DeliverableSection } from "../../services/deliverable-check.ts";
 import { factTableRows, syncFactSection } from "../../services/fact-refs.ts";
 import { slog } from "@zr-legal/safe-log";
@@ -159,6 +161,14 @@ export function newlyRepeatedSentences(before: readonly string[], after: readonl
   return out;
 }
 
+function parseDraftInfo(manifest: string | null): { form?: string } | null {
+  try {
+    return (JSON.parse(manifest ?? "{}") as { draft?: { form?: string } }).draft ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown; patches?: unknown; dry_run?: unknown }) {
   const mid = ctx.claims.mid;
   if (!mid) throw new DomainError("forbidden", "令牌未绑定事项", 403);
@@ -177,14 +187,20 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
     if (latest && latest !== id) throw new DomainError("validation", `这份文书已有更新的版本：此前各轮的文书只能在最新版上改，否则其后的修改会丢。请改用成果编号 ${latest}`, 422, { latest_artifact_version_id: latest });
   }
   if (art.kind !== "agent_report" || !art.filename.toLowerCase().endsWith(".docx")) {
-    throw new DomainError("validation", "只能修改 docx.render_report 生成的 Word 文书；修订稿、清洁稿要改的，在原件上重新用 docx.revise 提交全部修改", 422);
+    throw new DomainError("validation", "只能修改 docx.render_report 生成的 Word 文书；修订稿要改的，在原件上用 docx.amend_revision 补交", 422);
   }
   // 安全评审 M1：按生成工具判断，不按成果类别猜——《修改对照表》也登记为本任务的 Word 成果，但内容是原件原文，
   // 本工具的结果按“助手写的文字”读回（只换已知名单），不能作用于它
   if (!EDITABLE_TOOLS.has(manifestTool(art.manifest))) {
     throw new DomainError("validation", "这份文书不是 docx.render_report 生成的（例如修改对照表由 docx.revise 按原件生成）：不能用本工具改；要改修订内容，在原件上用 docx.revise 补交", 422);
   }
-  const raw = Array.isArray(p.patches) ? (p.patches as EditPatchInput[]) : [];
+  // V55：律师在成果页直接改过的版本是真名原文、带着还没处理的修订。本工具会接受全部修订再改写，等于替律师把待确认的修改都点了接受
+  if ((parseDraftInfo(art.manifest)?.form ?? "") === "original")
+    throw new DomainError("validation", "律师已经在成果页直接修改过这份文书，里面有要他逐处确认的修订，不能用本工具改写。在答复里逐条写明建议改哪一段、改成什么，由律师在成果页点“让 AI 改”", 422, { reason: "lawyer_edited" });
+  const given = Array.isArray(p.patches) ? (p.patches as EditPatchInput[]) : [];
+  // V55 B2a：新文字段首的〖回应 N〗标记，处理与 docx.render_report 相同
+  const marks = marksInPatches(ctx, given.map((x) => String(x?.proposed_text ?? "")));
+  const raw = given.map((x, i) => (x?.proposed_text === undefined ? x : { ...x, proposed_text: marks.texts[i]! }));
   if (raw.length === 0) throw new DomainError("validation", "patches 至少一条", 422);
   if (raw.length > EDIT_DRAFT_MAX_PATCHES) throw new DomainError("validation", `一次最多 ${EDIT_DRAFT_MAX_PATCHES} 处修改；改动更多时说明这份文书要重写，用 docx.render_report 重新生成`, 422);
   const buf = ctx.blobs.read(art.storage_uri);
@@ -331,6 +347,7 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
     logOutcome("not_applied", raw.length, 0, [{ reason: "apply_failed" }]);
     return { status: "not_applied" as const, written: false, conflicts: [{ index: 0, reason: "apply_failed" as const, fix: FIX.apply_failed, detail: (e as Error).message.slice(0, 200) }], note: "逐条都能定位，合并写入失败：通常是两条修改落在同一处，合并后重新提交" };
   }
+  assertPlaceholdersKept(ctx, extractParagraphs(buf).map((x) => x.text), extractParagraphs(out).map((x) => x.text));
   if (p.dry_run === true) {
     logOutcome("preview", raw.length, ops.length, conflicts);
     // 试写与正式写入返回同样的逐条明细（第 57 批真实走查：14 处试写通过 11 处，看不到是哪 3 处、为什么）
@@ -377,6 +394,7 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
     storage_uri: stored.storage_uri,
     manifest: { tool: "docx.edit_draft", edited_from: id, patches: ops.length, note: "在本任务的文书草稿上逐处修改后的新版本（旧版本保留）" },
   });
+  carryDraftRefs(ctx, id, reg.artifact_version_id, marks.marked);
   const name = art.filename.replace(/\.docx$/i, "");
   return {
     status: conflicts.length > 0 ? ("partial" as const) : ("applied" as const),
@@ -384,6 +402,7 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
     applied_patch_nos: appliedNos,
     ...(conflicts.length > 0 ? { conflicts } : {}),
     ...reg,
+    ...lengthNote(ctx, reg.artifact_version_id),
     edited_from: id,
     ...(factSynced ? { fact_table: "文末的“事实对照”已按改后正文引用的事实序号重新生成（系统附的，不要手工改这一节）" } : {}),
     ...(repeated.length > 0

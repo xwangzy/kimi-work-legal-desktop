@@ -4,6 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import { canonicalJson, type DeviceCertificate } from "@zr-legal/keys";
+import type { ConfirmedMatterAction } from "./governance.ts";
 
 // ─── 许可（端侧离线验签 30 天，过期进入退出模式） ───
 
@@ -66,6 +67,24 @@ export interface DirectoryBody {
 }
 
 export const DIRECTORY_MAX_TTL_MS = 30 * 24 * 3600 * 1000;
+
+/**
+ * 目录摘要（V55 第 8 项：同步段头带目录版本与摘要，同所的电脑彼此比对）。只取决定“密钥包给谁”的内容：每台电脑的归属、角色、两把公钥、
+ * 签发方与吊销名单；不含签发与到期时刻（同一版本每次签发都变）。同一版本在任何一台电脑上算出来都该一样——不一样，说明有人收到了另一份目录。
+ */
+export function directoryDigest(b: Pick<DirectoryBody, "tid" | "version" | "devices" | "revoked_devices">): string {
+  const cmp = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
+  const devices = b.devices.map((d) => [d.deviceId, d.memberId, d.role, d.signPublicKeyPem.trim(), d.encPublicKeyPem.trim(), d.issuer ?? "firm_root"]).sort((x, y) => cmp(x.join("\u0000"), y.join("\u0000")));
+  const revoked = [...new Set(b.revoked_devices.map((r) => r.device_id))].sort(cmp);
+  return createHash("sha256").update(`kwl-directory-digest/1\n${canonicalJson({ tid: b.tid, version: b.version, devices, revoked })}`).digest("hex");
+}
+/** 同步段登记时带的目录版本与摘要。 */
+export interface DirectoryStamp {
+  version: number;
+  digest: string;
+}
+export const isDirectoryStamp = (x: unknown): x is DirectoryStamp =>
+  !!x && typeof x === "object" && Object.keys(x).every((k) => k === "version" || k === "digest") && Number.isSafeInteger((x as DirectoryStamp).version) && (x as DirectoryStamp).version >= 0 && typeof (x as DirectoryStamp).digest === "string" && /^[0-9a-f]{64}$/.test((x as DirectoryStamp).digest);
 
 // ─── 第 74 批（D-313）：离开团队的成员 ───
 
@@ -181,6 +200,37 @@ export interface GatewayFeedBody {
    * 中继据此在“控制成员已离开”时开放接手（放宽类判定：订阅须新鲜）。每份订阅整体替换（重新启用即撤出）。旧服务忽略。
    */
   departed_members?: { tid: string; uid: string }[];
+  /**
+   * V55（G0⑨、C4、S1、G1a）：以下几项旧服务忽略；新服务遇到旧控制面（没有这几项）时按各自的过渡规则处理。
+   * team_tenants：团队空间（删除事项须第二人确认）；firm_roots：团队的律所根公钥（中继验成员链）；
+   * devices：本所设备目录里每台电脑的成员、签名公钥与吊销时刻（含已吊销的与换钥前的旧公钥，old = true）——中继核成员链作者、网关核用途标签；
+   * matter_confirmations：已确认、没过期的删除确认；ai_blocked_matters：标了“不使用 AI”的匿名事项；
+   * member_chain_required：要求成员链齐备才收写入的团队。
+   */
+  team_tenants?: string[];
+  firm_roots?: { tid: string; pem: string }[];
+  devices?: FeedDevice[];
+  matter_confirmations?: ({ tid: string } & ConfirmedMatterAction)[];
+  ai_blocked_matters?: { tid: string; anon: string }[];
+  member_chain_required?: string[];
+  /**
+   * 设了隔离的团队事项（V55 04 §6.5）：只有 allowed 里的成员能在中继上读写。旧服务忽略；收紧类，订阅不新鲜照拦。
+   * released_by：已确认撤销的提出人；中继上有成员链、而他从没当过负责人的，撤销不算数。
+   */
+  isolated_matters?: { tid: string; matter_id: string; allowed: string[]; released_by: string | null }[];
+}
+
+export interface FeedDevice {
+  tid: string;
+  device_id: string;
+  uid: string;
+  sign_pub: string;
+  issuer: "firm_root" | "account_ca";
+  revoked_at?: string | null;
+  /** 换钥之前用过的公钥：只用来核它当时签的历史，不再是这台电脑现在的钥。 */
+  old?: true;
+  /** 换钥的时刻（有 old 才有）。 */
+  old_at?: string;
 }
 
 /** 网关与检索服务对控制面订阅的只读视图（订阅器在云端服务一侧实现：services/control-plane 的 GatewayFeedSubscriber）。 */
@@ -204,6 +254,23 @@ export interface GatewayFeedView {
    * 订阅不新鲜（超过 maxStaleMs 没成功取到）时一律返回 false。
    */
   departedMember?(tid: string, uid: string): boolean;
+  /** V55：订阅里有没有给出团队清单（旧控制面没有 = false：中继按“分不清是不是团队”处理）。 */
+  governanceKnown?(): boolean;
+  teamTenant?(tid: string): boolean;
+  firmRoot?(tid: string): string | null;
+  /** 目录里这台电脑现在的公钥（吊销的也给，带吊销时刻）；没有 = null。 */
+  feedDevice?(tid: string, deviceId: string): FeedDevice | null;
+  /** 这台设备、这名成员、这把签名公钥是否进过目录（含已吊销与换钥前的）。 */
+  deviceListed?(tid: string, deviceId: string, uid: string, signPub: string): boolean;
+  /** 这把公钥换下来的时刻；现行的、查不到的 = null。 */
+  keyRetiredAt?(tid: string, deviceId: string, uid: string, signPub: string): string | null;
+  /** 已确认、没过期的删除确认（放行类：订阅不新鲜即 null）。 */
+  deleteConfirmation?(tid: string, matterId: string, now: number): ConfirmedMatterAction | null;
+  /** 标了“不使用 AI”（收紧类：订阅不新鲜照拦）。 */
+  aiBlockedMatter?(tid: string, anon: string): boolean;
+  memberChainRequired?(tid: string): boolean;
+  /** 设了隔离的团队事项（收紧类：订阅不新鲜照拦）；没设过 = null。 */
+  isolatedMatter?(tid: string, matterId: string): { allowed: ReadonlySet<string>; released_by: string | null } | null;
   /** 第 74 批：订阅此刻是否新鲜（最近一次成功取得在 maxStaleMs 之内；没有实现 = 不新鲜）。 */
   fresh?(): boolean;
   /** 按需刷新（单飞、限频）：遇到未知事项或级别不符时调用一次。 */

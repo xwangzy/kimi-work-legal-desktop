@@ -9,17 +9,22 @@
  * - 预算：入队预留、成功结算、失败/取消释放；
  * - 恢复：步骤检查点 + 幂等（事件 seq 唯一约束 INSERT OR IGNORE），崩溃后从最后检查点继续。
  */
+import { dropMisread, raiseSelfConflict } from "../services/review-misread.ts";
+import { learnedPromptBlock } from "../services/learned.ts";
+import { PACE_FAST_LINE } from "../services/intent.ts";
+import type { LearnedSnapshot } from "../services/learned-api.ts";
 import { rulesPromptBlock, type RulesSnapshot } from "../services/review-rules.ts";
 import { localToday } from "../services/local-date.ts";
 import { prefsPromptLine } from "../services/writing-prefs.ts";
 import { matterFactsLine } from "../services/matter-facts.ts";
 import { sourceDocumentTexts } from "../services/source-learning.ts";
+import { BRIEF_EVENT, BRIEF_LIMIT_MS, BRIEF_MAX_TOKENS, BRIEF_SKILLS, briefMessages, briefText, saveBrief, startBrief } from "../services/argument-brief.ts";
 import { confirmedView, latestOutline, outlineOpenItems, outlineState } from "../services/argument-outlines.ts";
-import { downgradeAgainstConfirmed } from "../services/review-vs-outline.ts";
+import { downgradeAgainstConfirmed, downgradeMarked } from "../services/review-vs-outline.ts";
 import { DomainError, RUN_TRANSITIONS, RunStatus, canTransitionRun, isTerminalRun, newId, sha256Hex } from "@zr-legal/domain";
 import { replaceDirectIdentifiers } from "@zr-legal/pseudonym";
 import { nicknameLegend, relationLegend } from "@zr-legal/tokenizer";
-import { findExternalRefs, readZipEntries } from "@zr-legal/docx-engine";
+import { findExternalRefs, readZipEntries, sanitizeDocx } from "@zr-legal/docx-engine";
 import type { MatterTokenStore } from "../egress/matter-tokens.ts";
 import type { ModelBroker } from "@zr-legal/model-broker";
 import type { Lawdb } from "@zr-legal/lawdb";
@@ -31,7 +36,7 @@ import { calcResultTexts, invokeTool } from "../tools/registry.ts";
 import { unwrittenRevisions } from "../tools/tools/revise.ts";
 import { buildS1Deliverables, type ToolIdentity } from "./deliverables.ts";
 import { buildS2Deliverables, extractFacts, fileDay, factSubmissions, persistAnchors } from "./casefile.ts";
-import { FACT_LIMITS, submitFacts } from "../services/review-cards.ts";
+import { FACT_LIMITS, openCardsText, submitFacts } from "../services/review-cards.ts";
 import { AI_REVISION_AUTHOR } from "../services/structured-patch.ts";
 import { buildTimeline, timelineFacts } from "../services/facts-timeline.ts";
 import { createDocx, createXlsx } from "@zr-legal/docx-engine";
@@ -40,14 +45,26 @@ import { slimAgentPayload } from "./run-progress.ts";
 import { runCapabilities, runModeOf } from "../identity.ts";
 import { errFields, slog } from "@zr-legal/safe-log";
 import { runLineage } from "../services/artifact-lineage.ts";
+import { unfinishedDraft } from "../services/draft-parts.ts";
 import { LIVE_ARTIFACT, reviveSuperseded, supersedeEarlierAttempts } from "../services/attempt-supersede.ts";
-import { isMachineFinding, issueKey, machineFindings, MACHINE_FINDINGS_MAX, newIssuesSince, runAmountIssues } from "./amount-reconcile.ts";
-import { docFindings, introducedConflictLine, introducedConflicts, runDocIssues } from "./doc-reconcile.ts";
+import { isMachineFinding, issueKey, machineFindings, newIssuesSince, runAmountIssues } from "./amount-reconcile.ts";
+import { type DocIssue, docFindings, introducedConflictLine, introducedConflicts, addedInFix, changedInFix, lostInFix, mergeFindings, runDocIssues } from "./doc-reconcile.ts";
 import { scrubLocalPaths } from "../services/reply-local-paths.ts";
 import { materialRepealedPromptLine, materialRepealedReviewLines } from "../services/material-repealed.ts";
 import { onDemandMaterialsOf } from "../services/material-reads.ts";
 import { runIsLocal } from "../services/run-ownership.ts";
-import { REVIEW_KIND_OF_SKILL, findingLevel, reviewItems, fixPrompt, headerFooterText, labeledText, labeledTextWithRows, lawExcerptLines, lawRefsIn, parseFindings, workbookText, reportText, reviewMessages, reviewNote, revisionDiff, type FixTarget, type ReviewDoc, type ReviewFinding, type ReviewKind, followUpMessages, followUpSection, introducedConflictSection, parseFollowUp, quoteHints, type FollowUpItem } from "../services/independent-review.ts";
+import { followUpChain, ledgerAnswers } from "../services/run-answers.ts";
+import { viewingLine, type Viewing } from "../services/matter-ask.ts";
+import { lengthLine, type LengthTarget } from "../services/text-length.ts";
+import { needsOf, needsPromptLine } from "../services/skill-needs.ts";
+import { WRITE_BACK_ASK, WRITE_BACK_LINE } from "../services/write-back.ts";
+export { followUpChain, ledgerAnswers };
+import { banCheckMessages, bansBlock, downgradeAgainstBans, downgradeAgainstOrders, downgradeFigureSwap, parseBanCheck, readBans, readOrders } from "../services/lawyer-ban-check.ts";
+import { EXHIBIT_ABSENT, exhibitCheckMessages, parseExhibitCheck } from "../services/exhibit-check.ts";
+import { addedCheckMessages, addedStill, parseAddedCheck, pulledOut, toldToDrop } from "../services/added-check.ts";
+import { LIST_MISSING, listCheckMessages, listOrders, parseListCheck, ORDER_UNANSWERED, orderCheckMessages, orderClashIssues, orderIssues, orderRecheckMessages, orderSection, parseOrderCheck, parseOrderRecheck, type LawyerOrder, type OrderItem, type OrderVerdict } from "../services/lawyer-order-check.ts";
+import { type ChangedFigure, changedSection, docxParagraphs, lostSection } from "../services/rewrite-check.ts";
+import { AGAINST_LAWYER, REVIEW_KIND_OF_SKILL, findingLevel, reviewItems, fixPrompt, patchUpPrompt, withFollowUpNote, headerFooterText, labeledText, labeledTextWithRows, lawExcerptLines, lawRefsIn, parseFindings, workbookText, reportText, reviewMessages, reviewNote, revisionDiff, type FixTarget, type ReviewDoc, type ReviewFinding, type ReviewKind, followUpMessages, followUpSection, introducedConflictSection, parseFollowUp, quoteHints, type FollowUpItem } from "../services/independent-review.ts";
 import { CLOUD_BUILD_TEXT, CLOUD_CERT_TEXT, cloudFailureKind } from "../services/cloud-connection.ts";
 import { noteTaskFinished, type ActivityContext } from "../services/activity-outbox.ts";
 import { markRunSourcesQuarantined } from "../services/material-removal.ts";
@@ -79,7 +96,7 @@ export function isModelGone(err: unknown): boolean {
  * （tool_operations：model / route_unavailable，带所选别名与哪一步）并抛出律师话“所选模型已停用，请重新发起”。
  * 推理强度只在该模型支持时才带（effortIfSupported）。
  */
-export function kernelRouteOf(deps: Pick<ExecutorDeps, "db" | "broker">, runId: string, attemptId: string | null, step: "review_analysis" | "independent_review" | "review_followup"): string {
+export function kernelRouteOf(deps: Pick<ExecutorDeps, "db" | "broker">, runId: string, attemptId: string | null, step: "review_analysis" | "independent_review" | "review_followup" | "argument_brief"): string {
   const id = runModelId(deps.db, runId);
   try {
     deps.broker.resolveRoute(id);
@@ -92,6 +109,48 @@ export function kernelRouteOf(deps: Pick<ExecutorDeps, "db" | "broker">, runId: 
     }
     slog.event("EXECUTOR_MODEL_UNAVAILABLE", { step });
     throw new DomainError("conflict", `这一步没有完成：${MODEL_GONE_TEXT}`, 409, { reason: "model_unavailable", model: id, step, retryable: false });
+  }
+}
+
+/** 说理参考的那一次请求（services/argument-brief.ts）：与独立复核同一条出站路径、同一口径（各部分在调用前已是代号形态）。 */
+async function argumentBrief(deps: ExecutorDeps, run: RunRow, runId: string, attemptId: string, p: Parameters<typeof briefMessages>[0]): Promise<string> {
+  const route = kernelRouteOf(deps, runId, attemptId, "argument_brief");
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), BRIEF_LIMIT_MS);
+  const watch = setInterval(() => {
+    if (getRun(deps.db, runId).status === RunStatus.cancelled) ac.abort();
+  }, 2_000);
+  try {
+    const s = await deps.broker.chatStream({
+      matter: loadMatter(deps.db, run.matter_id),
+      task: { tid: run.tenant_id, uid: run.created_by, mid: run.matter_id, rid: runId, aid: attemptId },
+      route,
+      messages: briefMessages(p),
+      maxTokens: BRIEF_MAX_TOKENS,
+      clientIdempotencyId: `brief_${runId}_${attemptId}`,
+      signal: ac.signal,
+      knownOnly: true,
+      note: "起草前想说理：只含委托原话与材料快照（代号形态）",
+    });
+    let text = "";
+    for await (const chunk of s.chunks) {
+      if (ac.signal.aborted || chunk === "[DONE]") break;
+      try {
+        const c = JSON.parse(chunk)?.choices?.[0]?.delta?.content;
+        if (typeof c === "string") text += c;
+      } catch {
+        // 半截的数据块：跳过
+      }
+    }
+    await s.finalize().catch(() => undefined);
+    recordToolOperation(deps.db, runId, attemptId, "model", "argument_brief", { route }, ac.signal.aborted ? "failed" : "succeeded");
+    return ac.signal.aborted ? "" : text;
+  } catch (e) {
+    recordToolOperation(deps.db, runId, attemptId, "model", "argument_brief", { route }, "failed");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    clearInterval(watch);
   }
 }
 
@@ -122,6 +181,8 @@ export interface ExecutorDeps {
   broker: ModelBroker;
   agentClient: AgentClient;
   /** 第 66 批：任务所选模型的能力与上下文窗口（取自云端模型目录；随 startRun 下发给助手宿主生成引擎配置）。 */
+  /** 起草诉讼文书前先想说理（services/argument-brief.ts；index.ts 打开，ZR_ARGUMENT_BRIEF=off 关掉）。 */
+  argumentBrief?: boolean | undefined;
   modelSpecOf?: ((id: string) => { capabilities: string[]; max_context: number | null; thinking: "effort" | "toggle" | "none" } | null) | undefined;
   lawdb: Lawdb;
   /** 签名事件链（§5.2）：存在时 run_events 插入与签名见证同事务追加（OR IGNORE 去重时不签）。 */
@@ -144,6 +205,10 @@ export interface ExecutorDeps {
    * 意见交回原会话逐条处理。缺省开；本机配置 ZR_INDEPENDENT_REVIEW=off 关闭（测试与故障排查）。
    */
   independentReview?: boolean | undefined;
+  /** V55 B1a：复核与修改轮收尾后，把意见落到文书段落上（成果页意见栏、签发页第一区）。 */
+  /** V55 §4.2：诉讼文书链路的任务首条消息里带的事项记录摘要（争点与决定、已采用的依据）。 */
+  recordBlock?: ((run: { matter_id: string; tenant_id: string }) => string) | undefined;
+  onReviewed?: ((run: { run_id: string; matter_id: string; created_by: string; tenant_id: string }) => void) | undefined;
   /**
    * 第 77 批：本所已开通的专业数据库（控制面用量视图 research.sources 的缓存）：null = 不知道（没有控制面、还没取到、旧云端），
    * [] = 没开通。写进任务提示词的【专业数据库】一行，没开通时 Agent 不发起 research.start（免得律师确认后才被云端拒绝）。
@@ -202,6 +267,12 @@ class RunCancelled extends Error {
 }
 
 type Ctx = WorkflowContext & { deps: ExecutorDeps };
+
+/** 任务用到的材料（发起时指定的加追问时补勾的都在 document_version_ids 里）。 */
+const runDocIds = (run: Parameters<typeof inputSnapshot>[0]): string[] => {
+  const ids = inputSnapshot(run)?.document_version_ids;
+  return Array.isArray(ids) ? ids.map(String) : [];
+};
 
 function inputSnapshot(run: RunRow): any {
   try {
@@ -403,7 +474,7 @@ async function stepStart(ctx: Ctx, runId: string): Promise<{ attemptId: string; 
           ? ["载入材料", "确定性脱敏", "生成脱敏件与报告", "结算"]
           : run.scenario === "s2.case_file"
             ? ["载入材料", "事实抽取（确定性，锚点入库）", "生成目录/时间轴/矩阵/补证/质量报告", "结算"]
-            : ["载入材料", "引用核验", "模型审查", "生成交付件（修订稿/清洁稿/意见书/问题表）", "结算"];
+            : ["载入材料", "引用核验", "模型审查", "生成交付件（修订稿/意见书/问题表）", "结算"];
   appendEvent(ctx.deps, runId, attemptId, 11, "plan.created", {
     steps: planSteps,
     note: "计划先行（第 2 篇 §4.4）；v0 为固定步骤",
@@ -1134,7 +1205,7 @@ const REDLINE_SEQ = { started: 9_060, outcome: 9_061, skipped: 9_062, wrapUp: 9_
  * （真实复验：复核人把“这一轮不要调用 docx.revise”当成律师的话，据此提“必须改：撤回修订稿”）。纯函数。
  */
 export function goalForReviewer(goalSent: string): string {
-  const note = "【说明】律师在开始时选了同时出一份建议修订稿：修订稿、清洁稿是律师要的交付件，审查与出修订稿分两段完成。";
+  const note = "【说明】律师在开始时选了同时出一份建议修订稿：修订稿是律师要的交付件，审查与出修订稿分两段完成；清洁稿与对外版由律师在成果页处理完修改并签发后导出，本任务不出。";
   if (goalSent.includes(REDLINE_STAGE_ONE_LINE)) return goalSent.replace(REDLINE_STAGE_ONE_LINE, note);
   return goalSent.replace(/【分两段】[^\n]*?不要写成已经生成。/, note);
 }
@@ -1148,10 +1219,10 @@ export function redlineStagePrompt(limitMs?: number, wrapUpMs?: number): string 
     "1. 用 docx.revise 把“必须修改”“建议修改”两类意见里给出了替换文字的全部写成修订，每处的 comment 写对应意见的标题与一句理由。意见给了替换文字、只是其中的商业数字还要客户确认的，按意见里的建议值写入，comment 里注明“数字待客户确认”，不要因此整条不写；只有分级本身是“可谈”“需客户决定”、或意见没有给出替换文字的才不写。",
     "   写入的文字只用审查意见里的替换文字：不借机改意见以外的地方，不添加意见和材料里没有的事实陈述（例如“双方已协商”“已完成勘测”）。新增或改写的条款与合同其他条款冲突的（例如新增的解除事由与没改的分包、转让条款），一并改掉或在最终答复里提示。",
     "2. 直接正式提交，读返回的改后整段（changes）；有问题的用补交方式（amend）只交要更正的几条——调用 docx.amend_revision（document_version_id 加 replace / remove / add，参数平铺），留意返回里被删掉（dropped）和换了定位（retargeted）的条目，不要把全部修改重发。",
-    "   修订稿只在最新一版上改：每补交一次，修订稿、清洁稿、对外版与修改对照表就各多一版——读完 changes 把要更正的攒齐了一次补交，不要一条一条地补；同一处修改写入后这一段里只能再改一次，再改的不会写入（返回 held），确需再改的写进最终答复交律师。",
+    "   修订稿只在最新一版上改：每补交一次，修订稿与修改对照表就各多一版——读完 changes 把要更正的攒齐了一次补交，不要一条一条地补；同一处修改写入后这一段里只能再改一次，再改的不会写入（返回 held），确需再改的写进最终答复交律师。",
     "   proposed_text 只写合同条文本身：“原第 X 条不再适用”“删除某某上限”“修改为……”这类给律师看的说明写进 comment，不写进条文。",
     "3. 写完后核对：意见书、问题清单里“已写入修订稿 / 未写入”的说法要与实际写入的一致；写入时文字与意见书里的替换文字不同的（调整了措辞、数字、条号，或补交时改过），把意见书、问题清单对应项的替换文字改成与修订稿实际写入的一致——律师拿意见书对修订稿，两边条文要对得上。不一致的用 docx.edit_draft、xlsx.edit_cells 在原文书上改，不重新生成。",
-    "4. 最后完整重写最终答复（它会替换审查那一轮的答复）：保留审查结论，写明修订稿、清洁稿、修改对照表已生成，列出没有写入修订稿的意见及原因。",
+    "4. 最后完整重写最终答复（它会替换审查那一轮的答复）：保留审查结论，写明修订稿、修改对照表已生成，清洁稿与发给对方的版本在成果页处理完修改并签发后导出，列出没有写入修订稿的意见及原因。",
     ...(mins ? [`这一段的工作时限约 ${mins} 分钟：先交出修订稿，再做核对与答复。${wrapMins ? `最后约 ${wrapMins} 分钟修订稿不再出新版本（docx.revise 返回 wrap_up）：那时还没写入的修改不要再重试，逐条写进最终答复“没有写入修订稿的修改”，接着完成核对与答复。` : ""}`] : []),
   ].join("\n");
 }
@@ -1168,7 +1239,7 @@ export function methodPromptLine(skill: string | null, skillArgs: Record<string,
   const deliver = primaryOutput && WORD_OUTPUT.test(primaryOutput)
     ? // 第 31 批：“信息不全照样出草稿”只管事实与身份信息不全；答辩、上诉、质证要回应的文书本身不在事项里时按方法先问律师
       // （真实走查：没有起诉状时助手把这句当成“律师的明确指示”，越过方法“先请律师补充”的规定要出一份全是【待填】的答辩状）
-      `本方法的主交付物是 Word 文书《${primaryOutput.replace(WORD_OUTPUT, "")}》，必须用 docx.render_report 生成；Excel 表格只作附件，不能代替文书（文书里要成表的内容用 docx.render_report 的 table 画在 Word 里）；事实或身份信息不全照样出草稿，文书非填不可、材料里又没有的填空项写“【待填】”；要发给对方或交给法院的文书正文不留“【待确认】”“律师提示”“待补”和给律师的期限提醒——未经律师确认或材料之间矛盾的事实，正文用附条件或对我方站得住的保守表述，待确认事项写进给律师的核对附件和最终答复；方法规定先向律师要的核心材料（例如答辩要回应的起诉状）不在事项里时，按方法先问律师。`
+      `本方法的主交付物是 Word 文书《${primaryOutput.replace(WORD_OUTPUT, "")}》${/内部稿/.test(primaryOutput) ? "（方法写了“委托写明先给客户看”另用题目的，照方法换题目，仍只出一份）" : ""}，必须用 docx.render_report 生成；Excel 表格只作附件，不能代替文书（文书里要成表的内容用 docx.render_report 的 table 画在 Word 里）；事实或身份信息不全照样出草稿，文书非填不可、材料里又没有的填空项写“【待填】”；要发给对方或交给法院的文书正文不留“【待确认】”“律师提示”“待补”和给律师的期限提醒——未经律师确认或材料之间矛盾的事实，正文用附条件或对我方站得住的保守表述，待确认事项写进给律师的核对附件和最终答复；方法规定先向律师要的核心材料（例如答辩要回应的起诉状）不在事项里时，按方法先问律师。`
     : // Excel 主交付物（第 31 批，审查 B-12）：金额测算、引用核验等的成果是表本身，只在答复里贴表格或文字不算交付
       primaryOutput && SHEET_OUTPUT.test(primaryOutput)
       ? `本方法的主交付物是 Excel 表《${primaryOutput.replace(SHEET_OUTPUT, "")}》，必须用 xlsx.render_table 生成（欠款、利息、违约金的计算表用 calc.ledger 给 title 直接成表；诉讼成本与回收测算用 calc.litigation_budget 给 title 直接成表），不能只在答复里列表格或写文字；信息不全照样出表；要作为附页递交法院或发给对方的表不留“【待确认】”等给律师的标记，未经律师确认的数据写进给律师的核对附件和最终答复（内部分析用的表按方法标注）。`
@@ -1221,7 +1292,7 @@ export interface Preflight {
 // “本事项现有律师确认事实 0 条”）——补一句“不写进交付文件”，交付前检查同时兜底
 export const PREFLIGHT_KNOWN_RULE = "这一行的份数、条数是给你安排工作用的，不写进任何交付文件；任务说明与方法参数里律师已经写明的（法院、请求、日期、立场、金额口径等）不再问；";
 /** 本事项还有这次没勾选的材料（第 57 批全量验收：回稿审查、交易研究两单把事项里已上传但没勾选的材料写成“本次未提供”）。 */
-export const PREFLIGHT_UNSELECTED_RULE = "本事项还有材料这次没有勾选、你读不到：结论因为缺某类材料下不了时，在回报里写明“事项里还有未勾选的材料，补勾后可以继续”，不要写成“律师未提供”；要列材料清单的，这些材料按目录里的文件名标“事项内已有（本次未读）”，不标“待提供”，也不凭文件名推断内容；";
+export const PREFLIGHT_UNSELECTED_RULE = "本事项还有材料这次没有勾选、你读不到：结论因为缺某类材料下不了时，在回报里写明“事项里还有未勾选的材料，补勾后可以继续”，不要写成“律师未提供”；提问之前、写“现有材料未载明”之前，先看目录里没勾选的文件名：有一份可能写着这一项的（如金额、股比对应条款清单，举证期限对应举证通知书），问题里点名“事项里的《文件名》没有勾选，可能写着”，把“补勾后再继续”列为首选，不要把它当作没有、按几种情景并列写；要列材料清单的，这些材料按目录里的文件名标“事项内已有（本次未读）”，不标“待提供”，也不凭文件名推断内容；";
 /** 当事人信息材料的固定文件名前缀（与界面 apps/desktop/src/lib/parties.ts PARTIES_PREFIX 一致）。 */
 export const PARTIES_MATERIAL_PREFIX = "当事人信息（律师填写）";
 // 第 64 批：材料里加了委托诉讼代理人与按各项自动生成的“文书首部写法”（apps/desktop/src/lib/parties.ts headerLines），首部照抄、不再由模型自己拼
@@ -1335,28 +1406,6 @@ export function followUpAddedLine(names: readonly string[]): string {
   return `【本轮补充的材料】这一轮新增 ${names.length} 份，上一轮没有提供：${names.map((n) => `《${n}》`).join("、")}。回答前先读新增的材料；读后发现上一轮的结论要改的，直接改，并在答复里写明改了哪里、依据是哪份材料。`;
 }
 
-/**
- * 律师在这些任务里的作答与退回计划的意见（代号形态），按账本先后（第 55 批 K2）：取自镜像进 run_events 的
- * agent.question_answered / agent.approval_decided 载荷里的 answer_lines。纯查询。
- */
-export function ledgerAnswers(db: KernelDb, runIds: readonly string[]): string[] {
-  if (runIds.length === 0) return [];
-  const rows = db.all<{ payload: string }>(
-    `SELECT payload FROM run_events WHERE run_id IN (${runIds.map(() => "?").join(",")}) AND type IN ('agent.question_answered','agent.approval_decided') ORDER BY event_id`,
-    [...runIds],
-  );
-  const out: string[] = [];
-  for (const r of rows) {
-    let lines: unknown = null;
-    try {
-      lines = JSON.parse(r.payload)?.answer_lines;
-    } catch {
-      lines = null;
-    }
-    if (Array.isArray(lines)) for (const l of lines) if (typeof l === "string" && l) out.push(l);
-  }
-  return out;
-}
 
 /** 账本里的作答在前，内存里账本还没有的补在后（同一句只留一次）。纯函数。 */
 export function mergeAnswerLines(ledger: readonly string[], memory: readonly string[]): string[] {
@@ -1364,23 +1413,6 @@ export function mergeAnswerLines(ledger: readonly string[], memory: readonly str
   return [...ledger, ...memory.filter((l) => !seen.has(l) && (seen.add(l), true))];
 }
 
-/** 追问链上的各次任务，从最初那次到本次（沿 input_snapshot.followup_of 回溯；防环，至多 100 步）。不是追问时只有本次。 */
-export function followUpChain(db: KernelDb, runId: string): string[] {
-  const chain: string[] = [];
-  let cur: string | null = runId;
-  while (cur && chain.length < 100 && !chain.includes(cur)) {
-    chain.unshift(cur);
-    const raw: string | null | undefined = db.get<{ input_snapshot: string | null }>(`SELECT input_snapshot FROM runs WHERE run_id = ?`, [cur])?.input_snapshot;
-    let prev: unknown = null;
-    try {
-      prev = JSON.parse(raw ?? "{}")?.followup_of;
-    } catch {
-      prev = null;
-    }
-    cur = typeof prev === "string" && prev ? prev : null;
-  }
-  return chain;
-}
 
 /**
  * 追问链上此前各轮交出的、可以直接在上面改的文件（V18 第 43 批续五）：文书工具生成的 Word 草稿与表格工具生成的表格，每份取最新版。
@@ -1448,7 +1480,20 @@ async function runAgentScenario(ctx: Ctx, runId: string, attemptId: string, fenc
   // 本事项审查要点（发起时快照的那一版）与律师本人的写作偏好（v9.4 第 22 批，C1 #21、#29）：随整段提示词令牌化
   const rulesSnap = inputSnapshot(run)?.review_rules;
   const rulesBlock = rulesSnap && typeof rulesSnap === "object" && Array.isArray(rulesSnap.rules) ? rulesPromptBlock(rulesSnap as RulesSnapshot) : "";
-  const prefsLine = prefsPromptLine(inputSnapshot(run)?.writing_prefs ?? null);
+  // V55 B3/C3/R-29：自己的方法、本案指示、办案要点、写法（发起时快照；随整段提示词换代号）
+  const ls = inputSnapshot(run)?.learned as LearnedSnapshot | undefined;
+  const learnedBlock = ls && Array.isArray(ls.items) ? learnedPromptBlock(ls.items, ls.instructions ?? [], ls.method ?? null) : "";
+  const paceLine = inputSnapshot(run)?.pace === "fast" ? PACE_FAST_LINE : "";
+  // V55 §4.2：方法前言声明要写回的（诉讼文书链路），任务说明里加固定一句；结束时内核再核对一次
+  const writesBack = inputSnapshot(run)?.skill_writes === true;
+  const needs = inputSnapshot(run)?.skill_needs;
+  const needsLine = needsPromptLine(needsOf(db, run.matter_id, Array.isArray(needs) ? needs.map(String) : []));
+  const recordLine = writesBack ? (ctx.deps.recordBlock?.({ matter_id: run.matter_id, tenant_id: run.tenant_id }) ?? "") : "";
+  // V55 恢复第 3、9 项：律师说话时正在看的那一项；目标篇幅
+  const viewing = viewingLine(inputSnapshot(run)?.viewing as Viewing | undefined);
+  const target = (inputSnapshot(run)?.length_target ?? null) as LengthTarget | null;
+  const lengthAsk = lengthLine(target, null);
+  const prefsLine = `${viewing}${learnedBlock}${recordLine}${paceLine}${lengthAsk}${writesBack ? WRITE_BACK_LINE : ""}${needsLine}${prefsPromptLine(inputSnapshot(run)?.writing_prefs ?? null)}`;
   // 本次做法（V18 首轮 A3）：与宿主收到的“先出计划”同一来源（runOptionsOf：问答档一律不出计划，未给按不出计划）
   const ro = inputSnapshot(run)?.run_options as { mode?: unknown; plan_first?: unknown } | undefined;
   const planFirst = ro?.mode !== "chat" && ro?.plan_first === true;
@@ -1480,7 +1525,9 @@ async function runAgentScenario(ctx: Ctx, runId: string, attemptId: string, fenc
   const continueSession = typeof inputSnapshot(run)?.continue_session_id === "string" ? String(inputSnapshot(run).continue_session_id) : null;
   // 第 78 批“接着做”：上一轮卡住、超时或中途失败，在原会话上把没做完的做完（不是新的追问）
   const resuming = !!continueSession && inputSnapshot(run)?.resume === true;
-  const promptText = continueSession ? `${resuming ? `${AGENT_RESUME_LINE}\n` : ""}${agentFollowUpPrompt(goal, methodLine, materials.length > 0)}` : fullGoal;
+  // V55 B2b：律师停下来改方向的（上一轮是取消的），不是“从停下的地方继续”，而是按新的意思重写
+  const redirected = resuming && db.get<{ status: string }>(`SELECT status FROM runs WHERE run_id = ?`, [String(inputSnapshot(run)?.followup_of ?? "")])?.status === "cancelled";
+  const promptText = continueSession ? `${resuming ? `${redirected ? AGENT_REDIRECT_LINE : AGENT_RESUME_LINE}\n` : ""}${viewing}${learnedBlock}${agentFollowUpPrompt(goal, methodLine, materials.length > 0)}${lengthAsk ? `\n${lengthAsk.trim()}` : ""}` : fullGoal;
   // 追问补勾的材料（发起时由内核比对上一轮的勾选得出）：点名告诉模型哪几份是新增的，用快照里的文件名（与宿主列出的清单一致）
   const addedIds = new Set<string>(continueSession && Array.isArray(inputSnapshot(run)?.followup_added_document_version_ids) ? (inputSnapshot(run).followup_added_document_version_ids as string[]) : []);
   const addedLine = followUpAddedLine(materials.flatMap((m, i) => (addedIds.has(m.document_version_id) ? [snapshot[i]!.filename] : [])));
@@ -1555,6 +1602,15 @@ async function runAgentScenario(ctx: Ctx, runId: string, attemptId: string, fenc
     appendEvent(ctx.deps, runId, attemptId, 40, "agent.task_started", { agent_task_id: id, attempt_id: attemptId });
     return id;
   })();
+  const briefSkill = typeof inputSnapshot(run)?.skill === "string" ? String(inputSnapshot(run).skill) : "";
+  // 立场、法域是律师填的原文：先换成代号再发（与独立复核同一口径）
+  const own = (t: string): string => (tz ? tz.tokenizeAll(run.matter_id, [t])[0]!.text : replaceDirectIdentifiers(t).text);
+  // 中断后自动重来的：上一次已经想好的照用，不再花一次钱
+  if (!continueSession && !briefText(db, runId) && BRIEF_SKILLS.has(briefSkill) && ctx.deps.argumentBrief && inputSnapshot(run)?.pace !== "fast" && snapshot.some((m) => m.text.trim().length > 0))
+    startBrief(runId, () => argumentBrief(ctx.deps, run, runId, attemptId, { stance: own(ctxM.stance), jurisdiction: own(ctxM.jurisdiction), asOf: ctxM.asOf, goal: own(goal), materials: snapshot }), (text) => {
+      // 正文只存本机的表；事件里只记有多长（事件会同步给同事、抹不掉）
+      if (saveBrief(db, runId, run.matter_id, runDocIds(run), text)) appendEvent(ctx.deps, runId, attemptId, 41, BRIEF_EVENT, { chars: text.length });
+    });
 
   // 轮询镜像事件（取消传播：发现权威状态为取消 → 立刻取消 agent 任务）。
   // 复审 N-06：轮询设总时限（任务时限 + 宽限）；任何非正常退出（异常、超时、取消）都先取消 Agent 任务，
@@ -1754,6 +1810,8 @@ async function runAgentScenario(ctx: Ctx, runId: string, attemptId: string, fenc
     outcomeStatus === "succeeded" && !missing && !continueSession && wantsRedlineStage(skill, skillArgs)
       ? await runRedlineStage(ctx, run, runId, attemptId, identity, { snapshot, purpose, fx, wallMs })
       : { remaining: [] as string[], partial: false };
+  // 写回事项记录（V55 §4.2）：助手没主动写回的，接着原会话固定追问一次；放在复核之前，会话还在缓存时限内。不影响任务结果
+  if (outcomeStatus === "succeeded" && !missing && writesBack) await runWriteBackStage(ctx, run, runId, attemptId, identity, { snapshot, purpose, fx, wallMs });
   assertNoUnresolved();
   // 独立复核（V13 第 38 批）：主任务完整交出文书后才做。
   // 追问（V18 第 43 批续四，偏离 D-184）：原先追问一律不复核——但追问会重出主文书（补了材料的追问尤其如此），那一版就成了没人复核过的最新版。
@@ -1785,10 +1843,73 @@ async function runAgentScenario(ctx: Ctx, runId: string, attemptId: string, fenc
     outcomeStatus === "succeeded" && !missing
       ? await runReviewStage(ctx, run, runId, attemptId, identity, { skill, goalSent: reviewGoal, snapshot, ctxM, purpose, fx, wallMs, chain })
       : { remaining: [] as string[], partial: false };
+  if (ctx.deps.onReviewed && outcomeStatus === "succeeded" && !missing) {
+    const note = ctx.deps.onReviewed;
+    await ctx.step("review_to_page", async () => {
+      try {
+        note({ run_id: runId, matter_id: run.matter_id, created_by: run.created_by, tenant_id: run.tenant_id });
+      } catch (e) {
+        // 意见没落到段落上不影响任务结果：《独立复核意见》照常在成果里
+        slog.event("KERNEL_REVIEW_REQUESTS_FAILED", errFields(e));
+      }
+      return true;
+    });
+  }
   assertNoUnresolved();
   const finalStatus = outcomeStatus === "partial" || missing || redline.partial || reviewed.partial ? RunStatus.partial : RunStatus.succeeded;
   const finalRemaining = [...remaining, ...(missing ? [missing.note] : []), ...redline.remaining, ...reviewed.remaining, ...unwrittenRevisionLines(db, runId)];
   await ctx.step("settle", () => stepSettle(ctx, runId, attemptId, finalStatus, finalRemaining));
+}
+
+/** 写回那一步的工作时限：只调一次工具。 */
+export const WRITE_BACK_LIMIT_MS = 3 * 60_000;
+const WRITE_BACK_SEQ = { started: 9_070, outcome: 9_071 } as const;
+const wroteBack = (db: KernelDb, matterId: string, runId: string): boolean => !!db.get(`SELECT 1 AS x FROM work_records WHERE matter_id = ? AND kind = 'run.recorded' AND subject_id = ?`, [matterId, runId]);
+
+async function runWriteBackStage(ctx: Ctx, run: RunRow, runId: string, attemptId: string, identity: { tid: string; uid: string; mid: string; rid: string; aid: string; fence: number }, p: { snapshot: { filename: string; text: string }[]; purpose: string; fx: readonly string[]; wallMs: number }): Promise<void> {
+  const { db, agentClient } = ctx.deps;
+  await ctx.step("write_back", async () => {
+    if (wroteBack(db, run.matter_id, runId)) return true;
+    const done = (status: string, asked: boolean): true => {
+      appendEvent(ctx.deps, runId, attemptId, WRITE_BACK_SEQ.outcome, "record.outcome", { status: wroteBack(db, run.matter_id, runId) ? "recorded" : "missing", asked, ...(status ? { reason: status } : {}) });
+      return true;
+    };
+    const started = db.get<{ payload: string }>(`SELECT payload FROM run_events WHERE run_id = ? AND type = 'agent.started' ORDER BY event_id DESC LIMIT 1`, [runId]);
+    let sid: unknown = null;
+    try {
+      sid = started ? JSON.parse(started.payload)?.session_id : null;
+    } catch {
+      sid = null;
+    }
+    if (typeof sid !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(sid)) return done("no_session", false);
+    // 内核自己写的固定文字
+    ctx.deps.vouchKnownOnly?.(runId, WRITE_BACK_ASK);
+    let taskId: string;
+    try {
+      taskId = await agentClient.start(identity, { goal: WRITE_BACK_ASK, materials: p.snapshot, timeout_ms: WRITE_BACK_LIMIT_MS, wall_ms: p.wallMs, purpose: p.purpose, fx: p.fx, continue_session_id: sid, plan_first: false, task_suffix: "record", ...taskModelArgs(ctx.deps, runId) });
+    } catch {
+      return done("start_failed", true);
+    }
+    appendEvent(ctx.deps, runId, attemptId, WRITE_BACK_SEQ.started, "record.asked", { agent_task_id: taskId });
+    const until = Date.now() + WRITE_BACK_LIMIT_MS + 30_000;
+    let cursor = 0;
+    let ended = false;
+    try {
+      while (Date.now() < until) {
+        await new Promise((r) => setTimeout(r, 500));
+        if (getRun(db, runId).status === RunStatus.cancelled) throw new RunCancelled();
+        const pr = await agentClient.poll(identity, taskId, cursor);
+        cursor = pr.next_cursor;
+        if (pr.status !== "starting" && pr.status !== "running") {
+          ended = true;
+          return done(pr.status === "succeeded" ? "" : String(pr.status), true);
+        }
+      }
+      return done("timed_out", true);
+    } finally {
+      if (!ended) await agentClient.cancel(identity, taskId, "write back ended").catch(() => undefined);
+    }
+  });
 }
 
 /**
@@ -1945,7 +2066,11 @@ async function runRedlineStage(
 
 /** 独立复核的事件序号段（V13 第 38 批）：与工作流固定序号、成果段 69+、宿主事件镜像 10000+ 都不冲突；交回修改那一轮的宿主事件镜像到 30000+。 */
 const REVIEW_SEQ = { started: 9_100, completed: 9_101, note: 9_102, fixStarted: 9_103, fixOutcome: 9_104, skipped: 9_105, sourceUnread: 9_106, retried: 9_107, followUp: 9_108, followUpNote: 9_109, replyNote: 9_110, fixArtifacts: 9_200, fixMirror: 30_000 } as const;
+/** 补改那一次（V55）的序号段：同一次运行里修改与回看各可能做两次，序号不能撞。 */
+const PATCHUP_SEQ: { readonly [K in keyof typeof REVIEW_SEQ]: number } = { ...REVIEW_SEQ, fixStarted: 9_111, fixOutcome: 9_112, followUp: 9_113, followUpNote: 9_114, fixArtifacts: 9_250, fixMirror: 40_000 };
 const REVIEW_LIMIT_MS = 15 * 60_000;
+/** 只核律师写明不写的几条：材料短、推理浅，够用。 */
+const BAN_CHECK_LIMIT_MS = 5 * 60_000;
 // V18 第 43 批：复核调用失败（上游拒绝、连接中断、正文为空）先等一会儿重试一次；超时不重试（已经等过一个完整时限）
 const REVIEW_ATTEMPTS = 2;
 /**
@@ -1955,11 +2080,11 @@ const REVIEW_ATTEMPTS = 2;
 const REVIEW_RATE_LIMIT_ATTEMPTS = 6;
 const RATE_LIMITED_RE = /\b429\b|upstream_429|rate.?limit|限流/i;
 /**
- * 上游暂时性故障（网关 502/503/504、流中断、连接失败）的重试次数（第 76 批 L 真实回归：03:01 上游中断约 20 秒，复核与回看都只等 15 秒试 2 次，
+ * 上游暂时性故障（网关 500/502/503/504、流中断、连接失败；500 是 V55 第 28 轮真实任务补的：只等 15 秒试 2 次，回看没做成）的重试次数（第 76 批 L 真实回归：03:01 上游中断约 20 秒，复核与回看都只等 15 秒试 2 次，
  * m25-L-1 的独立复核被跳过、L-cr4 的回看没做成）：最多试 4 次，间隔 15、30、60 秒（合计约 1 分 45 秒）。
  */
 const REVIEW_TRANSIENT_ATTEMPTS = 4;
-const TRANSIENT_RE = /\b50[234]\b|upstream_(?:error|stream)|terminated|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|fetch failed|socket hang up|other side closed/i;
+const TRANSIENT_RE = /\b50[0234]\b|upstream_(?:error|stream)|terminated|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|fetch failed|socket hang up|other side closed/i;
 /** 第 attempt 次失败之后是否再试、等多久（毫秒）；不再试返回 null。纯函数。 */
 export function reviewRetryWait(error: string, attempt: number, baseMs: number = REVIEW_RETRY_WAIT_MS): number | null {
   const limited = RATE_LIMITED_RE.test(error);
@@ -2089,7 +2214,22 @@ export function reviewTargets(deps: Pick<ExecutorDeps, "db" | "blobs">, runId: s
   // 第 76 批 L 真实回归（L-cr3 复核误报“原合同编号全部脱落”）：原来只有“修改文书”（revise）剔除修订稿、改看清洁稿。审合同（D-178 拆两段后
   // 同样交修订稿 / 清洁稿 / 对外版）的修订稿走 reportText 进复核全文，Word 自动编号（第一条、1.1）不在其中——复核人拿它对照带编号的原件，
   // 判成“编号全部脱落”，修改轮为此空转。现在只要交了清洁稿就一样：修订稿不进全文（只在清单里写痕迹概况），正文看带自动编号的清洁稿
-  const cleanDraft = picked.filter((r) => /（清洁稿）\.docx$/i.test(r.filename)).at(-1);
+  // V55 G0③：任务不再出清洁稿。复核人要看的“修订后全文”由系统在内存里把修订稿接受全部修改得到（不登记、不落盘）；旧任务已有清洁稿的照旧用它
+  const derived = new Map<string, Buffer>();
+  if (!picked.some((r) => /（清洁稿）\.docx$/i.test(r.filename))) {
+    for (const r of [...picked]) {
+      if (r.kind !== "revision_draft" || !/（修订稿）\.docx$/i.test(r.filename)) continue;
+      try {
+        const name = r.filename.replace(/（修订稿）\.docx$/i, "（修订后全文）.docx");
+        derived.set(name, sanitizeDocx(deps.blobs.read(r.storage_uri)).docx);
+        picked.push({ ...r, filename: name });
+      } catch {
+        /* 派生不出来的按修订稿本身复核 */
+      }
+    }
+  }
+  const bytesOf = (r: { filename: string; storage_uri: string }): Buffer => derived.get(r.filename) ?? deps.blobs.read(r.storage_uri);
+  const cleanDraft = picked.filter((r) => /（(?:清洁稿|修订后全文)）\.docx$/i.test(r.filename)).at(-1);
   if (kind === "revise" || cleanDraft) {
     const clean = cleanDraft;
     picked = picked.filter((r) => !/（修订稿(?:·对外版)?）\.docx$/i.test(r.filename));
@@ -2104,7 +2244,7 @@ export function reviewTargets(deps: Pick<ExecutorDeps, "db" | "blobs">, runId: s
       const src = srcId ? deps.db.get<{ storage_uri: string }>(`SELECT storage_uri FROM document_versions WHERE document_version_id = ? AND matter_id = ?`, [srcId, matterId]) : undefined;
       if (src) {
         try {
-          diff = revisionDiff(deps.blobs.read(src.storage_uri), deps.blobs.read(clean.storage_uri));
+          diff = revisionDiff(deps.blobs.read(src.storage_uri), bytesOf(clean));
         } catch {
           diff = [];
         }
@@ -2130,14 +2270,15 @@ export function reviewTargets(deps: Pick<ExecutorDeps, "db" | "blobs">, runId: s
   const pages = [...latestPage.values()];
   if (picked.length === 0 && tables.length === 0) return null;
   // 主次：方法定的主交付物 → 正文（以表格为主的方法表格在前）→ 附件；同一档按生成先后
-  const stem = (primary ?? "").replace(/\.(docx|xlsx)$/i, "").replace(/[《》]/g, "").trim();
+  // 方法前言里的名字带“（草稿）”，成果文件名不带（V55 m07：答辩状从没认成主文书，复核意见挂在先生成的《管辖权异议申请书》名下）
+  const stem = (primary ?? "").replace(/\.(docx|xlsx)$/i, "").replace(/（[^）]*）$/, "").replace(/[《》]/g, "").trim();
   const rank = (filename: string, isTable: boolean): number => {
     if (stem && filename.includes(stem)) return 0;
     if (ATTACHMENT_NAME.test(filename.replace(/\.(docx|xlsx)$/i, ""))) return 3;
     return isTable === (kind === "table") ? 1 : 2;
   };
   const ordered = [...picked.map((r) => ({ r, isTable: false })), ...tables.map((r) => ({ r, isTable: true }))]
-    .map((x, i) => ({ ...x, i, rank: /（清洁稿）\.docx$/i.test(x.r.filename) ? -1 : rank(x.r.filename, x.isTable) }))
+    .map((x, i) => ({ ...x, i, rank: /（(?:清洁稿|修订后全文)）\.docx$/i.test(x.r.filename) ? -1 : rank(x.r.filename, x.isTable) }))
     .sort((a, b) => a.rank - b.rank || a.i - b.i);
   const docs = ordered.map(({ r, isTable }) => {
     if (isTable) {
@@ -2149,11 +2290,11 @@ export function reviewTargets(deps: Pick<ExecutorDeps, "db" | "blobs">, runId: s
       }
       return { filename: r.filename, text };
     }
-    const buf = deps.blobs.read(r.storage_uri);
+    const buf = bytesOf(r);
     let text = "";
     try {
-      // 合同类文书（清洁稿；没有清洁稿时留下的修订稿）带自动编号写出，其余按标题与段落
-      text = /（(?:清洁稿|修订稿(?:·对外版)?)）\.docx$/i.test(r.filename) ? [...headerFooterText(buf), ...labeledTextWithRows(buf)].join("\n") : reportText(buf);
+      // 合同类文书（修订后全文；派生不出时留下的修订稿）带自动编号写出，其余按标题与段落
+      text = /（(?:清洁稿|修订后全文|修订稿(?:·对外版)?)）\.docx$/i.test(r.filename) ? [...headerFooterText(buf), ...labeledTextWithRows(buf)].join("\n") : reportText(buf);
     } catch {
       text = "";
     }
@@ -2260,13 +2401,32 @@ function rulesReviewTarget(deps: Pick<ExecutorDeps, "db" | "blobs">, runId: stri
 }
 
 /** 法条原文一节（分析截止日格式不对时按今天取版本；查库出错不影响复核，只是不附原文）。 */
-function reviewLawLines(lawdb: Lawdb, refs: ReturnType<typeof lawRefsIn>, asOf: string): string[] {
+export function reviewLawLines(lawdb: Lawdb, refs: ReturnType<typeof lawRefsIn>, asOf: string): string[] {
   if (refs.length === 0) return [];
   try {
     return lawExcerptLines(lawdb, refs, /^\d{4}-\d{2}-\d{2}$/.test(asOf) ? asOf : localToday());
   } catch {
     return [];
   }
+}
+
+/**
+ * 修改轮附上现稿全文（D-472）：长任务到了修改这一步，会话上下文可能刚好自动压缩，助手手上没有正文就会整份重写。
+ * 每份 Word 取最新一版的原文（改稿的锚点要逐字照抄），合计四万字以内；放不下的不附、只写明。
+ */
+export function currentDraftText(deps: Pick<ExecutorDeps, "db" | "blobs">, runId: string, matterId: string): string {
+  let left = 40_000;
+  const parts: string[] = [];
+  for (const t of fixTargetsOf(deps.db, runId, matterId).filter((x) => x.kind === "docx")) {
+    try {
+      const row = deps.db.get<{ storage_uri: string }>(`SELECT storage_uri FROM artifact_versions WHERE artifact_version_id = ?`, [t.artifact_version_id])!;
+      const text = docxParagraphs(deps.blobs.read(row.storage_uri)).join("\n");
+      if (text.length > left) continue;
+      left -= text.length;
+      parts.push(`--- 《${t.filename}》最新版 ---\n${text}`);
+    } catch {}
+  }
+  return parts.length > 0 ? `\n\n【现稿全文】下面是要改的 Word 文书最新一版的原文，锚点从这里逐字照抄。只改意见点到的地方，其余一个字不动；不要凭印象整份重写——重写会丢掉律师要求写的话，丢得多的系统不收。\n${parts.join("\n\n")}` : "";
 }
 
 /** 修改轮要改的文件：本任务已生成的 Word 文书与表格，每个文件名取最新一版（给出成果编号，不靠会话记忆找文件）。 */
@@ -2363,7 +2523,9 @@ async function runReviewStage(
   // - 委托原话（goalSent）与材料快照（snapshot）在助手开工前已照常识别（runAgentTask），律师的回答与退回计划的意见在 runs.answer / runs.decide 收到时已照常识别；
   // - 事项口径里的立场、法域是律师填的，在这里照常识别；
   // - 修改文书任务的原件（页眉页脚不在材料快照里）在这里照常识别一遍，原件里的姓名进代号表，清洁稿里的同一个名字才换得掉
-  const learned = tz ? tz.tokenizeAll(run.matter_id, [p.ctxM.stance, p.ctxM.jurisdiction, ...targets.sources]).map((r) => r.text) : [replaceDirectIdentifiers(p.ctxM.stance).text, replaceDirectIdentifiers(p.ctxM.jurisdiction).text];
+  // - 律师已经定下的内容（争点页的决定、确认过的论点）：律师写的字，同样照常识别
+  const decidedRaw = decidedText(ctx.deps, runId, run);
+  const learned = tz ? tz.tokenizeAll(run.matter_id, [p.ctxM.stance, p.ctxM.jurisdiction, decidedRaw, ...targets.sources]).map((r) => r.text) : [p.ctxM.stance, p.ctxM.jurisdiction, decidedRaw].map((t) => replaceDirectIdentifiers(t).text);
   // 安全评审 H2：找不到原件的修订稿、清洁稿、修改对照表——这几份不走“只换已知名单”：整段（连同文件名）先完整识别、写回代号表，
   // 下面再按已知名单替换时其中的姓名一定已是代号；记一条事件（只记份数），不静默
   if (targets.unlearned.length > 0) {
@@ -2373,13 +2535,117 @@ async function runReviewStage(
   }
   const stanceSent = learned[0] ?? p.ctxM.stance;
   const jurisdictionSent = learned[1] ?? p.ctxM.jurisdiction;
+  const decidedSent = learned[2] ?? "";
 
   // 金额勾稽时可作为数字出处的文字：委托原话、材料快照、律师在任务中的回答（都是代号形态，数字不受影响）
   // 第 58 批：确定性计算工具（诉讼费、单段利息、劳动补偿）返回的数也算出处，免得把工具算出的正确金额报成“找不到出处”
   const amountSources = (): string[] => [p.goalSent, ...p.snapshot.map((m) => m.text), ...mergeAnswerLines(ledgerAnswers(db, chain), chain.flatMap((rid) => agentClient.answered?.(rid) ?? [])), ...calcResultTexts(chain)];
 
+  // 两道专门的小核对（D-471 不写的、D-472 要写的）共用一次调用：低强度、五分钟上限、代号形态。没答上来时抛错，由各自如实处理
+  const askSmall = async (messages: { role: "system" | "user"; content: string }[], op: string, nth: string, note: string): Promise<string> => {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), BAN_CHECK_LIMIT_MS);
+    try {
+      const route = kernelRouteOf(ctx.deps, runId, attemptId, "review_followup");
+      const st = await broker.chatStream({
+        matter: loadMatter(db, run.matter_id),
+        task: { tid: run.tenant_id, uid: run.created_by, mid: run.matter_id, rid: runId, aid: attemptId },
+        route,
+        messages,
+        ...(effortIfSupported(ctx.deps, route, "low") ? { effort: "low" as const } : {}),
+        maxTokens: followUpMaxTokens("low"),
+        clientIdempotencyId: `${op}_${runId}_${attemptId}_${nth}`,
+        signal: ac.signal,
+        knownOnly: true,
+        note,
+      });
+      let text = "";
+      for await (const chunk of st.chunks) {
+        if (ac.signal.aborted || chunk === "[DONE]") break;
+        try {
+          const c = JSON.parse(chunk)?.choices?.[0]?.delta?.content;
+          if (typeof c === "string") text += c;
+        } catch {}
+      }
+      await st.finalize().catch(() => undefined);
+      if (ac.signal.aborted || !text.trim()) throw new Error(ac.signal.aborted ? "超过时限" : "模型输出为空");
+      recordToolOperation(db, runId, attemptId, "model", op, { route, nth }, "succeeded");
+      return text;
+    } catch (e) {
+      recordToolOperation(db, runId, attemptId, "model", op, { nth, error: String((e as Error)?.message ?? e).slice(0, 200) }, "failed");
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const ordersSent = (): LawyerOrder[] => {
+    const raw = readOrders(db, run.matter_id);
+    const t = tok(raw.flatMap((o) => [o.at ?? "", o.text]));
+    return raw.map((o, i) => ({ at: o.at ? t[i * 2]! : null, text: t[i * 2 + 1]! }));
+  };
+
+  // 律师写明不进对外文书的几条：专门核一次（D-471）。复核时与主复核同时跑，修改之后在最新版上再跑。没做成不拦任务，记事件并列一条建议请律师自己看
+  const checkBans = async (docs: readonly { filename: string; text: string }[], nth: string): Promise<{ issues: DocIssue[]; failed: boolean }> => {
+    const raw = readBans(db, run.matter_id);
+    if (raw.length === 0) return { issues: [], failed: false };
+    const t = tok(raw.flatMap((b) => [b.at ?? "", b.text, b.scope]));
+    const bans = raw.map((b, i) => ({ at: b.at ? t[i * 3]! : null, text: t[i * 3 + 1]!, scope: t[i * 3 + 2]! }));
+    const messages = banCheckMessages({ bans, docs, materials: p.snapshot, orders: ordersSent() });
+    if (!messages) return { issues: [], failed: false };
+    try {
+      return { issues: parseBanCheck(await askSmall(messages, "ban_check", nth, "律师写明不写的内容：只含律师的限制、我方内部说明与对外文书（代号形态）"), bans, docs), failed: false };
+    } catch {
+      return { failed: true, issues: [{ key: "ban-unchecked", filename: "", where: "全文", text: "", problem: `律师写明不写进对外文书的 ${raw.length} 条，这一次没有专门核成。`, fix: "发出之前请对照争点页自己过一遍：有没有写出来、有没有说反。", must: false }] };
+    }
+  };
+
+  // 律师要求正文写的，逐条对到正文哪一句（D-472）。复核时列清单，修改之后拿同一张清单再核：原先漏的补没补上、改稿时有没有丢
+  const checkOrders = async (docs: readonly { filename: string; text: string }[], items: readonly OrderItem[] | null, nth: string): Promise<{ issues: DocIssue[]; verdicts: OrderVerdict[]; failed: boolean }> => {
+    const orders = ordersSent();
+    const messages = items ? orderRecheckMessages({ items, orders, docs }) : orderCheckMessages({ orders, docs });
+    if (!messages) return { issues: [], verdicts: [], failed: false };
+    try {
+      const text = await askSmall(messages, "order_check", nth, "律师要求正文写的内容：只含律师的交代与对外文书（代号形态）");
+      if (items) {
+        const r = parseOrderRecheck(text, items, docs);
+        if (r.unanswered > items.length / 3) throw new Error("清单没有答全");
+        // 没答到的几条不当成“没写到”去改稿，只在结论里写明
+        const asked = r.items.filter((v) => v.gap !== ORDER_UNANSWERED);
+        return { issues: orderIssues(asked, orders, docs), verdicts: r.items, failed: false };
+      }
+      const r = parseOrderCheck(text, orders, docs);
+      if (r.items.length === 0 && orders.some((o) => o.text.length >= 40)) throw new Error("没有列出清单");
+      return { issues: [...orderIssues(r.items, orders, docs), ...orderClashIssues(r.clashes)], verdicts: r.items, failed: false };
+    } catch {
+      return { failed: true, verdicts: [], issues: [{ key: "order-unchecked", filename: "", where: "全文", text: "", problem: `律师在争点页与本案指示里的 ${orders.length} 项交代，这一次没有逐条核成写没写到。`, fix: "发出之前请对照争点页自己过一遍：要求写的理由、日期、保留意见是不是都在正文里。", must: false }] };
+    }
+  };
+
+  // 律师点名要在清单里写清楚的事（D-476）：逐条对清单，和核正文一样
+  const checkLists = async (docs: readonly { filename: string; text: string }[], nth: string): Promise<{ issues: DocIssue[]; failed: boolean }> => {
+    const asks = listOrders(ordersSent());
+    const messages = listCheckMessages({ asks, docs });
+    if (!messages) return { issues: [], failed: false };
+    try {
+      return { issues: parseListCheck(await askSmall(messages, "list_check", nth, "律师点名要写进清单的事：只含律师的交代与内部清单（代号形态）"), asks, docs), failed: false };
+    } catch {
+      return { failed: true, issues: [{ key: "list-unchecked", filename: "", where: "核对清单", text: "", problem: `律师点名要写进清单的 ${asks.length} 件事，这一次没有逐条核成。`, fix: "请自己对照一遍清单。", must: false }] };
+    }
+  };
+
+  // 证据目录逐项对案卷材料（D-477）：列了案卷里没有的，撤下；两头起作用的，请律师定交不交
+  const checkExhibits = async (docs: readonly { filename: string; text: string }[], nth: string): Promise<{ issues: DocIssue[]; failed: boolean }> => {
+    const messages = exhibitCheckMessages({ docs, materials: p.snapshot });
+    if (!messages) return { issues: [], failed: false };
+    try {
+      return { issues: parseExhibitCheck(await askSmall(messages, "exhibit_check", nth, "证据目录逐项对材料：只含材料快照与交付件文字（代号形态）"), docs, p.snapshot), failed: false };
+    } catch {
+      return { failed: true, issues: [{ key: "exhibit-unchecked", filename: "", where: "证据目录", text: "", problem: "证据目录里的每一份是不是都在案卷里，这一次没有核成。", fix: "递交之前请逐份对一遍原件或复印件。", must: false }] };
+    }
+  };
+
   // ① 复核（检查点：重试时不重复调用模型）
-  const review = await ctx.step("independent_review", async (): Promise<{ ok: boolean; text: string; findings: ReviewFinding[]; amountKeys?: string[]; docKeys?: string[]; error?: string }> => {
+  const review = await ctx.step("independent_review", async (): Promise<{ ok: boolean; text: string; findings: ReviewFinding[]; amountKeys?: string[]; docKeys?: string[]; orderItems?: OrderVerdict[]; dropped?: string[]; misread?: string[]; error?: string }> => {
     assertNotCancelled(db, runId);
     const docTexts = tok([...targets.docs.map((d) => d.text), ...targets.diff, targets.reply, ...targets.inventory]);
     const docs = targets.docs.map((d, i) => ({ filename: tok([d.filename])[0]!, text: docTexts[i]! }));
@@ -2393,10 +2659,21 @@ async function runReviewStage(
     const answers = mergeAnswerLines(ledgerAnswers(db, chain), chain.flatMap((rid) => agentClient.answered?.(rid) ?? []));
     // 文书引用的法条：本机法规库查原文一并交给复核人（复核人查不了法规库，凭记忆判条号会判错）
     const laws = reviewLawLines(ctx.deps.lawdb, lawRefsIn(docs.map((d) => d.text)), p.ctxM.asOf);
-    const messages = reviewMessages({ kind: picked.kind, stance: stanceSent, jurisdiction: jurisdictionSent, asOf: p.ctxM.asOf, today: localToday(), goal: p.goalSent, materials: p.snapshot, docs, diff, inventory, reply, answers, laws, materialNotes: materialRepealedReviewLines(p.snapshot.map((m) => m.text), p.ctxM.asOf) });
+    // 追问：说理参考在最初那一次；这次的材料变了，按旧材料想的参考就不拿来对照
+    let argNotes: string | undefined;
+    const docsNow = [...runDocIds(run)].sort().join();
+    for (const rid of chain) {
+      const r = db.get<Parameters<typeof runDocIds>[0]>(`SELECT input_snapshot FROM runs WHERE run_id = ?`, [rid]);
+      if (r && [...runDocIds(r)].sort().join() === docsNow) argNotes ??= briefText(db, rid) ?? undefined;
+    }
+    const messages = reviewMessages({ kind: picked.kind, stance: stanceSent, jurisdiction: jurisdictionSent, asOf: p.ctxM.asOf, today: localToday(), goal: p.goalSent, materials: p.snapshot, docs, diff, inventory, reply, answers, laws, ...(decidedSent ? { decided: decidedSent } : {}), ...((picked.kind === "pleading" || picked.kind === "exam") && argNotes ? { argumentNotes: argNotes } : {}), materialNotes: materialRepealedReviewLines(p.snapshot.map((m) => m.text), p.ctxM.asOf) });
     // 本次复核用的推理强度：高强度一次跑了很久后被上游断开（第 58 批真实复测：劳动仲裁答辩书三份交付件一起复核，两次都在 10 分钟整被断开，
     // 复核没做成、任务记部分完成）——重试改用低强度，宁可推理浅一些也要做完复核（reviewEffortDowngrade）
     let effortNow = reviewEffortOf(ctx.deps);
+    const banned = checkBans(docs, "1");
+    const ordered = checkOrders(docs, null, "1");
+    const listed = checkLists(docs, "1");
+    const exhibits = checkExhibits(docs, "1");
     // 第 66 批：独立复核跟随任务所选模型（推理强度只在它支持时带）；第 72 批：所选模型已不可用时不改用 K3，复核明确记“没有做成”并说明原因
     let reviewRoute: string;
     try {
@@ -2442,14 +2719,22 @@ async function runReviewStage(
         recordToolOperation(db, runId, attemptId, "model", "review", { route: reviewRoute }, "succeeded");
         // “未发现实质问题”由 parseFindings 判断：复核人写“1. …｜必须改”又在末尾写“其余未发现实质问题”的，意见照样认出
         // 复核意见推翻律师已确认论点所依据的文件（第 65 批，D-290）：降为“建议改”、交律师决定，修改轮不自动执行
-        const parsed = againstConfirmedOutline(db, runId, parseFindings(text));
+        const { kept, misread } = dropMisread(parseFindings(text), p.snapshot);
+        const parsed = againstConfirmedOutline(db, runId, downgradeFigureSwap(downgradeAgainstOrders(downgradeAgainstBans(downgradeMarked(raiseSelfConflict(kept, docs.map((d) => d.text), AGAINST_LAWYER)), readBans(db, run.matter_id), AGAINST_LAWYER), readOrders(db, run.matter_id), AGAINST_LAWYER), readOrders(db, run.matter_id), AGAINST_LAWYER));
         // 整单金额勾稽（D-229）：写出来的算式逐条复算、文书里的金额要在最新计算表或材料里有出处——机器核对出的不一致并入意见、列为必须改
         const amountIssues = runAmountIssues(ctx.deps, runId, run.matter_id, amountSources());
         const machine = machineFindings(amountIssues, parsed.reduce((n, f) => Math.max(n, f.no), 0) + 1, { orphanMust: p.snapshot.every((m) => m.text.trim().length > 0) });
         // 整单期限复算与跨交付件核对（第 65 批，D-285、D-287）：同一层并入，编号接在金额勾稽之后
-        const docIssues = runDocIssues(ctx.deps, runId, run.matter_id);
-        const docMachine = docFindings(docIssues, [...parsed, ...machine].reduce((n, f) => Math.max(n, f.no), 0) + 1);
-        const findings: ReviewFinding[] = [...parsed.slice(0, Math.max(0, 15 - Math.min(machine.length, MACHINE_FINDINGS_MAX) - docMachine.length)), ...machine, ...docMachine];
+        const orderRun = await ordered;
+        const docIssues = [...(await banned).issues, ...orderRun.issues, ...(await listed).issues, ...(await exhibits).issues, ...runDocIssues(ctx.deps, runId, run.matter_id)];
+        // 律师交代没写到的单独占名额：一项交代一条，不与文件核对的八条抢位置
+        const startNo = [...parsed, ...machine].reduce((n, f) => Math.max(n, f.no), 0) + 1;
+        const orderFound = docFindings(orderRun.issues, startNo);
+        const docMachine = [...orderFound, ...docFindings(docIssues.filter((i) => !orderRun.issues.includes(i)), startNo + orderFound.length)];
+        const { findings, dropped } = mergeFindings(parsed, machine, docMachine);
+        // 放不下的、没并入的，不记成“复核时已经提过”：修改之后还在的，作为新发现交回补改
+        const told = new Set(findings.flatMap((f) => [f.machine_key, f.hint_key].filter((k): k is string => !!k)));
+        const untold = (i: { key: string; must: boolean; judge?: boolean }): boolean => i.must && !i.judge && !told.has(i.key);
         appendEvent(ctx.deps, runId, attemptId, REVIEW_SEQ.completed, "review.completed", {
           kind: picked.kind,
           findings: findings.length,
@@ -2461,7 +2746,7 @@ async function runReviewStage(
           items: reviewItems(findings),
         });
         // 复核时机器核对出的全部条目（第 58 批）：回看时在最新版上重跑，修改轮新带进来的算式不等由此认出
-        return { ok: true, text, findings, amountKeys: amountIssues.map(issueKey), docKeys: docIssues.map((i) => i.key) };
+        return { ok: true, text, findings, amountKeys: amountIssues.filter((i) => i.kind !== "equation" || told.has(issueKey(i))).map(issueKey), docKeys: docIssues.filter((i) => !untold(i)).map((i) => i.key), orderItems: orderRun.verdicts, ...(dropped.length > 0 ? { dropped: dropped.map((f) => `${f.where}：${f.problem}`.slice(0, 200)) } : {}), ...(misread.length > 0 ? { misread } : {}) };
       } catch (e) {
         recordToolOperation(db, runId, attemptId, "model", "review", { route: reviewRoute }, "failed");
         const error = String((e as Error)?.message ?? e).slice(0, 200);
@@ -2501,7 +2786,7 @@ async function runReviewStage(
 
   // ② 复核意见登记为内部成果（代号形态，下载时还原）
   await ctx.step("independent_review_note", async () => {
-    const buf = Buffer.from(reviewNote(targets.title, review.findings, review.text, suggestionsOnly ? "suggestions_only" : review.findings.length > 0 && sidOk, chain.length - 1), "utf8");
+    const buf = Buffer.from(reviewNote(targets.title, review.findings, review.text, suggestionsOnly ? "suggestions_only" : review.findings.length > 0 && sidOk, chain.length - 1, review.dropped, review.misread), "utf8");
     const stored = ctx.deps.blobs.put(buf, run.matter_id);
     db.tx(() =>
       registerArtifact(ctx, run, runId, attemptId, {
@@ -2535,26 +2820,29 @@ async function runReviewStage(
     appendEvent(ctx.deps, runId, attemptId, REVIEW_SEQ.skipped, "review.skipped", { kind: picked.kind, reason: "no_session" });
     return { remaining: [`独立复核提出 ${review.findings.length} 条意见，未能交回助手修改（找不到原会话）：请按《独立复核意见》核对`], partial: true };
   }
-  const fix = await ctx.step("independent_review_fix", async (): Promise<{ status: string; files: number; revised?: number; error?: string }> => {
+  // patchUp：补改那一次（V55 m07：七条必须改落实了六条，第六条表格里漏改一列，任务就停在“部分完成”，漏的那一格留给律师自己改）。
+  // 同一段会话、同一套计时与登记，只是交回的只有没落实的几处
+  const runFix = (findings: readonly ReviewFinding[], patchUp: boolean) => ctx.step(patchUp ? "independent_review_fix_2" : "independent_review_fix", async (): Promise<{ status: string; files: number; revised?: number; error?: string }> => {
+    const S = patchUp ? PATCHUP_SEQ : REVIEW_SEQ;
     assertNotCancelled(db, runId);
     const limit = ctx.deps.reviewFixLimitMs ?? null;
     const stallMs = ctx.deps.agentStallMs ?? AGENT_STALL_MS;
     // 复核意见里涉及的法条（含“改为第二十五条”这种只写条号的）同样查库附原文，助手不必再查就能判断意见是否成立
-    const findingTexts = review.findings.length > 0 ? review.findings.map((f) => [f.where, f.problem, f.basis, f.fix].join(" ")) : [review.text];
+    const findingTexts = findings.length > 0 ? findings.map((f) => [f.where, f.problem, f.basis, f.fix].join(" ")) : [review.text];
     const laws = reviewLawLines(ctx.deps.lawdb, lawRefsIn(findingTexts, { followBare: true }), p.ctxM.asOf);
-    const goal = tok([fixPrompt(picked.kind, review.findings, review.text, limit ?? undefined, fixTargetsOf(db, runId, run.matter_id), laws, picked.kind === "revise" ? [] : redlineFilesOf(db, runId, run.matter_id))])[0]!;
+    const goal = tok([(patchUp ? patchUpPrompt : fixPrompt)(picked.kind, findings, review.text, limit ?? undefined, fixTargetsOf(db, runId, run.matter_id), laws, picked.kind === "revise" ? [] : redlineFilesOf(db, runId, run.matter_id), openCardsText(db, run.matter_id, runId).split("\n").filter(Boolean).length, decidedSent) + (picked.kind === "revise" || picked.kind === "rules" ? "" : currentDraftText(ctx.deps, runId, run.matter_id))])[0]!;
     // 这段提示经助手宿主的会话出站：登记为内核担保的文字，闸门对逐字出现的这一段只换已知名单（复核意见里引用的“曾根据”不再被认成新姓名）
     ctx.deps.vouchKnownOnly?.(runId, goal);
     let taskId: string;
     try {
       // 材料快照照样交给这一轮：宿主每轮清空并重写材料区，传空列表等于让助手在修改时读不到材料
-      taskId = await agentClient.start(identity, { goal, materials: p.snapshot, ...(limit ? { timeout_ms: limit } : {}), stall_ms: stallMs, wall_ms: p.wallMs, purpose: p.purpose, fx: p.fx, continue_session_id: String(sid), plan_first: false, task_suffix: "review", ...taskModelArgs(ctx.deps, runId) });
+      taskId = await agentClient.start(identity, { goal, materials: p.snapshot, ...(limit ? { timeout_ms: limit } : {}), stall_ms: stallMs, wall_ms: p.wallMs, purpose: p.purpose, fx: p.fx, continue_session_id: String(sid), plan_first: false, task_suffix: patchUp ? "review2" : "review", ...taskModelArgs(ctx.deps, runId) });
     } catch (e) {
       const error = String((e as Error)?.message ?? e).slice(0, 200);
-      appendEvent(ctx.deps, runId, attemptId, REVIEW_SEQ.fixOutcome, "review.fix_outcome", { status: "start_failed", error });
+      appendEvent(ctx.deps, runId, attemptId, S.fixOutcome, "review.fix_outcome", { status: "start_failed", error });
       return { status: "start_failed", files: 0, error };
     }
-    appendEvent(ctx.deps, runId, attemptId, REVIEW_SEQ.fixStarted, "review.fix_started", { agent_task_id: taskId, findings: review.findings.length });
+    appendEvent(ctx.deps, runId, attemptId, S.fixStarted, "review.fix_started", { agent_task_id: taskId, findings: findings.length, ...(patchUp ? { patch_up: true } : {}) });
     const t0 = Date.now();
     let deadline = limit ? t0 + limit + 60_000 : Number.POSITIVE_INFINITY;
     let last = t0;
@@ -2580,7 +2868,7 @@ async function runReviewStage(
         cursor = pr.next_cursor;
         if (!waiting && (pr.status === "starting" || pr.status === "running") && now - Math.max(pr.last_activity_at ?? t0, lastWaitingAt) > kernelStallMs) break;
         for (const ev of pr.events) {
-          if (AGENT_TIMELINE_EVENTS.has(ev.type)) appendEvent(ctx.deps, runId, attemptId, REVIEW_SEQ.fixMirror + ev.seq, ev.type, slimAgentPayload(ev.type, ev.payload));
+          if (AGENT_TIMELINE_EVENTS.has(ev.type)) appendEvent(ctx.deps, runId, attemptId, S.fixMirror + ev.seq, ev.type, slimAgentPayload(ev.type, ev.payload));
         }
         if (pr.status !== "starting" && pr.status !== "running") {
           poll = pr;
@@ -2593,13 +2881,13 @@ async function runReviewStage(
     // 没做完时也记下已改出的新版本（工具当场登记，不随修改轮超时作废）：界面据此区分“文书是复核前的版本”与“已改出新版本”（D-223 顺带）
     if (!poll) {
       const r = revisedSinceFix(db, runId, run.matter_id);
-      appendEvent(ctx.deps, runId, attemptId, REVIEW_SEQ.fixOutcome, "review.fix_outcome", { status: "timed_out", revised: r.versions, revised_files: r.filenames });
+      appendEvent(ctx.deps, runId, attemptId, S.fixOutcome, "review.fix_outcome", { status: "timed_out", revised: r.versions, revised_files: r.filenames });
       return { status: "timed_out", files: 0 };
     }
     if (poll.status !== "succeeded" && poll.status !== "partial") {
       notifyAgentFailure(ctx.deps, poll.error);
       const r = revisedSinceFix(db, runId, run.matter_id);
-      appendEvent(ctx.deps, runId, attemptId, REVIEW_SEQ.fixOutcome, "review.fix_outcome", { status: poll.status, reason: poll.reason, error: poll.error, revised: r.versions, revised_files: r.filenames });
+      appendEvent(ctx.deps, runId, attemptId, S.fixOutcome, "review.fix_outcome", { status: poll.status, reason: poll.reason, error: poll.error, revised: r.versions, revised_files: r.filenames });
       return { status: String(poll.status), files: 0, ...(poll.error ? { error: poll.error } : {}) };
     }
     // 修改那一轮的最终答复与工作区文件照常登记（最终答复与主任务同名，成为同一份答复的新版本）
@@ -2618,7 +2906,7 @@ async function runReviewStage(
       return { a, stored: ctx.deps.blobs.put(replyWithoutLocalPaths(a.kind, buf), run.matter_id) };
     });
     db.tx(() => {
-      let seq: number = REVIEW_SEQ.fixArtifacts;
+      let seq: number = S.fixArtifacts;
       for (const { a, stored: st } of stored) {
         const isFile = a.kind === "workspace_file";
         registerArtifact(ctx, run, runId, attemptId, {
@@ -2634,21 +2922,29 @@ async function runReviewStage(
     // files 是这一轮交回的文件数（含最终答复）；revised 是这一轮新登记的交付件版本数（Word 文书、修订稿、清洁稿、表格）。
     // V16 第 41 批真实任务：助手自述“尚未实际写入原文书”，文书最高版本仍是修改轮之前的，却记“成功、1 个文件”（那个 1 是最终答复）
     const revisedNow = revisedSinceFix(db, runId, run.matter_id);
-    const must = review.findings.filter((f) => f.must).length;
-    appendEvent(ctx.deps, runId, attemptId, REVIEW_SEQ.fixOutcome, "review.fix_outcome", { status: poll.status, files: stored.length, revised: revisedNow.versions, revised_files: revisedNow.filenames, must, seconds: Math.round((Date.now() - t0) / 1000) });
+    const must = findings.filter((f) => f.must).length;
+    appendEvent(ctx.deps, runId, attemptId, S.fixOutcome, "review.fix_outcome", { status: poll.status, files: stored.length, revised: revisedNow.versions, revised_files: revisedNow.filenames, must, seconds: Math.round((Date.now() - t0) / 1000), ...(patchUp ? { patch_up: true } : {}) });
     return { status: String(poll.status), files: stored.length, revised: revisedNow.versions };
   });
+  const fix = await runFix(review.findings, false);
   if (fix.status === "succeeded") {
-    const mustList = review.findings.filter((f) => f.must);
-    const must = mustList.length;
+    const firstMust = review.findings.filter((f) => f.must);
+    const must = firstMust.length;
     if (must === 0) return none;
     const untouched = (fix.revised ?? revisedSinceFix(db, runId, run.matter_id).versions) === 0;
     // ④ 回看（V18 第 43 批）：复核人只对照最新版文件，核对“必须改”的意见是否真的落到了文件里。起草方自己读不回已生成的文件，
     // 只凭会话记忆写“已改”“最新版已处理”；真实回归 19 单里 3 单的必须改没落到文件而任务记了成功
-    const fu = await ctx.step("independent_review_followup", async (): Promise<{ ok: boolean; items: FollowUpItem[]; fresh?: string[]; introduced?: string[]; error?: string }> => {
+    // 补改之后（prior 有值）只核交回补改的几条，其余沿用上一次的结论；findings 是写进《独立复核意见》的全部意见（含修改轮新带进来、补改时编了号的几处）
+    const runFollowUp = (mustList: readonly ReviewFinding[], findings: readonly ReviewFinding[], prior: readonly FollowUpItem[] | null) => ctx.step(prior ? "independent_review_followup_2" : "independent_review_followup", async (): Promise<{ ok: boolean; items: FollowUpItem[]; fresh?: string[]; fresh_findings?: ReviewFinding[]; introduced?: string[]; lost?: string[]; changed?: ChangedFigure[]; error?: string }> => {
+      const S = prior ? PATCHUP_SEQ : REVIEW_SEQ;
+      const known = new Set(findings.flatMap((f) => [f.machine_key, f.hint_key].filter((k): k is string => !!k)));
+      const nextNo = Math.max(0, ...findings.map((f) => f.no)) + 1;
       assertNotCancelled(db, runId);
       const latest = reviewTargets(ctx.deps, runId, run.matter_id, picked.kind, primary);
       if (!latest || latest.docs.length === 0) return { ok: false, items: [], error: "找不到最新版文件" };
+      // 风险卡也是律师要用的成果：意见书改了、卡片没改的，同样算没落实
+      const cards = openCardsText(db, run.matter_id, runId);
+      if (cards) latest.docs.push({ ...latest.docs[0]!, filename: "审查工作台的风险卡", text: cards });
       const texts = tok([...latest.docs.map((d) => d.text), latest.reply]);
       const docs = latest.docs.map((d, i) => ({ filename: tok([d.filename])[0]!, text: texts[i]! }));
       const handling = texts[latest.docs.length] ?? "";
@@ -2658,35 +2954,72 @@ async function runReviewStage(
       const current = runAmountIssues(ctx.deps, runId, run.matter_id, amountSources());
       const stillThere = new Set(current.map(issueKey));
       // 期限复算与跨交付件核对（D-285、D-287）同样由内核在最新版上重跑；修改轮新带进来的必须改项列进系统核对结论
-      const docNow = runDocIssues(ctx.deps, runId, run.matter_id);
+      const nth = prior ? "3" : "2";
+      const items = review.orderItems ?? [];
+      const fixFrom = db.get<{ created_at: string }>(`SELECT created_at FROM run_events WHERE run_id = ? AND type = 'review.fix_started' AND json_extract(payload, '$.patch_up') IS NULL ORDER BY event_id DESC LIMIT 1`, [runId])?.created_at;
+      // 这一轮新写进正文的句子（D-476）：第一次回看时单独过一遍；补改之后只看指出过的那几句还在不在
+      const checkAdded = async (): Promise<{ issues: DocIssue[]; unchecked: number }> => {
+        const rows = prior || !fixFrom ? [] : addedInFix(ctx.deps, runId, run.matter_id, fixFrom);
+        if (rows.length === 0) return { issues: [], unchecked: 0 };
+        const said = tok(rows.map((r) => r.text));
+        const added = rows.map((r, i) => ({ filename: r.filename, text: said[i]! }));
+        const messages = addedCheckMessages({ added, docs, orders: ordersSent(), stance: stanceSent });
+        if (!messages) return { issues: [], unchecked: 0 };
+        try {
+          return { issues: parseAddedCheck(await askSmall(messages, "added_check", nth, "修改时新写进正文的句子：只含律师的交代与对外文书（代号形态）"), added, docs), unchecked: 0 };
+        } catch {
+          return { issues: [], unchecked: rows.length };
+        }
+      };
+      const [bansNow, ordersRaw, listsNow, addedNow, exhibitsNow] = await Promise.all([checkBans(docs, nth), items.length > 0 ? checkOrders(docs, items, nth) : Promise.resolve({ issues: [] as DocIssue[], verdicts: [] as OrderVerdict[], failed: false }), checkLists(docs, nth), checkAdded(), checkExhibits(docs, nth)]);
+      // 律师的话补进去与上下文相抵、又按意见拿掉了的：不再当成“没写到”来回改，写明请律师定
+      const flagged = [...known].filter((k) => k.startsWith("added-bad|"));
+      const pulled = flagged.filter((k) => !addedStill(k, docs));
+      // 上一轮复核点名叫删的话，这一轮不再叫补（D-480）：写明请律师定
+      const settled = (asked: string): boolean => pulledOut(asked, pulled) || toldToDrop(asked, review.findings);
+      const verdicts = ordersRaw.verdicts.map((v) => (v.met || !settled(v.asked) ? v : { ...v, gap: pulledOut(v.asked, pulled) ? "补进去与上下文相抵，已经拿掉，请你定怎么写" : "复核认为正文不该出现这句，已经删掉，请你定要不要留" }));
+      const ordersNow = ordersRaw.failed ? { ...ordersRaw, verdicts } : { ...ordersRaw, verdicts, issues: orderIssues(verdicts.filter((v) => v.gap !== ORDER_UNANSWERED && !settled(v.asked)), ordersSent(), docs) };
+      const docNow = [...bansNow.issues, ...ordersNow.issues, ...listsNow.issues, ...addedNow.issues, ...exhibitsNow.issues, ...runDocIssues(ctx.deps, runId, run.matter_id)];
+      for (const k of flagged) if (addedStill(k, docs)) stillThere.add(k);
       for (const i of docNow) stillThere.add(i.key);
-      const freshDoc = review.docKeys === undefined ? [] : docFindings(docNow.filter((i) => i.must && !review.docKeys!.includes(i.key)), 1).map((f) => `${f.where}：${f.problem}`);
+      const freshDoc = review.docKeys === undefined ? [] : docFindings(docNow.filter((i) => i.must && (!i.judge || i.regress) && !known.has(i.key) && !review.docKeys!.includes(i.key)), nextNo);
       // 修改轮新引入的算式不等（第 58 批，V31 企业催告函：修改轮把违约金基数原额改成 0，回看只核对上一轮报过的几条，没发现）：
       // 复核时没有、最新版里出现的，列进系统核对结论（旧检查点没有 amountKeys 的不比）
-      const freshIssues = review.amountKeys === undefined ? [] : newIssuesSince(review.amountKeys, current).filter((i) => i.kind === "equation");
-      const fresh = [...machineFindings(freshIssues, 1).map((f) => `${f.where}：${f.problem}`), ...freshDoc];
+      const freshIssues = review.amountKeys === undefined ? [] : newIssuesSince(review.amountKeys, current).filter((i) => i.kind === "equation" && !known.has(issueKey(i)));
+      const freshFindings: ReviewFinding[] = [...freshDoc, ...machineFindings(freshIssues, nextNo + freshDoc.length)];
+      const fresh = freshFindings.map((f) => `${f.where}：${f.problem}`);
       // 第 76 批 L-3：修改轮改出的相反前提——修改前后两版各跑诉讼请求并用 / 择一规则（D-286），修改后才出现的列为“修改引入冲突”，交律师判断、不改文字
-      const fixFrom = db.get<{ created_at: string }>(`SELECT created_at FROM run_events WHERE run_id = ? AND type = 'review.fix_started' ORDER BY event_id DESC LIMIT 1`, [runId])?.created_at;
+      // 补改之后仍与第一次修改之前的版本比：第一次修改引入、补改没有消掉的冲突还要报
       const introduced = fixFrom ? introducedConflicts(ctx.deps, runId, run.matter_id, fixFrom).map(introducedConflictLine) : [];
+      // 复核没点名、改稿时却不见了的句子（D-472）：列给律师，不自动加回去
+      const lostNow = fixFrom ? lostInFix(ctx.deps, runId, run.matter_id, fixFrom, findings.map((f) => [f.where, f.problem, f.fix].join("\n"))) : [];
+      const changedNow = fixFrom ? changedInFix(ctx.deps, runId, run.matter_id, fixFrom) : [];
       const machineItems: FollowUpItem[] = mustList.filter(isMachineFinding).map((f) => {
-        const open = stillThere.has(f.machine_key ?? "");
+        // 这一次没核成的，不能当成已落实
+        const key = f.machine_key ?? "";
+        if ((bansNow.failed && key.startsWith("ban-said|")) || (ordersNow.failed && key.startsWith("order-missing|")) || (listsNow.failed && key === LIST_MISSING) || (exhibitsNow.failed && key === EXHIBIT_ABSENT)) return { no: f.no, verdict: "unknown" as const, note: "AI 服务没有答复，没有核对成" };
+        const open = stillThere.has(key);
+        const said = open && /^(?:order|list)-missing\|/.test(key) ? docNow.find((i) => i.key === key) : undefined;
+        if (said) return { no: f.no, verdict: "open" as const, note: `${said.problem}。${said.fix.split("（在回应")[0]}`.slice(0, 600) };
         return { no: f.no, verdict: open ? ("open" as const) : ("done" as const), note: open ? "系统重新核对：这处不一致还在最新版文件里" : "系统重新核对：最新版文件里已经一致" };
       });
       const modelMust = mustList.filter((f) => !isMachineFinding(f));
       const finish = (modelItems: FollowUpItem[], extra: Record<string, unknown>): FollowUpItem[] => {
-        const items = [...modelItems, ...machineItems].sort((a, b) => a.no - b.no);
-        appendEvent(ctx.deps, runId, attemptId, REVIEW_SEQ.followUp, "review.followup", {
-          must,
+        const now = [...modelItems, ...machineItems];
+        const items = [...(prior ?? []).filter((i) => !now.some((x) => x.no === i.no)), ...now].sort((a, b) => a.no - b.no);
+        appendEvent(ctx.deps, runId, attemptId, S.followUp, "review.followup", {
+          must: items.length,
           done: items.filter((i) => i.verdict === "done").length,
           justified: items.filter((i) => i.verdict === "justified").length,
           open: items.filter((i) => i.verdict === "open").map((i) => i.no),
           unknown: items.filter((i) => i.verdict === "unknown").map((i) => i.no),
           ...(machineItems.length > 0 ? { machine: machineItems.length } : {}),
           ...(introduced.length > 0 ? { introduced_conflicts: introduced.length } : {}),
+          ...(prior ? { patch_up: true } : {}),
           ...extra,
         });
         // 回看结论接在《独立复核意见》后面，登记为同名文件的新版本（代号形态，下载时还原）
-        const buf = Buffer.from(reviewNote(targets.title, review.findings, review.text, true, chain.length - 1) + followUpSection(items) + introducedConflictSection(introduced), "utf8");
+        const buf = Buffer.from(reviewNote(targets.title, [...findings], review.text, true, chain.length - 1, review.dropped, review.misread) + followUpSection(items) + orderSection(ordersNow.verdicts, ordersNow.failed ? (review.orderItems ?? []).length : 0, readOrders(db, run.matter_id).length) + (addedNow.unchecked > 0 ? `\n\n## 修改时新写的句子没有核对成\n\n这一轮新写进正文的 ${addedNow.unchecked} 句，AI 服务没有答复，没有单独核过有没有与上下文相抵、对我方有没有害处。请自己看一遍。\n` : "") + changedSection(changedNow) + lostSection(lostNow) + introducedConflictSection(introduced), "utf8");
         const stored = ctx.deps.blobs.put(buf, run.matter_id);
         db.tx(() =>
           registerArtifact(ctx, run, runId, attemptId, {
@@ -2694,13 +3027,23 @@ async function runReviewStage(
             filename: `独立复核意见-${targets.title}.md`,
             sha256: stored.sha256,
             storage_uri: stored.storage_uri,
-            manifest: { note: "独立复核意见（含修改后的回看结论）", findings: review.findings.length, follow_up: true },
-          }, REVIEW_SEQ.followUpNote),
+            manifest: { note: "独立复核意见（含修改后的回看结论）", findings: findings.length, follow_up: true },
+          }, S.followUpNote),
         );
         return items;
       };
-      if (modelMust.length === 0) return { ok: true, items: finish([], { seconds: 0 }), fresh, introduced };
-      const messages = followUpMessages({ findings: modelMust, handling, docs, hints: quoteHints(modelMust, docs), laws: reviewLawLines(ctx.deps.lawdb, lawRefs, p.ctxM.asOf), asOf: p.ctxM.asOf, today: localToday() });
+      // 模型没答上来时：程序自己查得出的几条照样算数（还在的交回补改），只有交给模型回看的记“没核对成”
+      const giveUp = (error: string, extra: Record<string, unknown> = {}) => {
+        const now: FollowUpItem[] = [...modelMust.map((f) => ({ no: f.no, verdict: "unknown" as const, note: "AI 服务没有答复，没有核对成" })), ...machineItems];
+        const items = [...(prior ?? []).filter((i) => !now.some((x) => x.no === i.no)), ...now].sort((a, b) => a.no - b.no);
+        const of = (v: string): number[] => items.filter((i) => i.verdict === v).map((i) => i.no);
+        appendEvent(ctx.deps, runId, attemptId, S.followUp, "review.followup", { must, failed: true, error, open: of("open"), unknown: of("unknown"), ...extra });
+        return { ok: false, items, error, fresh, fresh_findings: freshFindings, introduced, lost: lostNow.flatMap((x) => x.lost), changed: changedNow.flatMap((x) => x.changed) };
+      };
+      if (modelMust.length === 0) return { ok: true, items: finish([], { seconds: 0 }), fresh, fresh_findings: freshFindings, introduced, lost: lostNow.flatMap((x) => x.lost), changed: changedNow.flatMap((x) => x.changed) };
+      const banText = bansBlock(readBans(db, run.matter_id));
+      const bans = banText ? tok([banText])[0]! : "";
+      const messages = followUpMessages({ findings: modelMust, handling, docs, hints: quoteHints(modelMust, docs), laws: reviewLawLines(ctx.deps.lawdb, lawRefs, p.ctxM.asOf), asOf: p.ctxM.asOf, today: localToday(), ...(bans ? { bans } : {}) });
       const limit = followUpLimitMs(reviewEffortOf(ctx.deps), ctx.deps.reviewLimitMs ?? REVIEW_LIMIT_MS);
       const nos = modelMust.map((f) => f.no);
       let followRoute: string;
@@ -2708,8 +3051,7 @@ async function runReviewStage(
         followRoute = kernelRouteOf(ctx.deps, runId, attemptId, "review_followup");
       } catch (e) {
         if (!isModelGone(e)) throw e;
-        appendEvent(ctx.deps, runId, attemptId, REVIEW_SEQ.followUp, "review.followup", { must, failed: true, error: MODEL_GONE_TEXT, reason: "model_unavailable" });
-        return { ok: false, items: [], error: MODEL_GONE_TEXT };
+        return giveUp(MODEL_GONE_TEXT, { reason: "model_unavailable" });
       }
       for (let attempt = 1; ; attempt++) {
         const ac = new AbortController();
@@ -2723,7 +3065,7 @@ async function runReviewStage(
             messages,
             ...(effortIfSupported(ctx.deps, followRoute, reviewEffortOf(ctx.deps)) ? { effort: reviewEffortOf(ctx.deps) } : {}),
             maxTokens: followUpMaxTokens(reviewEffortOf(ctx.deps)),
-            clientIdempotencyId: `review_followup_${runId}_${attemptId}_${attempt}`,
+            clientIdempotencyId: `review_followup_${runId}_${attemptId}_${prior ? "2_" : ""}${attempt}`,
             signal: ac.signal,
             knownOnly: true,
             note: "独立复核回看：只含复核意见、起草方的处理情况与最新版交付件文字（代号形态）",
@@ -2741,7 +3083,7 @@ async function runReviewStage(
           if (ac.signal.aborted) throw new Error("回看超过时限没有完成");
           if (!text.trim()) throw new Error("回看没有给出结论（模型输出为空）");
           recordToolOperation(db, runId, attemptId, "model", "review_followup", { route: followRoute }, "succeeded");
-          return { ok: true, items: finish(parseFollowUp(text, nos), { seconds: Math.round((Date.now() - t0) / 1000), request_id: st.requestId }), fresh, introduced };
+          return { ok: true, items: finish(parseFollowUp(text, nos), { seconds: Math.round((Date.now() - t0) / 1000), request_id: st.requestId }), fresh, fresh_findings: freshFindings, introduced, lost: lostNow.flatMap((x) => x.lost), changed: changedNow.flatMap((x) => x.changed) };
         } catch (e) {
           recordToolOperation(db, runId, attemptId, "model", "review_followup", { route: followRoute }, "failed");
           const error = String((e as Error)?.message ?? e).slice(0, 200);
@@ -2750,14 +3092,35 @@ async function runReviewStage(
             await new Promise((r) => setTimeout(r, wait));
             continue;
           }
-          appendEvent(ctx.deps, runId, attemptId, REVIEW_SEQ.followUp, "review.followup", { must, failed: true, error });
-          return { ok: false, items: [], error };
+          return giveUp(error);
         } finally {
           clearTimeout(timer);
         }
       }
     });
-    if (!fu.ok) {
+    let fu = await runFollowUp(firstMust, review.findings, null);
+    // ⑤ 补改一次（V55）：回看仍没落实的、修改时新带进来的不一致，交回原会话只改这几处，再核一遍。只补一次：还不成的如实留给律师。
+    // 请求之间的冲突（introduced）不在其内——哪一项该留是律师的事，系统不替改
+    const left = [...firstMust.filter((f) => fu.items.some((i) => i.no === f.no && i.verdict === "open")).map((f) => withFollowUpNote(f, fu.items)), ...(fu.fresh_findings ?? [])];
+    if (left.length > 0) {
+      const again = await runFix(left, true);
+      if (again.status !== "start_failed") {
+        const second = await runFollowUp(left, [...review.findings, ...(fu.fresh_findings ?? [])], fu.items);
+        if (second.ok) fu = second;
+      }
+    }
+    const open = fu.items.filter((i) => i.verdict === "open").map((i) => i.no);
+    const lost = fu.lost ?? [];
+    const lostNote = `改稿时有 ${lost.length} 句话不见了，复核意见并没有点名要删（如“${(lost[0] ?? "").slice(0, 40)}”）：逐句列在《独立复核意见》末尾，请看一眼要不要留`;
+    // 复核改过的日期和金额（D-480）：复核也会把对的改错，告诉律师先看这几处
+    const changed = fu.changed ?? [];
+    const changedNote = `按复核意见改稿时换掉了 ${changed.length} 处日期或金额（如 ${changed[0]?.from[0] ?? ""} 换成 ${changed[0]?.to[0] ?? ""}）：改前改后列在《独立复核意见》末尾，递交前请逐处看一眼`;
+    const unknown = fu.items.filter((i) => i.verdict === "unknown").map((i) => i.no);
+    const fresh = fu.fresh ?? [];
+    const introduced = fu.introduced ?? [];
+    const uncheckedNote = `独立复核标为必须改的意见里，第 ${unknown.join("、")} 条的处理结果没有核对出来：请对照《独立复核意见》与最终答复的“独立复核处理情况”核对`;
+    const known = open.length > 0 || fresh.length > 0 || introduced.length > 0;
+    if (!fu.ok && !known) {
       // 回看没做成：不降级（复核与修改都做了），但如实提示；修改轮一个字没改的沿用原来的提示
       return {
         remaining: [
@@ -2768,12 +3131,8 @@ async function runReviewStage(
         partial: false,
       };
     }
-    const open = fu.items.filter((i) => i.verdict === "open").map((i) => i.no);
-    const unknown = fu.items.filter((i) => i.verdict === "unknown").map((i) => i.no);
-    const fresh = fu.fresh ?? [];
-    const introduced = fu.introduced ?? [];
     // “必须改”没有落到文件里、或修改轮新带进来算式不等、或改出了相反的请求前提：成果里留着已知问题，不记成功
-    if (open.length > 0 || fresh.length > 0 || introduced.length > 0) {
+    if (known) {
       // 最终答复与回看结论对齐（第 57 批全量验收，庭审提纲一单）：起草方在答复里写“已改……均能定位”，回看核对最新版文件后判第 1 条未落实，
       // 律师在同一页看到“已改”和“未落实”两种相反说法。在最终答复最前面加一段系统核对结论（登记为同名答复的新版本），以它为准
       await ctx.step("independent_review_reply_note", async () => {
@@ -2794,13 +3153,17 @@ async function runReviewStage(
       return {
         remaining: [
           ...(open.length > 0 ? [`独立复核标为必须改的意见里，第 ${open.join("、")} 条没有落实到最新版文件：详见《独立复核意见》末尾的“回看”一节，处理后再使用`] : []),
+          ...(unknown.length > 0 ? [uncheckedNote] : []),
+          ...(changed.length > 0 ? [changedNote] : []),
+          ...(lost.length > 0 ? [lostNote] : []),
           ...(fresh.length > 0 ? [`修改轮之后系统重新核对，发现 ${fresh.length} 处修改带进来的不一致（算式、期限或文件之间）：${fresh.slice(0, 3).join("；")}`] : []),
           ...(introduced.length > 0 ? [`修改引入冲突 ${introduced.length} 处（交你判断，系统没有改动文字）：${introduced.slice(0, 3).join("；")}`] : []),
         ],
         partial: true,
       };
     }
-    if (unknown.length > 0) return { remaining: [`独立复核标为必须改的意见里，第 ${unknown.join("、")} 条的处理结果没有核对出来：请对照《独立复核意见》与最终答复的“独立复核处理情况”核对`], partial: false };
+    const soft = [...(unknown.length > 0 ? [uncheckedNote] : []), ...(changed.length > 0 ? [changedNote] : []), ...(lost.length > 0 ? [lostNote] : [])];
+    if (soft.length > 0) return { remaining: soft, partial: false };
     return none;
   }
   // 复核提出了意见而修改没做完：已知问题未处理，记部分完成并写明（文书是复核前或处理到一半的版本）
@@ -2824,6 +3187,17 @@ function notifyAgentFailure(deps: ExecutorDeps, error: string | null | undefined
     // 只读通知：不改变任务失败的处理
   }
 }
+
+const AI_BUSY = "AI 服务繁忙（请求太多被限流），任务没有完成";
+const AI_UNREACHABLE = "AI 服务暂时连不上，任务没有完成";
+/** 没做完是不是系统的原因（R-40 用量返还只认这几种）：服务连不上、太忙、超时。额度、登录、事项设置、内容拦截都不是。 */
+export function systemFailureOf(status: string, reason: string | null): "upstream_failed" | "timed_out" | null {
+  if (status === "timed_out") return "timed_out";
+  return status === "failed" && reason && (reason.startsWith(AI_BUSY) || reason.startsWith(AI_UNREACHABLE)) ? "upstream_failed" : null;
+}
+
+/** 模型本身用不了（不是网络、额度或登录的事）：上游拒收、没有路由、已停用、套餐不含。 */
+export const MODEL_UNUSABLE_RE = /^(?:upstream_40[04]|model_not_routed|model_disabled|model_not_allowed)$/;
 
 /**
  * 任务失败时给律师看的一句话（第 28 批模型不可用演练：原来写“Agent 任务未成功：host_reported_failure”）。
@@ -2860,9 +3234,11 @@ export function agentFailureText(reason: string | null, error: string | null): s
   if (has("data_level_not_allowed") || has("data_level_mismatch") || has("l3a_not_permitted")) return "这个事项的数据级别不允许经中软标准端点推理（或律所未放开敏感事项）：请按事项的数据级别改用律所私有端点，或请律所管理员调整律所策略";
   if (has("account_disabled", /账号已停用/)) return "你的账号已被停用，任务没有完成：请联系律所管理员或中软客服；已完成且可验证的部分保留";
   if (has("client_outdated", /客户端版本过旧/)) return "客户端版本过旧，任务没有完成：请升级到最新版本后点“重新运行”；已完成且可验证的部分保留";
+  // 模型本身用不了（V55 真实回归：上游对标准档型号一律回 400，律师只看到“任务没有完成”）——重新运行多半还是这样，说清换哪条路
+  if (MODEL_UNUSABLE_RE.test(code ?? "")) return "AI 服务没有接受这次请求，多半是所选模型暂时用不了，任务没有完成：请换一个模型重新发起；没有别的模型可选时请联系律所管理员或中软客服。已完成且可验证的部分保留";
   // 限流（第 29 批 429 演练）：服务是通的，只是请求太多——说“繁忙”，不说“连不上”
-  if (/\b429\b|rate.?limit|queue_timeout|排队超时/i.test(err)) return "AI 服务繁忙（请求太多被限流），任务没有完成；已完成且可验证的部分保留，可以过几分钟点“重新运行”";
-  if (/通道不可达|不可达|ECONNREFUSED|ECONNRESET|ETIMEDOUT|\b50[234]\b|provider/i.test(err)) return "AI 服务暂时连不上，任务没有完成；已完成且可验证的部分保留，可以稍后点“重新运行”";
+  if (/\b429\b|rate.?limit|queue_timeout|排队超时/i.test(err)) return `${AI_BUSY}；已完成且可验证的部分保留，可以过几分钟点“重新运行”`;
+  if (/通道不可达|不可达|ECONNREFUSED|ECONNRESET|ETIMEDOUT|\b50[234]\b|provider/i.test(err)) return `${AI_UNREACHABLE}；已完成且可验证的部分保留，可以稍后点“重新运行”`;
   // AI 服务账户欠费或额度用完（V16 第 41 批真实走查：全量回归发起后上游返回“403 预扣费额度失败, 用户剩余额度: ¥0.95…, 需要预扣费额度: ¥1.38…（request id: …）”，
   // 这句话原样显示给了律师）：不是律师能处理的事，说清是谁的事、怎么办；金额与请求编号不显示（留在任务事件与诊断信息里）
   // 本产品自己的月度额度提示（“本所本月 AI 额度已用完……”）已经是律师话，照原样走下面的分支
@@ -2968,6 +3344,19 @@ async function ensureFactsTimeline(ctx: Ctx, run: RunRow, runId: string, attempt
  * 到工作时限时本任务已交出的文书或表格（第 35 批真实走查 N1）：方法有主交付物的，须主交付物已登记；没有的，登记了任一 Word 文书或 Excel 表即可。
  * 都没有返回 null（照常记超时）。返回给律师的说明写清“文书已交出、收尾没完成”；limitMs 是本次运行实际下发的工作时限。纯查询。
  */
+/** 律师已经定下的：争点页的决定与法庭焦点、已采用的依据（事项记录），本任务确认过的论点与所挂事实。没有内容返回空串。 */
+function decidedText(deps: ExecutorDeps, runId: string, run: RunRow): string {
+  let record = "";
+  try {
+    record = deps.recordBlock?.(run) ?? "";
+  } catch {}
+  const o = latestOutline(deps.db, runId);
+  const args = o?.status === "confirmed" ? confirmedView(o).map((a, i) => [`${i + 1}. ${a.claim}`, ...a.facts.map((f) => `   事实：${f.statement}`)].join("\n")) : [];
+  // 律师对本案的指示（发起时的快照，与起草时看到的一致）
+  const told = (inputSnapshot(run)?.learned as LearnedSnapshot | undefined)?.instructions ?? [];
+  return [record.trim(), told.length > 0 ? `律师对本案的指示：\n${told.map((t, i) => `${i + 1}. ${t}`).join("\n")}` : "", args.length > 0 ? `律师在本任务确认过的论点：\n${args.join("\n")}` : ""].filter(Boolean).join("\n");
+}
+
 /** 复核意见与律师已确认的论点对照（D-290）：本任务没有确认过的提纲时原样返回；对照本身出错也原样返回。 */
 export function againstConfirmedOutline(db: KernelDb, runId: string, findings: ReviewFinding[]): ReviewFinding[] {
   try {
@@ -3048,6 +3437,8 @@ export function primaryDeliverableMissing(db: KernelDb, runId: string, primaryOu
     const got = [...new Set(words)].slice(0, 3).map((f) => `《${f.replace(/\.docx$/i, "")}》`).join("");
     return { primary, cause: "only_attachments", note: `没有交出《${primary}》：助手只交了附件（${got}）。可以在本任务里“追问”，让助手补出文书` };
   }
+  const half = unfinishedDraft(db, runId);
+  if (half) return { primary, cause: "draft_unfinished", note: `《${primary}》没有写完：只写出了前 ${half.sections.length} 节。可以在本任务里“追问”，让助手接着写完，也可以把已写好的先存成草稿` };
   const state = outlineState(db, runId);
   const cause = state === "pending" ? "outline_pending" : state === "missing" ? "outline_missing" : "no_word_output";
   const why =
@@ -3091,6 +3482,8 @@ export const AGENT_WALL_MS = 8 * 60 * 60_000;
  * 正常在跑也会超过 40 分钟；固定时限只会把它截断。失控改由三道兜住：停滞判定（下面）、总时长 8 小时、每单工具调用上限与额度预占。
  * 本机配置 ZR_AGENT_WORK_LIMIT_MS 仍可设固定时限（律所策略、用例）。
  */
+/** 停下改方向（V55 B2b）：按律师新的意思重写；已读过的材料不重读，分节交过的从头交。 */
+const AGENT_REDIRECT_LINE = "【停下改方向】上一轮写到一半，律师看了已写好的部分后停下，要求按下面的意思改。已经读过的材料不用重读；文书从头按新的意思写（分节交的，第一次 part 写 first，此前交过的作废）；律师没提到的要求照上一轮。";
 /**
  * “接着做”交给助手的话（第 78 批，断点续跑）：会话里已有上一轮读过的材料、工作清单与工作区里的半成品；不从头重做，
  * 已交出且可用的文件在其上继续（用 docx.edit_draft / xlsx.edit_cells），最后照原任务交出主交付物与最终答复。

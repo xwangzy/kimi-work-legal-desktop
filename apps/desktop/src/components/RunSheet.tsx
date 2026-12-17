@@ -4,7 +4,12 @@
  */
 import { useModelCatalog } from "./ModelPicker.tsx";
 import { modelLabelOf } from "../lib/model-choices.ts";
-import { pendingOptions } from "../lib/pending-options.ts";
+import { pendingOptions, startExtras, type StartExtras } from "../lib/pending-options.ts";
+import type { LengthTarget, ViewingRef } from "../api-matter-ask.ts";
+import { LengthPick } from "./LengthPick.tsx";
+import { NO_CHOICE, type LearnedChoice } from "../lib/learned-page.ts";
+import { NeedsLine } from "./NeedsLine.tsx";
+import { LearnedForRun } from "./LearnedForRun.tsx";
 import { useEffect, useState } from "react";
 import { api, type Matter } from "../api.ts";
 import { nav } from "../App.tsx";
@@ -41,6 +46,17 @@ export interface PendingStart {
   primaryOutput?: string;
   /** 所选材料的文件名（第 26 批，评审 U2-23：确认卡回显用到哪几份，只在本机显示）。 */
   docNames?: string[];
+  /** V55 §4.1“快一点”。 */
+  fast?: boolean;
+  /** V55 §7：律师对写法、要点的取舍。 */
+  learned?: LearnedChoice;
+  /** 自己的或知识库里的方法。 */
+  methodId?: string;
+  /** V55 恢复第 3、9 项：说话时正在看的那一项、接着哪一次说、目标篇幅；stay = 发起后留在这一页（交回任务编号）。 */
+  viewing?: ViewingRef | null;
+  followOf?: string;
+  length?: LengthTarget | null;
+  stay?: (runId: string) => void;
   /** 第 66 批：首页选择器选的模型（api.modelsList("task") 的 ModelOption.id）；不给 = 内核按律师记住的或缺省。 */
   model?: string;
   estimate: {
@@ -63,20 +79,28 @@ export async function launchRun(p: PendingStart): Promise<string> {
     ...(p.value.goal.trim() ? { goal: p.value.goal.trim() } : {}),
     // 任务名（第 26 批）：场景卡名等固定文字，列表与执行页标题用它；律师自己描述的任务不传，标题用描述
     ...(p.label ? { title: p.label } : {}),
-    ...(agent ? { mode: p.value.choice.mode, plan_first: p.value.choice.mode === "chat" ? false : p.value.choice.planFirst, preauthorizations: p.value.choice.mode === "auto" ? p.value.choice.preauth : [] } : {}),
+    ...(agent && p.viewing ? { viewing: p.viewing } : {}),
+    ...(agent && p.length ? { length_target: p.length } : {}),
+    // 接着说：沿用原会话与上一轮的做法、模型
+    ...(agent && p.followOf ? { followup_of: p.followOf, plan_first: false } : {}),
+    ...(agent && !p.followOf ? { mode: p.value.choice.mode, plan_first: p.value.choice.mode === "chat" ? false : p.value.choice.planFirst, preauthorizations: p.value.choice.mode === "auto" ? p.value.choice.preauth : [] } : {}),
     ...(agent && p.skill ? { skill: p.skill } : {}),
     ...(agent && p.skill && p.skillArgs && Object.keys(p.skillArgs).length > 0 ? { skill_args: p.skillArgs } : {}),
     ...(agent && p.skill && p.reviewRules === false ? { review_rules: false } : {}),
     ...(agent && p.skill && p.primaryOutput ? { primary_output: p.primaryOutput } : {}),
-    ...(p.model ? { model: p.model } : {}),
+    ...(p.model && !p.followOf ? { model: p.model } : {}),
+    ...(agent && p.fast ? { pace: "fast" as const } : {}),
+    ...(agent && p.learned && p.learned.use.length + p.learned.skip.length > 0 ? { learned: p.learned } : {}),
+    ...(agent && p.methodId ? { method_id: p.methodId } : {}),
   });
   notifyDataChanged();
-  nav(`/run/${run.run_id}/${p.matter.matter_id}`);
+  if (p.stay) p.stay(run.run_id);
+  else nav(`/run/${run.run_id}/${p.matter.matter_id}`);
   return run.run_id;
 }
 
 /** 预估（失败抛出内核原因，例如场景须有材料）。 */
-export async function prepareStart(matter: Matter, value: ComposerValue, o: { skill?: string; label?: string; skillArgs?: Record<string, string>; reviewRules?: boolean; primaryOutput?: string; docNames?: string[]; /** 第 66 批：所选模型。 */ model?: string } = {}): Promise<PendingStart> {
+export async function prepareStart(matter: Matter, value: ComposerValue, o: { skill?: string; label?: string; skillArgs?: Record<string, string>; reviewRules?: boolean; primaryOutput?: string; docNames?: string[]; /** 第 66 批：所选模型。 */ model?: string; fast?: boolean; learned?: LearnedChoice; methodId?: string } & StartExtras = {}): Promise<PendingStart> {
   const extra: Record<string, unknown> = {};
   if (value.scenario === "s1b.draft_compare") {
     if (value.documentIds.length < 2) throw new Error("回稿比对需要选择两份文档：先选基线稿，再选回稿");
@@ -86,7 +110,7 @@ export async function prepareStart(matter: Matter, value: ComposerValue, o: { sk
   if (value.goal.trim()) extra.goal = value.goal.trim();
   if (value.scenario === "s2.case_file" && value.issues?.length) extra.issues = value.issues;
   const estimate = await api.estimate(matter.matter_id, { scenario: value.scenario, document_version_ids: value.documentIds, ...extra });
-  return { matter, value, estimate: estimate as PendingStart["estimate"], ...(o.skill ? { skill: o.skill } : {}), ...(o.label ? { label: o.label } : {}), ...(o.skillArgs ? { skillArgs: o.skillArgs } : {}), ...(o.reviewRules !== undefined ? { reviewRules: o.reviewRules } : {}), ...(o.primaryOutput ? { primaryOutput: o.primaryOutput } : {}), ...(o.docNames ? { docNames: o.docNames } : {}), ...(o.model ? { model: o.model } : {}) };
+  return { matter, value, estimate: estimate as PendingStart["estimate"], ...(o.skill ? { skill: o.skill } : {}), ...(o.label ? { label: o.label } : {}), ...(o.skillArgs ? { skillArgs: o.skillArgs } : {}), ...(o.reviewRules !== undefined ? { reviewRules: o.reviewRules } : {}), ...(o.primaryOutput ? { primaryOutput: o.primaryOutput } : {}), ...(o.docNames ? { docNames: o.docNames } : {}), ...(o.model ? { model: o.model } : {}), ...(o.fast ? { fast: true } : {}), ...(o.learned ? { learned: o.learned } : {}), ...(o.methodId ? { methodId: o.methodId } : {}), ...startExtras(o) };
 }
 
 export function RunSheet({ pending, onClose }: { pending: PendingStart; onClose: () => void }) {
@@ -276,6 +300,9 @@ export function RunSheet({ pending, onClose }: { pending: PendingStart; onClose:
           )}
         </dd>
       </dl>
+      {agent && <LengthPick value={cur.length ?? null} keep={!!cur.followOf} onChange={(length) => setCur((c) => ({ ...c, length }))} />}
+      {agent && <NeedsLine matterId={matter.matter_id} skill={cur.skill} />}
+      {agent && <LearnedForRun matterId={matter.matter_id} skill={cur.skill ?? null} output={cur.primaryOutput ?? null} goal={value.goal} value={cur.learned ?? NO_CHOICE} onChange={(learned) => setCur((c) => ({ ...c, learned }))} />}
       {/* 发送说明（v9.4 认知减负）：默认只列三四句要点，完整口径收进“完整说明”；与开始面板共用（第 27 批，评审 U3-01） */}
       {/* 授权待记录时，这一块只剩一句“不会发送：四项依据待确认”，与下面的记录表单重复（第 51 批走查）：先只显示记录表单，
           表单里“授权要覆盖 / 系统另外做到”已说明发什么、发给谁；记录后重新估价时这一块照常出现 */}

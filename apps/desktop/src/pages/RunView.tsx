@@ -2,6 +2,9 @@
  * 任务执行态（第 03 篇 §4.3 三栏：左 材料与覆盖；中 计划、进度、澄清、确认卡、子任务；右 成果预览与文件历史；§8.3 执行域徽标；§8.4 数据去向卡）。
  * 事件先落本机事项账本，本页按游标续读；离开本页不会取消任务。确认卡独立于聊天文本（模型文本里的“已批准”不触发权限）。
  */
+import { LearnedUsed } from "../components/LearnedUsed.tsx";
+import { RunKeep } from "../components/RunKeep.tsx";
+import { docHref, isWord, signHref } from "../lib/doc-page.ts";
 import { onDataChanged } from "../lib/events.ts";
 import { downloadPlan } from "../lib/download.ts";
 import { isSendEnter } from "../lib/send-key.ts";
@@ -12,6 +15,7 @@ import { visibleMaterials } from "../lib/material-folder.ts";
 import { api, onKernelEvent, type MaterialImportResult, type ApprovalCard, type QuestionCard, type RunEvent, type RunMode, type RunProgress, type SendSummaryView, type UnresolvedOperation } from "../api.ts";
 import { SendSummary } from "../components/SendSummary.tsx";
 import { nav } from "../App.tsx";
+import { issuesPath } from "../lib/signoff-page.ts";
 import { ApprovalCardView, QuestionCardView } from "../components/Cards.tsx";
 import { DataFlowCard, reasonLabel } from "../components/DataFlow.tsx";
 import { Icon } from "../components/Icons.tsx";
@@ -19,6 +23,9 @@ import { Markdown, tokens as renderTokens } from "../components/Markdown.tsx";
 import { PreviewError, SafePreview } from "../components/SafePreview.tsx";
 import { ReviewWorkbench } from "../components/ReviewWorkbench.tsx";
 import { ARTIFACT_STATUS_LABELS, CITE_STATE_LABELS, fileListName, EFFECTIVENESS_LABELS, fmtShortTime, fmtTime, jurisdictionLabel, MODE_LABELS, RUN_STATUS_LABELS, resumeTitle, runName, stanceLabel, stepTime, stripMarkdownInline, TERMINAL_STATUSES, TOKEN_CATEGORY_LABELS } from "../lib/labels.ts";
+import type { LengthTarget } from "../api-matter-ask.ts";
+import { lengthText, overText } from "../lib/length-target.ts";
+import { LengthPick } from "../components/LengthPick.tsx";
 import { cutKeepingTokens, forgetRestored, restoredPlain, restoreTokens } from "../lib/tokens.ts";
 import { leadWithAmount, spaceDigitsCjk, summaryClip } from "../lib/summary-clip.ts";
 import { followUpMaterialsText, nextScenarios, scenarioOfRun, type BusinessLine } from "../lib/scenarios.ts";
@@ -34,6 +41,10 @@ import { FileTypeTag } from "../components/ArtifactRow.tsx";
 import { type FactMarkView } from "../lib/citation-review.ts";
 import { factMarksText, previewMarksOf, summaryFactsLine, withDecidedCitations, type ArtifactMarks } from "../lib/preview-marks.ts";
 import { CitationClaims } from "../components/CitationClaims.tsx";
+import { DraftPartsPanel } from "../components/DraftPartsPanel.tsx";
+import { casework, type DraftPartsView } from "../api-casework.ts";
+import { mayHaveParts, partsText } from "../lib/draft-parts.ts";
+import { RunRecorded } from "../components/RunRecorded.tsx";
 import { Breadcrumb } from "../components/Breadcrumb.tsx";
 import { KimiPulse, useElapsed, WaitBlock } from "../components/Loading.tsx";
 import { KimiMark } from "../components/Brand.tsx";
@@ -43,6 +54,8 @@ import { scrollBehavior } from "../lib/ui-prefs.ts";
 import "../styles-run.css";
 import { goalPreview, goalRows } from "../lib/goal-brief.ts";
 import { OutlineConfirm } from "../components/OutlineConfirm.tsx";
+import { refundLine } from "../lib/firm-usage.ts";
+import { countOpponent, mostlyUndecided, undecidedLine } from "../lib/issues-page.ts";
 import { confirmAndAnswer, outlineAnswer, outlineQuestion, type OutlineView } from "../lib/outline.ts";
 import { pendingReviewSuggestions, REVIEW_APPLY_HEAD, REVIEW_LEVEL_LABEL, reviewApplyText } from "../lib/review-suggestions.ts";
 import { scopedKey } from "../lib/profile-scope.ts";
@@ -72,7 +85,8 @@ function summaryLines(text: string): string[] {
     .split(/\r?\n/)
     .filter((l) => !/^\s*\|/.test(l) && !/^\s*[-:| ]{3,}\s*$/.test(l))
     .map((l) => stripMarkdownInline(l.replace(/^\s*(#+\s*|[-*+]\s+|>\s*)/, "")).trim())
-    .filter((l) => l.length > 0);
+    // “最新成果：”这类只起引导作用的短行，后面跟的清单不在摘要里，单独留着像没写完
+    .filter((l) => l.length > 0 && !(l.length <= 16 && /[：:]$/.test(l)));
   // 第 71 批第二轮（区域 8）：摘要是模型答复的前几行——展示时把答复里第一个含金额的句子提到第一行（不改答复本身），数字与汉字间加空格；
   // 第 71 批：截到句末，不在“净...”这种关键数字前硬截
   return leadWithAmount(all).map((l) => summaryClip(spaceDigitsCjk(l)));
@@ -141,6 +155,9 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   const [workbench, setWorkbench] = useState<{ doc: string | null } | null>(null);
   // 正在生成的回复（流式；运行中每秒随待决卡片一起取）
   const [liveText, setLiveText] = useState<string>("");
+  // 起草按节交付（V55 B2b）：已经写好、还没合成文书的几节
+  const [drafts, setDrafts] = useState<DraftPartsView[]>([]);
+  const seenEvents = useRef<RunEvent[]>([]);
   // 过程快照（K7-P：工作清单、子任务、后台任务、上下文整理、模型重试）
   const [progress, setProgress] = useState<RunProgress | null>(null);
   // 引擎心跳单独保存（复核 S6B-01：过程快照内容不变时保留旧对象，心跳不能跟着被丢掉）
@@ -161,6 +178,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   }, []);
   const [followText, setFollowText] = useState("");
   /** 追问前的一行确认（复核 B3-B10）：沿用的档位、估价与内容去向；问答档要写入草稿须明确勾选（复核 B3-B09）。 */
+  const [followLength, setFollowLength] = useState<LengthTarget | null>(null);
   const [followConfirm, setFollowConfirm] = useState<{ estimate_id: string; points_display: string; preview: string; warning: string | null; blocked: boolean; busyRunId: string | null; sendSummary?: SendSummaryView; mustReview: boolean } | null>(null);
   const [followRaise, setFollowRaise] = useState(false);
   /** 追问时补勾的材料（上一轮没勾的）与勾选列表是否展开。 */
@@ -214,14 +232,6 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       .downloadArtifact(a.artifact_version_id, restoredPlain(String(a.filename ?? ""), tokenMap))
       .then((saved) => (saved ? api.deliver({ artifact_version_id: a.artifact_version_id, action: "download" }) : undefined))
       .catch((e) => setErr(e.message));
-  const submitOne = async (a: any) => {
-    try {
-      await api.submitReview(a.artifact_version_id);
-      nav(`/review/${a.artifact_version_id}`);
-    } catch (e) {
-      setErr((e as Error).message);
-    }
-  };
 
   const refresh = useCallback(async () => {
     // 单飞：定时器与内核广播可能同时触发；同一游标只取一次，按事件 ID 去重
@@ -231,6 +241,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       const r = await api.runEvents(runId, cursor.current);
       if (r.events.length > 0) {
         cursor.current = r.next_cursor;
+        seenEvents.current = [...seenEvents.current, ...r.events];
         setEvents((prev) => {
           const seen = new Set(prev.map((e) => e.event_id));
           return [...prev, ...r.events.filter((e) => !seen.has(e.event_id))];
@@ -245,6 +256,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       setEgressInflight(g.inflight ?? null);
       setUnresolved(g.unresolved_operations ?? []);
       setWaitingAhead(Number(g.waiting_ahead ?? 0));
+      if (mayHaveParts(seenEvents.current)) setDrafts(await casework.draftParts(matterId, runId).catch(() => []));
       const rc = await api.riskCards(matterId, { run_id: runId }).catch(() => null);
       if (rc && rc.cards.length > 0) {
         const docsOf = [...new Set(rc.cards.map((c) => c.document_version_id).filter((x): x is string => !!x))];
@@ -287,6 +299,8 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   useEffect(() => {
     forgetRestored(matterId);
     cursor.current = 0;
+    seenEvents.current = [];
+    setDrafts([]);
     void refresh();
     api
       .getMatter(matterId)
@@ -313,8 +327,8 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   // 未自动处理的复核意见（D-223）：只有建议时的全部建议，或没落实、没改完的必须改
   const pendingReview = useMemo(() => pendingReviewSuggestions(events), [events]);
   const texts = useMemo(
-    () => [preview?.text ?? "", replyText, factText, liveText, ...(pendingReview?.items.flatMap((x) => [x.where, x.problem, x.fix]) ?? []), ...progressTexts(progress), ...approvals.flatMap((a) => [a.title, a.preview.plan ?? "", a.preview.detail ?? ""]), ...questions.flatMap((q) => q.questions.flatMap((x) => [x.question, ...x.options.map((o) => o.label)])), ...events.map((e) => String(e.payload?.description ?? "")), ...artifacts.map((a) => `${a.title ?? ""}\n${a.filename ?? ""}`), ...(risk?.top.map((t) => t.issue) ?? []), ...(outline?.items.flatMap((x) => [x.claim, x.counter ?? "", ...x.basis.flatMap((b) => [b.note ?? "", ...(b.elements ?? []).flatMap((e) => [e.element, ...e.facts.map((f) => f.statement)]), b.exceptions ?? ""]), ...x.facts.map((f) => f.statement)]) ?? [])].join("\n"),
-    [preview, replyText, factText, liveText, pendingReview, progress, approvals, questions, events, artifacts, risk, outline],
+    () => [preview?.text ?? "", replyText, factText, liveText, ...partsText(drafts), ...(pendingReview?.items.flatMap((x) => [x.where, x.problem, x.fix]) ?? []), ...progressTexts(progress), ...approvals.flatMap((a) => [a.title, a.preview.plan ?? "", a.preview.detail ?? ""]), ...questions.flatMap((q) => q.questions.flatMap((x) => [x.question, ...x.options.map((o) => o.label)])), ...events.map((e) => String(e.payload?.description ?? (e.type === "argument_brief.ready" ? e.payload?.text : "") ?? "")), ...artifacts.map((a) => `${a.title ?? ""}\n${a.filename ?? ""}`), ...(risk?.top.map((t) => t.issue) ?? []), ...(outline?.items.flatMap((x) => [x.claim, x.counter ?? "", ...x.basis.flatMap((b) => [b.note ?? "", ...(b.elements ?? []).flatMap((e) => [e.element, ...e.facts.map((f) => f.statement)]), b.exceptions ?? ""]), ...x.facts.map((f) => f.statement)]) ?? [])].join("\n"),
+    [preview, replyText, factText, liveText, drafts, pendingReview, progress, approvals, questions, events, artifacts, risk, outline],
   );
   useEffect(() => {
     if (!texts.includes("〔")) return;
@@ -613,20 +627,21 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
    * 第 78 批“接着做”（断点续跑）：卡住、超时或中途失败的 Agent 任务，在原会话上从停下的地方继续（已读的材料、工作清单、已交出的文件都在），
    * 不从头重跑。材料范围与方法沿用原任务（内核同样强制），数据去向与原任务相同，所以一键发起，不再弹确认。
    */
-  const resume = async () => {
+  const resume = async (redirect?: string) => {
     setBusy(true);
     setErr("");
     setRetryBusyRun(null);
+    const goal = redirect?.trim() || RESUME_GOAL;
     try {
       const docs: string[] = Array.isArray(run?.input_snapshot?.document_version_ids) ? run.input_snapshot.document_version_ids : [];
-      const est = await api.estimate(matterId, { scenario: "a1.agent_task", document_version_ids: docs, goal: RESUME_GOAL });
+      const est = await api.estimate(matterId, { scenario: "a1.agent_task", document_version_ids: docs, goal });
       const dw = est.data_where ?? { start_blocked: false };
       if (dw.start_blocked) {
         setErr(String(dw.warning ?? "现在不能接着做"));
         if (dw.block_kind === "busy" && typeof dw.busy_run_id === "string") setRetryBusyRun(dw.busy_run_id);
         return;
       }
-      const r = await api.startRun(matterId, { estimate_id: est.estimate_id, idempotency_key: `${runId}-resume-${Date.now()}`, goal: RESUME_GOAL, title: resumeTitle(runTitle(run)), plan_first: false, followup_of: runId, resume: true });
+      const r = await api.startRun(matterId, { estimate_id: est.estimate_id, idempotency_key: `${runId}-resume-${Date.now()}`, goal, title: redirect ? `${runTitle(run).slice(0, 34)}（改方向重写）` : resumeTitle(runTitle(run)), plan_first: false, followup_of: runId, resume: true });
       nav(`/run/${r.run_id}/${matterId}`);
     } catch (e) {
       setErr((e as Error).message);
@@ -634,6 +649,13 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
     } finally {
       setBusy(false);
     }
+  };
+
+  /** 按节交付时停下改方向（V55 B2b）：还在写的先停，再接着原来的对话按律师的话重写。 */
+  const redirect = async (words: string) => {
+    const cur = await api.getRun(runId);
+    if (!TERMINAL_STATUSES.includes(cur.run.status)) await api.cancelRun(runId, cur.run.status_version);
+    await resume(words);
   };
 
   /** 追问：在同一 Agent 会话上开新一轮（上下文连续；新一轮有自己的记录、确认与成果）。先估价、显示一行确认，再发起。 */
@@ -670,6 +692,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
         goal: text,
         plan_first: false,
         followup_of: runId,
+        ...(followLength ? { length_target: followLength } : {}),
         ...(raise ? { mode: "default" as RunMode, mode_raise_confirmed: true } : {}),
         // 按勾选的复核意见修改（D-223）：这一轮内核不再独立复核、不再自动修改；律师把那段指示整个改掉了就按普通追问
         ...(reviewApply && text.startsWith(REVIEW_APPLY_HEAD) ? { review_apply: true } : {}),
@@ -678,6 +701,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       setReviewApply(false);
       setReviewPick([]);
       setFollowConfirm(null);
+      setFollowLength(null);
       setFollowAdd([]);
       setFollowAddOpen(false);
       nav(`/run/${r.run_id}/${matterId}`);
@@ -717,6 +741,29 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   };
 
   // 确认提纲：先记下律师的逐条决定，再替律师答 Agent 的确认题（选“已确认”）；没有确认题时 Agent 下次读取 outline.get 即得确认版
+  // V55 §4.2：论点确认时，对方主张还有没定回应的先说清楚——没定的在稿里一律留空（真实任务：律师以为确认论点就够了，拿到的是满篇占位）
+  const [openIssues, setOpenIssues] = useState<{ line: string; most: boolean } | null>(null);
+  const outlineId = outline?.outline_id ?? null;
+  useEffect(() => {
+    if (!outlineId) return setOpenIssues(null);
+    let live = true;
+    const read = () =>
+      void casework.issues(matterId).then(
+        (v) => {
+          const c = countOpponent(v.issues);
+          const line = undecidedLine(c);
+          if (live) setOpenIssues(line ? { line, most: mostlyUndecided(c) } : null);
+        },
+        () => live && setOpenIssues(null),
+      );
+    read();
+    // 在另一个窗口定完再切回来，这里的“还有几项没定”要跟着变
+    window.addEventListener("focus", read);
+    return () => {
+      live = false;
+      window.removeEventListener("focus", read);
+    };
+  }, [outlineId, matterId]);
   const confirmOutline = async (decisions: Parameters<typeof api.decideOutline>[2], note: string, confirmFacts: boolean) => {
     if (!outline) return;
     setBusy(true);
@@ -929,6 +976,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       {/* 第 74 批（客户端设计评分 P20）：同事电脑上发起的任务——失败说明里“点重新运行 / 导出诊断”是发起那台电脑上的操作，这里如实指向那台电脑 */}
       {foreign && status === "failed" && <p className="muted">{`这个任务是在${foreignWhere}上发起的：要重新运行或导出诊断信息，请在${foreignWhere}上操作。`}</p>}
       {run?.terminal_reason && !foreign && !issues.some((s) => s.title === String(run.terminal_reason) || s.detail === String(run.terminal_reason)) && <p className="muted">{hint(String(run.terminal_reason))}</p>}
+      {!foreign && refundLine(run?.refund) && <p className="muted">{refundLine(run?.refund)}</p>}
       {(status === "failed" || status === "timed_out" || status === "expired") && run && !foreign && (
         <div className="card-actions">
           {run.scenario === "a1.agent_task" && unresolved.length === 0 && (
@@ -950,6 +998,9 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       )}
     </div>
   );
+  const partsEl = !foreign && drafts.map((d) => (
+    <DraftPartsPanel key={d.title} draft={d} matterId={matterId} runId={runId} live={!terminal} mine={!!run?.is_mine && (matter?.lifecycle ?? "active") === "active"} canRedirect={status !== "succeeded" && status !== "partial"} tokenMap={tokenMap} onRedirect={redirect} onSaved={(id) => nav(`/doc/${id}`)} />
+  ));
   const riskEl = risk && (risk.docs.length > 0 || risk.unlinked > 0) && (
     <div className="card risk-entry">
       <div className="title">
@@ -958,19 +1009,18 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       <p className="muted">
         {risk.decided >= risk.total
           ? revision
-            ? `${risk.total} 项意见都已处理，修订稿已生成，可以下载或提交复核。`
+            ? `${risk.total} 项意见都已处理，修订稿已生成：打开后逐处核对，改好再送签发。`
             : `${risk.total} 项意见都已处理：在审查工作台生成带修订痕迹的 Word 修订稿（原件不改动）。`
           : `逐项接受、修改或不采纳后，可一键生成带修订痕迹和批注的 Word 修订稿（原件不改动）。已处理 ${risk.decided}/${risk.total}。`}
       </p>
       {/* 全部处理完且已有修订稿：首屏主按钮换成“下载修订稿（Word）”，次按钮“提交复核”（Z3 评审 #3） */}
       {risk.decided >= risk.total && revision && (
         <div className="card-actions">
-          <button className="btn-primary" onClick={() => downloadOne(revision)}>下载修订稿（Word）</button>
-          {revision.status === "draft" && (
-            <button className="btn-ghost" onClick={() => void submitOne(revision)}>提交复核</button>
-          )}
+          {/* V55：修订稿打开就是成果页——逐处取舍、改字、送签发都在那里 */}
+          <button className="btn-primary" onClick={() => nav(docHref(revision.artifact_version_id, revision.filename))}>打开修订稿</button>
+          <button className="btn-ghost" onClick={() => downloadOne(revision)}>下载修订稿（Word）</button>
           {revision.status === "pending_review" && (
-            <button className="btn-ghost" onClick={() => nav(`/review/${revision.artifact_version_id}`)}>去复核 / 签发</button>
+            <button className="btn-ghost" onClick={() => nav(signHref(revision.artifact_version_id, revision.filename))}>去复核 / 签发</button>
           )}
         </div>
       )}
@@ -1043,6 +1093,8 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       </button>
       {opts.primary && isPrimaryFile(String(a.filename ?? ""), primaryName) && <span className="tag tag-gray">主文书</span>}
       {Number(a.version) > 1 && <span className="muted done-file-ver">第 {a.version} 版</span>}
+      {lengthText(a.length, { short: true }) && <span className="muted done-file-ver">{lengthText(a.length, { short: true })}</span>}
+      {overText(a.length) && <span className="length-over">{overText(a.length)}</span>}
       <span className="spacer" />
       <button className="btn-ghost btn-sm" onClick={() => openInPane(a)}>
         预览
@@ -1095,6 +1147,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   // 复核建议（D-223）：只有建议时没有自动修改；必须改没落实或没改完的同样列出。逐条勾选后复用追问链路发出修改指示
   // （带 review_apply：这一轮不再另做复核与自动修改）。只有能追问的人（本人、事项未归档）看得到
   const canFollowUp = run?.scenario === "a1.agent_task" && !!run?.is_mine && !foreign && (matter?.lifecycle ?? "active") === "active" && (status === "succeeded" || status === "partial");
+  const recordedEl = (status === "succeeded" || status === "partial") && matterId && <RunRecorded key={runId} matterId={matterId} runId={runId} canWrite={canFollowUp} />;
   const reviewHead = pendingReview
     ? pendingReview.mode === "suggestions"
       ? `复核建议 ${pendingReview.items.length} 条（未自动修改）`
@@ -1160,7 +1213,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
               <>
               {/* 完成但草稿还没复核时，胶囊写下一步（v9.4 U1 §1.4：原来一律“已完成”，下面却是 6 份待复核） */}
               {status === "succeeded" && unreviewed > 0 ? (
-                <span className="pill pill-orange" title="任务已完成；成果都是草稿，等你复核">{unreviewed} 份待复核</span>
+                <span className="pill pill-orange" title="任务已完成；成果都是草稿，等你复核">{unreviewed} 份草稿待看</span>
               ) : (
                 // 运行中“执行中”与“AI 处理中”意思重复（V18 A1 #5）：有说明当前在做什么的徽标时只留徽标
                 (terminal || status.startsWith("waiting") || badges.length === 0) && <span className={`pill ${terminal ? (status === "succeeded" ? "pill-green" : "pill-gray") : status.startsWith("waiting") ? "pill-orange" : "pill-blue"}`}>{foreign && status.startsWith("waiting") ? `等${run?.on_my_other_device ? "你在另一台电脑上" : (typeof run?.by_name === "string" && run.by_name ? run.by_name : "同事")}确认` : RUN_STATUS_LABELS[status] ?? status}</span>
@@ -1252,6 +1305,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
           <>
             {/* V18 A1：结束后“结果在上、过程收起”。①哪里出了问题（部分完成、失败、取消时）②结论 ③交付文件 ④下一步；过程收成一行 */}
             {issueEl}
+            {partsEl}
             {reconcileEl}
             {(summaryEl || filesEl || reusedEl || riskEl || nextEl) && (
               <section className="done-result" aria-label="结果">
@@ -1261,11 +1315,14 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
                 {(riskEl || nextEl) && (
                   <div className="done-next">
                     {riskEl}
+                    {recordedEl}
                     {nextEl}
                   </div>
                 )}
               </section>
             )}
+            {run?.scenario === "a1.agent_task" && <LearnedUsed runId={runId} what="这次" />}
+            {canFollowUp && matter && <RunKeep runId={runId} matter={matter} skill={typeof run.input_snapshot?.skill === "string" ? run.input_snapshot.skill : null} />}
             {reviewEl}
             {err && <div className="banner banner-red">{err}</div>}
             <div className="done-process">
@@ -1286,6 +1343,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
             {timelineEl}
             {!terminal && hasProgress(pv) && <ProgressPanel vm={pv} tokenMap={tokenMap} />}
             {notesEl}
+            {partsEl}
             {!terminal && liveText.trim() && <LiveDraft text={liveText} tokenMap={tokenMap} />}
             {err && <div className="banner banner-red">{err}</div>}
             {reconcileEl}
@@ -1301,6 +1359,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
                 canStop={!!outlineQ && outlineQ.others === 0}
                 onConfirm={(d, n, f) => void confirmOutline(d, n, f)}
                 onStop={() => void stopOutline()}
+                open={openIssues ? { ...openIssues, onGo: () => nav(`/matter/${matterId}/issues`) } : null}
               />
             )}
             <div className="interactions" ref={cardsRef}>
@@ -1315,6 +1374,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
                     tokenMap={tokenMap}
                     busy={busy}
                     onAnswer={(ans) => void answer(c.card, ans)}
+                    issuesHref={issuesPath(matterId)}
                     {...(outlineQ && outlineQ.others > 0 && c.card.question_id === outlineQ.question_id ? { outlineLock: { qid: outlineQ.qid, confirm: outlineQ.confirm, confirmed: !outline && outlineConfirmed } } : {})}
                   />
                 ),
@@ -1328,7 +1388,8 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
             {summaryEl}
             {reusedEl}
             {filesEl}
-            {nextEl}
+            {recordedEl}
+                    {nextEl}
           </>
         )}
         {run?.scenario === "a1.agent_task" && run?.is_mine && !foreign && (matter?.lifecycle ?? "active") === "active" && (status === "succeeded" || status === "partial") && (
@@ -1412,6 +1473,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
                     本轮允许写入草稿（风险卡、事实、文书草稿），改用“标准”档（留痕）
                   </label>
                 )}
+                <LengthPick keep={doneFiles.current.length > 0} value={followLength} onChange={setFollowLength} />
                 <div className="modal-actions">
                   <button className="btn-ghost" disabled={busy} onClick={() => setFollowConfirm(null)}>取消</button>
                   <button className="btn-primary" disabled={busy || followConfirm.blocked} onClick={() => void followUp()}>确认追问</button>
@@ -1560,6 +1622,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
 /** primary=false：同屏已有主按钮（待处理的审查意见），这里的动作降为次按钮（复核 S7B-01）。 */
 function ArtifactActions({ artifact, restore, onError, primary = true, review = true, running = false }: { artifact: any; restore: (t: string) => string; onError: (m: string) => void; primary?: boolean; review?: boolean; running?: boolean }) {
   if (!artifact) return null;
+  const word = isWord(artifact.filename);
   return (
     <div className="artifact-actions">
       <button
@@ -1577,13 +1640,18 @@ function ArtifactActions({ artifact, restore, onError, primary = true, review = 
       {/* 第 71 批第二轮（区域 8）：任务还在处理时先交出的文件（例如先出测算表、再写测算说明）不能提交复核——半成品送去复核会被后面的版本推翻 */}
       {review && artifact.status === "draft" && running && (
         <>
-          <button className={primary ? "btn-primary" : "btn-ghost"} disabled title="任务完成后才能提交复核">
-            提交复核
+          <button className={primary ? "btn-primary" : "btn-ghost"} disabled title={word ? "任务完成后再打开修改" : "任务完成后才能提交复核"}>
+            {word ? "打开修改" : "提交复核"}
           </button>
-          <span className="muted art-submit-why">完成后可提交</span>
+          <span className="muted art-submit-why">{word ? "完成后可打开" : "完成后可提交"}</span>
         </>
       )}
-      {review && artifact.status === "draft" && !running && (
+      {review && word && artifact.status === "draft" && !running && (
+        <button className={primary ? "btn-primary" : "btn-ghost"} title="逐处看修改、改字、提意见，改好再送签发" onClick={() => nav(docHref(artifact.artifact_version_id, artifact.filename))}>
+          打开修改
+        </button>
+      )}
+      {review && !word && artifact.status === "draft" && !running && (
         <button
           className={primary ? "btn-primary" : "btn-ghost"}
           onClick={async () => {
@@ -1598,7 +1666,7 @@ function ArtifactActions({ artifact, restore, onError, primary = true, review = 
           提交复核
         </button>
       )}
-      {review && artifact.status === "pending_review" && <button className={primary ? "btn-primary" : "btn-ghost"} onClick={() => nav(`/review/${artifact.artifact_version_id}`)}>去复核 / 签发</button>}
+      {review && artifact.status === "pending_review" && <button className={primary ? "btn-primary" : "btn-ghost"} onClick={() => nav(signHref(artifact.artifact_version_id, artifact.filename))}>去复核 / 签发</button>}
     </div>
   );
 }
@@ -1687,6 +1755,12 @@ function StepRow({ s, now, tokenMap, label, showTime, you = 0 }: { s: Step; now:
           {you > 0 && <span className="step-you-hint">等你确认 · 下面有 {you} 项</span>}
         </div>
         {s.detail && <div className="step-detail">{renderTokens(s.detail, tokenMap)}</div>}
+        {s.fold && (
+          <details className="step-fold">
+            <summary>{s.fold.label}</summary>
+            <div className="step-detail">{renderTokens(s.fold.text, tokenMap)}</div>
+          </details>
+        )}
       </div>
     </div>
   );

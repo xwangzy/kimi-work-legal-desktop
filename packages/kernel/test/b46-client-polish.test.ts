@@ -12,6 +12,7 @@ import { launchCheck, QUOTA_VIEW_MAX_AGE_MS, type LaunchQuotaView } from "../src
 import { chargedDisplay, estimateDisplay } from "../src/services/usage-display.ts";
 import { agentFailureText } from "../src/executor/executor.ts";
 import { ControlPlaneClient } from "../src/control-plane/client.ts";
+import { kernelApiSource } from "./api-source.ts";
 
 // “席位”是律所买的账号数，律师认得；“席位令牌”“控制面”这类才是研发用语
 const JARGON = /控制面|席位令牌|令牌|出站闸门|预占|budget_points|开发形态|\bseat_|\bquota_|\b[a-z]+_[a-z_]+\b/;
@@ -77,7 +78,7 @@ test("账号错误映射一处：待激活与正常模式同一套状态码与�
   assert.equal(accountFailure("cp_unreachable").fault, "provider_unavailable");
   assert.equal(accountFailure("auth_invalid").reason, "auth_invalid");
   // 两处调用都走 accountFailure，不再各写一份状态码映射
-  const api = readFileSync(join(import.meta.dirname, "../src/api/index.ts"), "utf8");
+  const api = kernelApiSource();
   const onb = readFileSync(join(import.meta.dirname, "../src/services/onboarding.ts"), "utf8");
   assert.match(api, /accountFailure\(code,/);
   assert.match(onb, /accountFailure\(r\.code,/);
@@ -94,7 +95,7 @@ test("登录后不能直接继续的状态：待激活与正常模式同一份�
   assert.match(onboardingStateText("ready"), /从备份恢复/);
   assert.doesNotMatch(onboardingStateText("ready"), /联系客服/, "ready 不再落到兜底文案");
   for (const s of ["device_limit", "needs_device_join", "waiting_founder", "needs_founder_setup", "device_mismatch"]) assert.doesNotMatch(onboardingStateText(s), /登录已失效/, s);
-  const api = readFileSync(join(import.meta.dirname, "../src/api/index.ts"), "utf8");
+  const api = kernelApiSource();
   assert.match(api, /onboardingStateText\(String\(onb\.state \?\? ""\), \{ admin: acc\.role === "admin" \}\)/, "正常模式 account.login 用同一份文案");
 });
 
@@ -106,7 +107,7 @@ test("非账号的控制面错误：按码映射人话，不认识的说“中�
   assert.match(controlPlaneErrorText("admin_required"), /律所管理员/);
   assert.equal(controlPlaneErrorText("client_outdated", { min_version: "2.0.1" }), "客户端版本过旧，请升级到 2.0.1 或以上");
   for (const c of ["no_seat", "rate_limited", "cap_invalid", "cp_unreachable", "device_auth_stale", "admin_required", "device_revoked", "license_expired", "client_outdated", "staff_client_forbidden", "x_y"]) assert.doesNotMatch(controlPlaneErrorText(c), JARGON, c);
-  const api = readFileSync(join(import.meta.dirname, "../src/api/index.ts"), "utf8");
+  const api = kernelApiSource();
   assert.doesNotMatch(api, /`控制面：\$\{/);
   assert.doesNotMatch(api, /throw validation\(`budget_points 超出/);
   assert.doesNotMatch(api, /未配置中软服务（开发形态没有账号登录）/);
@@ -132,6 +133,9 @@ test("任务失败文案：429、5xx、兜底不再拼原始错误；网关 401 
   assert.match(down, /^AI 服务暂时连不上，任务没有完成/);
   assert.doesNotMatch(down, /502|通道/);
   assert.equal(agentFailureText("host_reported_failure", null), "任务没有完成；可以点“重新运行”。仍不行请在 设置 → 备份与安全 导出诊断信息交给客服");
+  // V55：上游对所选型号一律回 400——说清换模型，不只说“没有完成”
+  assert.match(agentFailureText("host_reported_failure", "400 模型服务返回 400 [kwl:upstream_400]"), /^AI 服务没有接受这次请求.*请换一个模型重新发起/);
+  assert.match(agentFailureText(null, "400 没有路由 [kwl:model_not_routed]"), /请换一个模型重新发起/);
   assert.doesNotMatch(agentFailureText(null, "TypeError: Cannot read properties of undefined"), /TypeError/);
   assert.match(agentFailureText(null, "材料里没有找到合同正文"), /^任务没有完成：材料里没有找到合同正文/, "宿主给的中文说明照写");
   // 401：登录失效 / 没有授权（闸门 503 seat_unavailable 同样）
@@ -217,6 +221,7 @@ test("问答取不到回答：额度、登录类按闸门附上的代码说人�
   assert.match(qaFailureText("401 登录已失效，请重新登录 [kwl:seat_session_inactive]"), /^登录已失效或这台电脑暂时没有取得 AI 使用授权/);
   assert.equal(qaFailureText("模型通道不可达 [kwl:x_y]"), "模型通道不可达");
   assert.equal(qaFailureText("超时"), "超时");
+  assert.match(qaFailureText("400 模型服务返回 400 [kwl:upstream_400]", "legal/k2.6"), /这个模型暂不可用.*请换/);
   // 停用演练（第 46 批真实验收）：原来显示“模型通道错误 402：账号已停用”
   assert.equal(qaFailureText("模型通道错误 402：账号已停用 [kwl:account_disabled]"), "你的账号已被停用，这次没有取得回答：请联系律所管理员或中软客服");
   assert.equal(qaFailureText("模型通道错误 503：服务维护中"), "服务维护中", "去掉“模型通道错误 4xx/5xx：”前缀");

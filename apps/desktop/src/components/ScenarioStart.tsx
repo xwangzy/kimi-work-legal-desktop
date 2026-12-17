@@ -18,7 +18,7 @@ import { notifyDataChanged } from "../lib/events.ts";
 import { nav } from "../App.tsx";
 import type { ScenarioCard } from "../lib/scenarios.ts";
 import type { ScenarioField } from "../lib/scenarios.ts";
-import { briefFilename, briefGoalLine, buildGoal, canStartPartial, caseGap, materialScopeText, preselectDocs, docArgsFor, fieldRedirect, getsPlain, guessContractType, LINE_LABELS, lineMismatchText, missingMaterialsText, primaryOutputOf, deliverableSubtitle, materialsShort, sideOptionFor, skillArgsOf, stanceChipText, splitIssues, startPanelBrief, startPanelInitial, wordDocGap } from "../lib/scenarios.ts";
+import { briefFilename, briefGoalLine, buildGoal, canStartPartial, caseGap, materialScopeText, preselectDocs, relatedUnpicked, docArgsFor, fieldRedirect, getsPlain, guessContractType, LINE_LABELS, lineMismatchText, missingMaterialsText, primaryOutputOf, deliverableSubtitle, materialsShort, sideOptionFor, skillArgsOf, stanceChipText, splitIssues, startPanelBrief, startPanelInitial, wordDocGap } from "../lib/scenarios.ts";
 import { localDay } from "../lib/recovery-reminder.ts";
 import { cardForm, compareSlots, consentFirst, extraPlaceholder, helpOnlyRestatesDefault, isCalcCard, materialsHint, provisionalSendLine, sectionOrder, sectionTitle, selectDefaultPlaceholder, sendLine, stanceMismatchText } from "../lib/card-layout.ts";
 import { agentLabelFor, agentsLine, PARTIES_PREFIX, partiesDigest, withPartiesDoc } from "../lib/parties.ts";
@@ -29,6 +29,9 @@ import { Modal } from "./Modal.tsx";
 import { useDismiss } from "./useDismiss.ts";
 import { scenarioChoice } from "./ModeSelector.tsx";
 import { launchRun, prepareStart, RunSheet, type PendingStart } from "./RunSheet.tsx";
+import { startExtras } from "../lib/pending-options.ts";
+import type { LengthTarget, ViewingRef } from "../api-matter-ask.ts";
+import { LengthPick } from "./LengthPick.tsx";
 import { StartHintBanner } from "./StartHint.tsx";
 import { BusyLabel, ListSkeleton } from "./Loading.tsx";
 import { startHintOf, type StartHint } from "../lib/start-block.ts";
@@ -40,6 +43,17 @@ import { RolePills, Select, type MaterialRole } from "./Select.tsx";
 import { scenarioIcon } from "./ScenarioIcon.tsx";
 import { BasisDialog } from "./BasisDialog.tsx";
 import { ensureAiNotice } from "../lib/ai-notice.ts";
+import { QuickLine } from "./QuickLine.tsx";
+import { quickAsks, quickLead, servedDefault, sideMustPick, type Expect } from "../lib/quick-start.ts";
+import { invokeExpect } from "../api-home.ts";
+import { NO_CHOICE, type LearnedChoice } from "../lib/learned-page.ts";
+import { BATCH_CARD } from "../lib/batch-page.ts";
+import { matterTabPath } from "../lib/matter-tab.ts";
+import { NeedsLine } from "./NeedsLine.tsx";
+import { LearnedForRun } from "./LearnedForRun.tsx";
+import { PaceLine } from "./PaceLine.tsx";
+import { casework } from "../api-casework.ts";
+import { methodFacts, type MethodFacts } from "../lib/method-facts.ts";
 import "../styles-start.css";
 
 interface Props {
@@ -60,12 +74,33 @@ interface Props {
   initialExtra?: string;
   onImport: (files: FileList | MaterialFile[]) => Promise<void> | void;
   onClose: () => void;
+  /** V55 一句话入口：先只显示一行确认；点“全部选项”再展开成整个面板。 */
+  quick?: { /** 换个方法 */ onSwitch: () => void; /** 不用方法，按描述交给助手 */ onPlain: () => void };
   /** 第 78 批：在面板里记录了客户授权（预填前）——上层换成新的事项对象。 */
   onMatterUpdated?: (m: Matter) => void;
+  /** V55 R-29：按自己的或知识库里的方法发起；from 写明是谁的、以哪个内置方法为底。 */
+  method?: { id: string; from: string };
+  /** V55 恢复第 3 项：从事项里说的——带上正在看的那一项，发起后留在这一页。 */
+  viewing?: ViewingRef | null;
+  onStarted?: (runId: string) => void;
 }
 
 
-export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatter, documentsFor, documents: allDocs, policy, initialExtra, onImport, onClose, onDocsChanged, onMatterUpdated }: Props) {
+export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatter, documentsFor, documents: allDocs, policy, initialExtra, onImport, onClose, onDocsChanged, onMatterUpdated, quick, method, viewing, onStarted }: Props) {
+  // 目标篇幅（V55 恢复第 9 项）：写进任务，做完由内核按实际字数核对
+  const [length, setLength] = useState<LengthTarget | null>(null);
+  const [line, setLine] = useState(!!quick);
+  const [fast, setFast] = useState(false);
+  const [learned, setLearned] = useState<LearnedChoice>(NO_CHOICE);
+  const [expect, setExpect] = useState<Expect | null>(null);
+  useEffect(() => {
+    if (card.scenario !== "a1.agent_task") return;
+    let live = true;
+    void invokeExpect(card.skill ?? null, fast).then((e) => live && setExpect(e)).catch(() => live && setExpect(null));
+    return () => {
+      live = false;
+    };
+  }, [card, fast]);
   // 只用属于当前所选事项的材料（切换事项后旧事项的材料不显示、不勾选）
   const docsReady = !!matter && documentsFor === matter.matter_id;
   // 当事人信息的旧版本不列出（D-224：事项里只有一份当前有效；案卷文件夹里同一位置的旧版本照旧列出，回稿对比要用）
@@ -140,6 +175,8 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
   const canPartial = canStartPartial(card) && needDocs > 0;
   // 示例事项不能存审查要点（复核 Q5-03）：从范本整理的任务在示例上不开始，免得跑完才在最后一步失败
   const sampleBlocked = !!matter?.is_sample && card.skill === "review-rules-draft";
+  // 勾了一部分、同事项里还有这类任务通常要看的没勾（N-8）：提醒一句，勾不勾由律师定
+  const related = relatedUnpicked(card, documents, docIds);
   // 修改文书只认 Word 原件（V16 A4）：没有勾上 .docx 时不能开始，并写明原因
   const wordGap = docsReady ? wordDocGap(card, documents, docIds) : null;
   // 本事项已有的事实（第 55 批：原来只为“争点与证据分析”查确认数；现在 AI 任务都查——开工前就告诉律师助手手里有什么，
@@ -201,7 +238,9 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
   // 第 66 批（V40 P0-4）：任务模型（云端模型目录；与首页同一份选择，记在本机）
   const [models, setModels, retryModels] = useModelCatalog("task", card.scenario === "a1.agent_task");
   const model = card.scenario === "a1.agent_task" ? (models?.selected ?? null) : null;
-  const opts = useMemo(() => ({ ...(model ? { model } : {}), ...(card.skill ? { skill: card.skill } : {}), label: card.title, ...(card.skill ? { skillArgs: { ...skillArgsOf(card, values), ...docArgsFor(card, pickedNames ? pickedNames.split("\n") : []) } } : {}), ...(rules && !useRules ? { reviewRules: false } : {}), ...primaryOpt(primaryOutputOf(card, values)) }), [card, values, rules, useRules, pickedNames, model]);
+  // 从头写的我的方法没有业务线：不按诉讼或非诉提示
+  const free = !!method && card.id.startsWith("my-");
+  const opts = useMemo(() => ({ ...(model ? { model } : {}), ...(card.skill ? { skill: card.skill } : {}), label: card.title, ...(card.skill ? { skillArgs: { ...skillArgsOf(card, values), ...docArgsFor(card, pickedNames ? pickedNames.split("\n") : []) } } : {}), ...(rules && !useRules ? { reviewRules: false } : {}), ...primaryOpt(primaryOutputOf(card, values)), ...(fast ? { fast: true } : {}), ...(card.scenario === "a1.agent_task" ? { learned } : {}), ...(method ? { methodId: method.id } : {}), ...(card.scenario === "a1.agent_task" ? startExtras({ viewing: viewing ?? null, length, ...(onStarted ? { stay: onStarted } : {}) }) : {}) }), [card, values, rules, useRules, pickedNames, model, fast, learned, method?.id, viewing?.kind, viewing?.id, length, onStarted]);
 
   // 疑似姓名核对之后重新估价
   const [reestimateTick, setReestimateTick] = useState(0);
@@ -273,6 +312,25 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
     }
   };
 
+  const [served, setServed] = useState<string | null>(null);
+  // V55 06 §4.1：已登记过送达的，收到日期直接带出来（可改）；没登记的照旧请律师填
+  useEffect(() => {
+    if (!matter || !card.fields.some((f) => f.kind === "date" && (f.key === "received_on" || f.key === "served_on"))) return;
+    let live = true;
+    void casework
+      .board(matter.matter_id)
+      .then((b) => {
+        const d = servedDefault(card.skill, card.fields, b.services);
+        if (!live || !d) return;
+        setValues((cur) => (cur[d.key] ? cur : { ...cur, [d.key]: d.value }));
+        setServed(d.key);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [matter?.matter_id, card]);
+
   const setField = (k: string, v: string | string[]) => {
     setGuessed(null);
     setValues((cur) => ({ ...cur, [k]: v }));
@@ -307,12 +365,14 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
   // 第 70 批（V44，全库统一）：十张卡都叫“我方地位”、都必填（预选后一般不用再点）；不再在下拉框下写“按事项立场预选，可改”——
   // 面板顶部的事项一行已写着“我方 原告”，同一信息不说两遍（独立评审第 69 批 R1-6）
   const sideField = card.fields.find((f) => f.key === "side" && f.kind === "select");
+  // V55 06 §4.1：多方当事人或有反诉的，“我方是哪一方”由律师自己点
+  const mustPickSide = sideMustPick(partyRows.length, matter?.stance);
   useEffect(() => {
-    if (!sideField || values[sideField.key]) return;
+    if (!sideField || values[sideField.key] || mustPickSide) return;
     // 第 71 批 D7：劳动争议卡按事项委托人推断用人单位 / 劳动者（事项立场是“原告”这类程序地位时）
     const g = sideOptionFor(sideField.options, matter?.stance, matter?.client_name);
     if (g) setValues((cur) => (cur[sideField.key] ? cur : { ...cur, [sideField.key]: g }));
-  }, [sideField, matter?.stance, matter?.client_name, values]);
+  }, [sideField, matter?.stance, matter?.client_name, values, mustPickSide]);
   const order = (id: string) => docIds.indexOf(id) + 1;
   // 面板里添加文件：显示“正在添加…”，完成后由“新导入的自动勾选”勾上
   const addFiles = async (files: FileList | MaterialFile[]) => {
@@ -699,6 +759,12 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
                       )}
                     </div>
                   )}
+                  {related.length > 0 && (
+                    <p className="ss-pf-msg" role="status">
+                      没勾、可能用得上：{related.slice(0, 3).map((d) => d.filename).join("、")}{related.length > 3 ? ` 等 ${related.length} 份` : ""}。没勾的助手不会读。{" "}
+                      <button type="button" className="btn-link" onClick={() => setDocIds((ids) => [...ids, ...related.map((d) => d.document_version_id).filter((x) => !ids.includes(x))])}>一并勾上</button>
+                    </p>
+                  )}
                   {documents.length > 0 && (
                     <div className="ss-doclist">
                       {shownDocs.map((d) => {
@@ -850,13 +916,55 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
   const isAgent = card.scenario === "a1.agent_task";
   const startHint = estimate ? startHintOf(estimate.estimate.data_where?.start_hint) : null;
 
+  const carry = isAgent && matter ? (
+    <>
+      {card.id === BATCH_CARD && (
+        <p className="lk-hint">
+          有好几份生效文书？
+          <button type="button" className="btn-link" onClick={() => (onClose(), nav(matterTabPath(matter.matter_id, "batch", "new")))}>
+            批量出申请书
+          </button>
+        </p>
+      )}
+      <NeedsLine matterId={matter.matter_id} skill={card.skill} />
+      <LearnedForRun matterId={matter.matter_id} skill={card.skill ?? null} output={primaryOutputOf(card, values) ?? null} goal={goal} value={learned} onChange={setLearned} />
+    </>
+  ) : null;
+
+  if (line && quick) {
+    const { ask, tooMany } = quickAsks(card, missing, served);
+    const full = tooMany || (!!matter && docsReady && (needDocs > 0 || !!wordGap || noCase));
+    return (
+      <QuickLine
+        title={card.title}
+        gets={free ? "按这个方法写出的文书" : deliverableSubtitle(card)}
+        lead={quickLead(card)}
+        expect={isAgent ? expect : null}
+        asks={full ? [] : ask.map((f) => <Fragment key={f.key}>{renderField(f)}</Fragment>)}
+        pickSide={!full && mustPickSide && !!sideField && !values[sideField.key]}
+        why={!matter ? "先选事项" : !docsReady ? "正在读取材料…" : full ? (wordGap ?? (needDocs > 0 ? missingMaterialsText(card, needDocs) : noCase ? `还没有材料：先写${card.brief!.label}，或添加材料` : "这个方法要先填几项")) : missing.length > 0 ? `先填写：${missing.map((f) => f.label).join("、")}` : ""}
+        canStart={ready && !full}
+        full={full}
+        busy={busy}
+        {...(isAgent ? { fast, onFast: setFast } : {})}
+        onStart={() => void start()}
+        onFull={() => setLine(false)}
+        onSwitch={quick.onSwitch}
+        onPlain={quick.onPlain}
+        onClose={onClose}
+        note={err || estErr || (errHint ? errHint.message : "")}
+        carry={carry}
+      />
+    );
+  }
+
   return (
     <Modal
       title={card.title}
       onClose={onClose}
       size="card"
       icon={scenarioIcon(card)}
-      subtitle={<span title={gets.join("、")}>{deliverableSubtitle(card)}</span>}
+      subtitle={<span title={gets.join("、")}>{free ? "交付：按这个方法写出的文书" : deliverableSubtitle(card)}</span>}
       headExtra={<HowItWorks card={card} gets={gets} hasPrefs={hasPrefs} isAgent={isAgent} />}
     >
       <div className="ss ss2 ss3" ref={panelRef} data-form={form}>
@@ -908,12 +1016,13 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
             </button>
           )}
           {matter && hints.length > 0 && <FactHints matter={matter} hints={hints} onSaved={(f, v) => setFilled((cur) => ({ ...cur, [f]: v }))} />}
-          {matter && lineMismatchText(card, matter) && <span className="ss-ctx-warn">{lineMismatchText(card, matter)}</span>}
-          {matter && !lineMismatchText(card, matter) && stanceMismatchText(card.id, matter.stance) && <span className="ss-ctx-warn">{stanceMismatchText(card.id, matter.stance)}</span>}
+          {matter && !free && lineMismatchText(card, matter) && <span className="ss-ctx-warn">{lineMismatchText(card, matter)}</span>}
+          {matter && (free || !lineMismatchText(card, matter)) && stanceMismatchText(card.id, matter.stance) && <span className="ss-ctx-warn">{stanceMismatchText(card.id, matter.stance)}</span>}
         </div>
+        {method && <p className="lk-hint lk-from-method">{method.from}</p>}
         {!matter && (
           <div className="ss-need">
-            还没有{LINE_LABELS[card.line]}事项。先新建一个事项（写明客户和我方立场），再开始{card.title}。{" "}
+            还没有{free ? "" : LINE_LABELS[card.line]}事项。先新建一个事项（写明客户和我方立场），再开始{card.title}。{" "}
             <button className="btn-link" onClick={onNewMatter}>新建事项</button>
           </div>
         )}
@@ -923,6 +1032,10 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
             <Fragment key={k}>{sections[k]}</Fragment>
           ))}
         </div>
+
+        {carry}
+        {isAgent && <PaceLine fast={fast} onFast={setFast} expect={expect} />}
+        {isAgent && <LengthPick value={length} onChange={setLength} />}
 
         {confirmedFacts === 0 && (
           <p className="banner banner-orange">这个事项还没有确认过的事实：AI 会先用材料载明的事实做矩阵（标【未确认】，评估写“初步判断”）。到事项页“事实”里逐条确认后再做，结论更可靠。</p>
@@ -1004,7 +1117,7 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
                 choices={modelChoices(models)}
                 value={models.selected}
                 onChange={(id) => void api.modelsSelect("task", id).then(() => setModels((v) => (v ? { ...v, selected: id } : v))).catch(() => {})}
-                foot="主要步骤用所选模型，辅助步骤用 K2.6。"
+                foot="按实际用量计入你的额度。"
                 problem={models.problem ? { text: models.problem.text, onRetry: retryModels } : null}
               />
             </span>
@@ -1038,6 +1151,15 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
  */
 function HowItWorks({ card, gets, hasPrefs, isAgent }: { card: ScenarioCard; gets: string[]; hasPrefs: boolean; isAgent: boolean }) {
   const [open, setOpen] = useState(false);
+  const [facts, setFacts] = useState<MethodFacts | null>(null);
+  useEffect(() => {
+    if (!open || facts || !card.skill) return;
+    let live = true;
+    void api.listSkills().then((r) => live && setFacts(r.skills.find((s) => s.id === card.skill) ?? null)).catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [open, facts, card.skill]);
   const ref = useDismiss<HTMLSpanElement>(open, () => setOpen(false));
   return (
     <span className="ss-how-wrap" ref={ref}>
@@ -1062,6 +1184,8 @@ function HowItWorks({ card, gets, hasPrefs, isAgent }: { card: ScenarioCard; get
               </ol>
             </>
           )}
+          {facts && facts.not_for.length > 0 && <p className="ss-pop-note">不适用：{facts.not_for.join("、")}</p>}
+          {facts && <p className="ss-pop-note">{methodFacts(facts)}</p>}
           <p className="ss-pop-note">
             结果都是草稿，需要你复核后使用。{isAgent ? "处理中需要联网或用到当事人信息时，会先问你。" : ""}
             {hasPrefs ? "按你的写作偏好写（设置 · 文书与写作里可改）。" : ""}

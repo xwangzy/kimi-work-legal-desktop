@@ -14,6 +14,8 @@ import { Select } from "./Select.tsx";
 import { LEVELS, quickCreateMatter, STANCE_GROUPS, STANCE_OPTIONS, useMatterScope } from "./NewMatter.tsx";
 import { MatterMarkBadge, ScopeField } from "./TeamMatter.tsx";
 import { useWorkspace } from "./WorkspaceSwitch.tsx";
+import { EscrowGo } from "./EscrowPanel.tsx";
+import { isEscrowNotReady } from "../lib/trust.ts";
 import { createErrorText, markPrefix, matterMark, type CollabScope } from "../lib/team-matters.ts";
 import { stanceLabel } from "../lib/labels.ts";
 import { suggestMatterTitle, suggestStance } from "../lib/matter-place.ts";
@@ -78,13 +80,11 @@ function usePlacement(anchor: HTMLElement | null | undefined, deps: unknown[], l
   return [ref, pos];
 }
 
-export function MatterPlace({ matters, goal, onPlace, onMore, onCancel, anchor, suggestion }: {
+export function MatterPlace({ matters, goal, onPlace, onMore, onCancel, anchor }: {
   matters: Matter[];
   goal: string;
   /** 事项芯片（浮层锚点）。 */
   anchor?: HTMLElement | null;
-  /** 输入框上方的方法建议（浮层打开时建议条收起，并进浮层里一行文字链接，同屏只留一个黑色主按钮）。 */
-  suggestion?: { title: string; onUse: () => void } | null;
   /** 选了已有事项或建好了新事项：归属并接着发起。 */
   onPlace: (m: Matter, created: boolean) => void;
   /** “更多设置”：带着已填的三项（第 73 批：连同“谁能看到”与选的同事）打开完整的新建事项弹窗（建好后同样接着发起）。 */
@@ -99,6 +99,7 @@ export function MatterPlace({ matters, goal, onPlace, onMore, onCancel, anchor, 
   const kind = useWorkspace().kind;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [escrowBlocked, setEscrowBlocked] = useState(false);
   useEffect(() => {
     const esc = (e: KeyboardEvent) => e.key === "Escape" && !busy && onCancel();
     document.addEventListener("keydown", esc);
@@ -114,6 +115,7 @@ export function MatterPlace({ matters, goal, onPlace, onMore, onCancel, anchor, 
       onPlace(await quickCreateMatter({ title, stance, confidentiality: level }, sc.submit), true);
     } catch (e) {
       setErr(sc.submit.collab_scope ? createErrorText(e, sc.nameOf) : (e as Error).message);
+      setEscrowBlocked(isEscrowNotReady(e));
       setBusy(false);
     }
   };
@@ -126,14 +128,6 @@ export function MatterPlace({ matters, goal, onPlace, onMore, onCancel, anchor, 
         <div className="place-head">
           <div className="place-title">{creating && matters.length === 0 ? "先建一个事项，再发起" : "放进哪个事项？"}</div>
           <div className="place-sub">材料、客户授权与成果都放在事项里{creating ? "；建好就接着发起这条任务" : "；选好就接着发起"}</div>
-          {suggestion && (
-            <div className="place-suggest">
-              将按你的描述发起 ·{" "}
-              <button type="button" className="btn-link" onClick={suggestion.onUse}>
-                改用「{suggestion.title}」
-              </button>
-            </div>
-          )}
         </div>
         {!creating ? (
           <>
@@ -183,7 +177,7 @@ export function MatterPlace({ matters, goal, onPlace, onMore, onCancel, anchor, 
                 {levelHint && <span className="place-hint">{levelHint}</span>}
               </div>
               <ScopeField variant="place" scope={sc.scope} onScope={sc.setScope} picked={sc.picked} onPicked={sc.setPicked} avail={sc.avail} relay={sc.relay} basis={sc.basis} onBasis={sc.setBasis} />
-              {err && <div className="banner banner-red place-err" role="alert">{err}</div>}
+              {err && <div className="banner banner-red place-err" role="alert">{err}{escrowBlocked && <EscrowGo onGo={onCancel} />}</div>}
             </div>
             <div className="place-actions">
               <button type="button" className="btn-link" onClick={() => onMore({ title, stance, confidentiality: level, scope: sc.scope, members: sc.picked, basis: sc.basis })}>更多设置</button>

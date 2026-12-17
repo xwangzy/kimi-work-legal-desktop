@@ -76,6 +76,10 @@ export interface ControlPlaneClientDeps {
   clientVersion?: string | null;
   /** 每次同步结束后（内核据此在退出模式解除后恢复暂停的任务；复核 S6-B34）。 */
   onSynced?: (report: SyncReport) => void;
+  /** V55：随同步取本所治理文件、发出待上报的（services/firm-governance.ts；与文档并行，失败不算同步失败）。 */
+  governanceSync?: () => Promise<unknown>;
+  /** 问一次有没有“删除本机团队事项密钥”的指令（被停用的电脑登记不成也要问到） */
+  keyWipe?: () => Promise<unknown>;
   /** 第 44 批：本机保存的账号会话令牌（附在 x-kwl-session 头里；没有 = 不附）。 */
   sessionToken?: () => string | null;
   /** 控制面答复“要重新登录”（会话无效、过期、账号停用）时回调（内核据此提示重新登录）。 */
@@ -553,6 +557,7 @@ export class ControlPlaneClient {
     return this.running;
   }
 
+  private keyWipeAt = 0;
   private async doSync(opts: { retryFailed?: boolean }): Promise<SyncReport> {
     const { gov } = this.d;
     const steps: Record<string, string> = {};
@@ -591,6 +596,8 @@ export class ControlPlaneClient {
       // 第 74 批（QB-5）：登记答复说这名成员没有席位、或签发正被限流（退避中）时不预先请求
       const wantSeat = (!preExit || preExit.code === "license_missing" || preExit.code === "license_expired") && (gov.seatInfo().renew_due || !gov.seatToken()) && this.regSeat !== null && !this.seatRateLimited();
       const tDocs = Date.now();
+      // V55：本所治理文件、通知相关的上报与每日链头（与文档并行；自带退避，失败不算同步失败）
+      const governance = this.d.governanceSync?.().catch(() => undefined);
       const seatEarly = wantSeat ? this.call("POST", "/v1/seat-token", {}).catch((e: unknown) => ({ ok: false as const, error: `error:${(e as Error)?.message ?? e}`.slice(0, 200) })) : null;
       const fetched = await Promise.all(docs.map(([, path]) => this.call("GET", path).catch((e: unknown) => ({ ok: false as const, error: `error:${(e as Error)?.message ?? e}`.slice(0, 200) }))));
       for (let i = 0; i < docs.length; i++) {
@@ -610,9 +617,16 @@ export class ControlPlaneClient {
         return this.seatOutcome((await seatEarly) ?? (await this.call("POST", "/v1/seat-token", {})));
       });
       ms.seat = Date.now() - tSeat;
+      await governance;
       await step("summaries", async () => `pushed:${await this.pushSummaries()}`);
       // 第 75 批（V49）：使用统计（登记成功之后；放在最后，不拖慢席位令牌与文档）。没有发件箱的形态（所内节点、开发形态）不加这一步
       if (this.d.activity) await step("activity", () => this.sendActivity());
+    }
+    // 停用与移出在哪一步露出来不一定（电脑还没吊销时登记照样成功、取许可与席位才被拒），所以放在最后看：被拒过就问，平时每小时问一次
+    const refused = steps.register !== "ok" || [steps.license, steps.seat].some((x) => x === "account_disabled" || x === "device_revoked" || x === "member_revoked");
+    if (this.d.keyWipe && (refused || Date.now() - this.keyWipeAt > 3600_000)) {
+      this.keyWipeAt = Date.now();
+      await this.d.keyWipe().catch(() => undefined);
     }
     ms.total = Date.now() - t0;
     const ok = syncStepsOk(steps);

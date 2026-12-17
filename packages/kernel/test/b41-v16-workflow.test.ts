@@ -7,7 +7,7 @@
  */
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { liveTaskIdentity, makeKernel, type TestKernel } from "./helpers.ts";
+import { acceptedOf, liveTaskIdentity, makeKernel, type TestKernel } from "./helpers.ts";
 import { REVIEW_KIND_OF_SKILL, reviewMessages } from "../src/services/independent-review.ts";
 import { primaryDeliverableMissing } from "../src/executor/executor.ts";
 import { checkRedLineSources } from "../src/tools/tools/review.ts";
@@ -52,7 +52,8 @@ test("独立复核：函件与汇报有各自的复核清单", () => {
 
 test("独立复核覆盖面：律师函按函件；补上代理词、质证意见、保全与执行申请、制度审查、劳动应对方案、尽调报告、进展汇报", () => {
   assert.equal(REVIEW_KIND_OF_SKILL["demand-letter"], "letter");
-  for (const s of ["agency-statement", "cross-exam-opinion", "preservation-application", "enforcement-application"]) assert.equal(REVIEW_KIND_OF_SKILL[s], "pleading", s);
+  for (const s of ["agency-statement", "preservation-application", "enforcement-application"]) assert.equal(REVIEW_KIND_OF_SKILL[s], "pleading", s);
+  assert.equal(REVIEW_KIND_OF_SKILL["cross-exam-opinion"], "exam");
   for (const s of ["policy-review", "labor-dispute", "due-diligence"]) assert.equal(REVIEW_KIND_OF_SKILL[s], "opinion", s);
   assert.equal(REVIEW_KIND_OF_SKILL["case-report"], "report");
   // 原有的不变
@@ -219,7 +220,7 @@ test("docx.revise：表后新增一款、表格新增一行、删除一行——
     const out = await a.call("docx.revise", { document_version_id: doc.document_version_id, patches });
     assert.equal(out.status, "applied", JSON.stringify(out).slice(0, 800));
     const dl = async (id: string) => Buffer.from((await tk.inv("artifacts.download", { artifact_version_id: id })).data_base64, "base64");
-    const clean = await dl(out.clean.artifact_version_id);
+    const clean = await acceptedOf(tk, out.revision.artifact_version_id);
     const t = extractParagraphs(clean).map((p) => p.text);
     const labels = docxListLabels(clean);
     assert.equal(labels[t.indexOf("发生一级故障的，乙方应在故障恢复后48小时内组织复盘会议。")], "1.2");

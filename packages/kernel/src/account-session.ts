@@ -315,6 +315,8 @@ export function accountErrorText(code: string, fallback?: string): string {
     // 第 66 批（V40，D-292）：个人账号新电脑自动登记的几种失败
     case "device_enroll_hold":
       return "短时间内有多台新电脑登录这个账号，为安全起见已暂停自动登记：请用账号绑定的手机号接收验证码确认是本人";
+    case "confirm_on_device_required":
+      return "这个账号打开了“新电脑先确认”：请在已登录的电脑上操作；电脑都不能用了请联系客服核验身份";
     case "session_not_fresh":
       return "登录已超过 10 分钟：请重新登录后再登记这台电脑";
     case "device_auto_unavailable":
@@ -494,6 +496,9 @@ export function controlPlaneErrorText(code: string, o: { min_version?: string | 
     case "firm_role_required":
       return "这项操作需要律所管理员在自己的电脑上完成";
     // 第 76 批（独立复核 P1-1）：只能在律所根签发的电脑上做的管理动作（原来落到“中软服务暂时不可用”）
+    // V55 G0①：管理成员的写操作要在本所确认过、已登记的电脑上做（网页则要两步验证）
+    case "mfa_required":
+      return "这台电脑还没有登记完成，不能管理成员：请联网等它同步一次再试，或在网页控制台登录（含两步验证）后操作";
     case "firm_root_device_required":
       return "这项操作只能在开通这个工作空间的那台电脑上进行，或由管理员在网页控制台操作";
     case "device_revoked":

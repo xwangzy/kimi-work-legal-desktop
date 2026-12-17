@@ -1,6 +1,7 @@
 /**
  * 客户授权的纯函数（第 48 批，D-202；界面见 components/Consent.tsx）。可单测。
  */
+import { recordedBy } from "./share-basis.ts";
 import { reconfirmReason } from "./team-matters.ts";
 import type { MatterBasis } from "../api.ts";
 
@@ -83,7 +84,7 @@ export function recordReady(r: AuthRecord, needSensitive: boolean): boolean {
  * 当前清单覆盖得了的旧版本（第 74 批 D-323）：团队共享事项曾另记一份 sp-2026-11-team（多写了同事之间同步的加密副本），
  * 范围比现在的 sp-2026-11 宽——按它记的授权视为已覆盖，不要求重新确认（与内核 noticeCovered 同一口径）。
  */
-const NOTICE_COVERS: Readonly<Record<string, readonly string[]>> = { "sp-2026-11": ["sp-2026-11-team"], "sp-2026-12": ["sp-2026-11", "sp-2026-11-team"] };
+const NOTICE_COVERS: Readonly<Record<string, readonly string[]>> = { "sp-2026-11": ["sp-2026-11-team"], "sp-2026-12": ["sp-2026-11", "sp-2026-11-team"], "sp-2026-12b": ["sp-2026-12", "sp-2026-11", "sp-2026-11-team"] };
 
 /**
  * 第 78 批：清单 sp-2026-12 新增托管智能体与专业数据库服务方。按旧清单记的授权照常覆盖模型推理（不提示重新确认），
@@ -128,7 +129,7 @@ export function authorizationRecordLine(m: { consent_status?: string; basis_comp
   const st = authorizationStatus(m);
   if (st.key !== "valid") return `客户授权：${st.label}`;
   const when = monthDay(m.basis_recorded_at);
-  const who = m.basis_recorded_by ? `${m.basis_recorded_by}记录` : when ? "记录" : "";
+  const who = m.basis_recorded_by ? `${recordedBy(m.basis_recorded_by)}` : when ? "记录" : "";
   // 第 74 批（D9 走查）：日期与记录人取自最近一次授权记录，出处同样以它为准（同事记录的授权，事项行在别的电脑上可能还是负责人那一版，原来写成“客户授权： · 某某记录”）
   const ref = m.basis_ref || m.authorization_history?.[0]?.basis_ref || "";
   // 早期事项“不需要单独授权”、没有出处也没有记录时原来只剩“客户授权：”——写状态，不留空
@@ -142,7 +143,7 @@ export function authorizationRecordLine(m: { consent_status?: string; basis_comp
  */
 export function authorizationLineWithRecorder(m: Parameters<typeof authorizationLine>[0] & { collab_scope?: string; basis_recorded_by?: string | null }): string {
   const line = authorizationLine(m);
-  return m.collab_scope === "team" && /^已取得/.test(line) && m.basis_recorded_by ? `${line} · ${m.basis_recorded_by}记录` : line;
+  return m.collab_scope === "team" && /^已取得/.test(line) && m.basis_recorded_by ? `${line} · ${recordedBy(m.basis_recorded_by)}` : line;
 }
 
 /**

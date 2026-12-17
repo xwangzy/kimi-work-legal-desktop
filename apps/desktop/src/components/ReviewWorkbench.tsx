@@ -6,6 +6,7 @@
  * 卡片文字是事项令牌形态，这里按事项令牌表还原显示（只在本机界面）；律师改写的条款按原文保存。
  * 修订稿由内核按已接受的卡在原件副本上写原生修订——有卡定位不到时整体不写，列出是哪几张，律师可跳过后再生成。
  */
+import { cardsLeftText, exportPath } from "../lib/signoff-page.ts";
 import { nav } from "../App.tsx";
 import { scrollBehavior } from "../lib/ui-prefs.ts";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
@@ -79,8 +80,6 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
   const [view, setView] = useState<"original" | "after">("original");
   // 首次载入后自动展开第一张未处理的卡（W-1）；之后由律师操作决定
   const autoOpened = useRef(false);
-  // 修订稿两版（C1 §2.2 第 6 条）：缺省对外版（只有修订，不带内部理由与规则）
-  const [audience, setAudience] = useState<"external" | "internal">("external");
   // v9.4 第 20 批（C1 §2.2 第 5、2、8 条）：批量接受的勾选与“撤回本批”、缺失卡误报驳回、意见表格式
   const [batchMode, setBatchMode] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -233,22 +232,23 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
     }
   };
 
-  const redline = async (skip: string[] = []) => {
-    if (!documentVersionId) return;
+  const redline = async (skip: string[] = []): Promise<string | null> => {
+    if (!documentVersionId) return null;
     setBusy(true);
     // 跳过冲突项再生成时，冲突提示会先收起：圆环显示在工具栏的“生成修订稿”上
     setDoing("redline");
     setMsg(null);
     try {
-      const r = await api.buildRedline(matterId, documentVersionId, { audience, ...(runFilter ? { run_id: runFilter } : {}), ...(skip.length ? { skip_card_ids: skip } : {}) });
+      const r = await api.buildRedline(matterId, documentVersionId, { ...(runFilter ? { run_id: runFilter } : {}), ...(skip.length ? { skip_card_ids: skip } : {}) });
       const noPoint = r.no_insert_point?.length ? `；${r.no_insert_point.length} 条补充条款没写明插在哪里，只在审查意见表里` : "";
       if (r.status === "applied") {
         setMsg({
           tone: "ok",
-          text: `已生成${audience === "internal" ? "内部版" : "对外版"}修订稿《${r.filename}》：${r.applied} 处修改以 Word 修订${audience === "internal" ? "和批注" : ""}写入（原件未改动）${r.skipped.length ? `；跳过 ${r.skipped.length} 项` : ""}${noPoint}${r.clean ? `；另有接受全部修订后的清洁稿《${r.clean.filename}》` : ""}。${audience === "external" ? "对外版不含内部批注；发出前请再看一遍修订署名。" : "内部版带理由与规则批注，不要直接发给对方。"}`,
+          text: `已生成修订稿《${r.filename}》：${r.applied} 处修改以 Word 修订和批注写入（原件未改动）${r.skipped.length ? `；跳过 ${r.skipped.length} 项` : ""}${noPoint}。这是内部稿，批注里有理由与规则；发给对方的版本和清洁稿，在成果页处理完修改并签发后导出。`,
           artifact: r.artifact_version_id,
         });
         onRedline?.(r.artifact_version_id);
+        return r.artifact_version_id;
       } else if (r.reason === "not_docx") {
         setMsg({ tone: "warn", text: "这份材料不是 Word 文件，不能直接写修订。可让助手把已接受的修改整理成《修订说明》。" });
       } else if (r.reason === "document_version_superseded") {
@@ -266,6 +266,20 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
       setBusy(false);
       setDoing(null);
     }
+    return null;
+  };
+
+  /** 对外版（V55 06 §5.8）：卡片全部决定完，先生成修订稿，再到导出页——处理完修改、签发、过检查才能导出。 */
+  const toExternal = async () => {
+    const left = cardsLeftText(openCount);
+    if (left) {
+      setMsg({ tone: "warn", text: left });
+      const first = firstOpenCard(cards);
+      if (first) focusCard(first);
+      return;
+    }
+    const id = msg?.artifact ?? (await redline());
+    if (id) nav(exportPath(id));
   };
 
   const exportTable = async () => {
@@ -274,7 +288,7 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
     setMsg(null);
     try {
       const r = await api.exportReviewTable(matterId, documentVersionId, { ...(runFilter ? { run_id: runFilter } : {}), format: tableFormat });
-      // 不带“查看修订稿”按钮（那是修订稿的入口）：意见表在成果里下载
+      // 不带“查看修订稿”按钮（那是修订稿的入口，打开就是成果页）：意见表在成果里下载
       setMsg({ tone: "ok", text: `已导出《${r.filename}》：${r.rows} 项意见，在成果里下载。` });
       onRedline?.(r.artifact_version_id);
     } catch (e) {
@@ -371,11 +385,6 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
   // 头部两层（V18 A5）：上层 返回 + 合同名 + 一句进度；下层 左边是立场、方法等小字，右边是操作
   const docName = documentVersionId ? (doc ? String(doc.filename).replace(/\.(docx?|wps|pdf|txt|md|rtf)$/i, "") : "") : "未关联合同的意见";
   const metaParts = [...agreementParts({ ...agreement }), ...kindCounts.map(([k, n]) => `${KIND_LABEL[k]} ${n}`), ...(otherFiles.length > 0 ? [`本次审查涉及 ${otherFiles.length + 1} 份文件`] : [])];
-  // 对外版的可见提示（C1 §2.2 第 6 条）：生成前就说清对外版里没有什么；收进版本下拉旁的 ⓘ
-  const audienceNote =
-    audience === "external"
-      ? "对外版只有修订，不带系统生成的批注、理由、规则号和底线；原件里原有的批注（如对方律师留的）照原样保留，发出前请自行决定去留"
-      : "内部版另带理由与规则批注，供所内复核，不要直接发给对方";
   // 置灰原因与“先生成”（W-2）：未处理的卡不写进修订稿；完整说法放按钮提示，旁边只留一行小字
   const redlineWhy =
     !progress || progress.total === 0 || allDecided
@@ -438,20 +447,10 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
             )}
             {documentVersionId && !readOnly && (
               <>
-                <span className="wb-audience">
-                  <Select
-                    className="select-sm"
-                    aria-label="修订稿版本：对外版只有修订，内部版另带理由与规则批注"
-                    value={audience}
-                    disabled={busy}
-                    onChange={(v) => setAudience(v === "internal" ? "internal" : "external")}
-                    options={[
-                      { value: "external", label: "对外版", hint: "只有修订，可发给对方" },
-                      { value: "internal", label: "内部版（带批注）", hint: "另带理由与规则批注，所内用" },
-                    ]}
-                  />
-                  <Tip label={audience === "external" ? "对外版里有什么" : "内部版里有什么"} text={audienceNote} />
-                </span>
+                <Tip label="修订稿说明" text="生成的是内部修订稿：修改以 Word 修订写入，批注里带理由与规则，供所内复核。发给对方的版本和清洁稿，在成果页处理完修改并签发后导出" />
+                <button className="btn-ghost btn-sm" disabled={busy || (allDecided && accepted === 0)} title={cardsLeftText(openCount) ?? "生成修订稿并打开导出页：处理完修改、签发、通过检查后导出"} onClick={() => void toExternal()}>
+                  出对外版…
+                </button>
                 {redlineWhy && <span className="wb-why muted" title={redlineWhy.full}>{redlineWhy.short}</span>}
                 <button className="btn-primary btn-sm" disabled={busy || accepted === 0} aria-busy={doing === "redline"} onClick={() => void redline()} title={redlineWhy?.full}>
                   {/* 勾选“只看本次任务”时修订稿也只含本次任务的卡（复核 C-B06）：文案写明 */}
@@ -469,7 +468,7 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
           {msg.text}
           {msg.artifact && (
             <div className="banner-actions">
-              <button className="btn-primary" onClick={onClose}>查看修订稿</button>
+              <button className="btn-primary" onClick={() => nav(`/doc/${msg.artifact}`)}>打开修订稿</button>
             </div>
           )}
           {msg.conflicts && msg.conflicts.length > 0 && (

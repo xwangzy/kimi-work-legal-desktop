@@ -28,13 +28,20 @@ const OPEN_METHODS = new Map([
   ["office.stage", "path"],
   // 第 78 批：成批导入（.zip 压缩包）
   ["materials.bundle_open", "path"],
+  // Word 导回：选中或拖进来的修改稿；先认一认是哪份稿子的（V55 C2）
+  ["imports.open", "path"],
+  ["imports.match", "path"],
 ]);
+/** 只看一眼的读取类方法：句柄不作废——认完之后同一份文件还要接着导入，不让律师再选一遍。 */
+const PEEK_METHODS = new Set(["imports.match"]);
 /** 选文件夹类方法（第 14 批）：文件夹句柄换成内核参数名。 */
 const FOLDER_METHODS = new Map([
   ["backup.configure", "dir"],
   ["onboarding.restore", "dir"],
   // 第 48 批：关联案卷文件夹（同步只带事项编号，内核按本机记下的位置读取）
   ["materials.link_folder", "path"],
+  // V55 恢复第 8 项：签发后另存到律所指定的文件夹（位置由内核按律师各自记下）
+  ["archive.set", "dir"],
   // 第 78 批：成批导入（选中或拖进来的文件夹）
   ["materials.bundle_open", "path"],
 ]);
@@ -47,12 +54,19 @@ const SAVE_METHODS = new Map([
   ["eval.save_work", "save_path"],
   ["eval.save_report", "save_path"],
   ["control_plane.audit_export", "save_path"],
+  // 本所审计记录（V55 G1a）
+  ["governance.audit_export", "save_path"],
   // 第 14 批：恢复包
   ["recovery.create_package", "path"],
   // 第 15 批 B-4：文书版式样张
   ["doc_style.sample", "save_path"],
   // 第 78 批（D-379）：通用办公的产出文件
   ["office.file", "save_path"],
+  // 对外版文书、期限表与日历文件（V55 B1a、A5）
+  ["external.export", "save_path"],
+  ["deadlines.export", "save_path"],
+  // 用时表（V55 M）：只含数值
+  ["metrics.export", "save_path"],
 ]);
 /** 渲染进程带来的一切路径类参数一律剥掉（复核 S5A-01：否则内核会按页面给的路径读写，含 UNC 网络路径引起的 SMB 外连）。 */
 const PATH_KEYS = ["path", "file", "save_path", "share_dir", "dir", "out", "target"];
@@ -86,12 +100,12 @@ function createHandleStore(now = () => Date.now()) {
       return handle;
     },
     /** 取出并作废；类型不符或过期返回 null。 */
-    take(handle, kind) {
+    take(handle, kind, keep = false) {
       sweep();
       if (typeof handle !== "string" || !/^[0-9a-f]{32}$/.test(handle)) return null;
       const v = map.get(handle);
       if (!v || v.kind !== kind) return null;
-      map.delete(handle);
+      if (!keep) map.delete(handle);
       return v.path;
     },
     size: () => map.size,
@@ -155,7 +169,7 @@ function resolveFileParams(method, params, store) {
   delete p.save_handle;
   const openKey = OPEN_METHODS.get(method);
   if (openKey && p.file_handle !== undefined) {
-    const src = store.take(p.file_handle, "open");
+    const src = store.take(p.file_handle, "open", PEEK_METHODS.has(method));
     if (!src) return { error: { code: "validation", message: "所选文件已失效，请重新选择" } };
     p[openKey] = src;
     if (openKey === "path") {

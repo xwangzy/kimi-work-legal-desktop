@@ -500,7 +500,7 @@ test("接线：两处新建表单都有“谁能看到”（完整弹窗在“�
   const k = nm.indexOf("更多设置（事件时点");
   assert.ok(i > 0 && j > i && k > j, "顺序：怎么处理 → 谁能看到 → 更多设置");
   assert.match(nm, /\.\.\.sc\.submit,/, "一个事务里建事项、加人（matters.create 带 collab_scope 与 members）");
-  assert.match(nm, /<div className="modal-actions modal-actions-sticky nm-actions">\s*\{err && <div className="banner banner-red" role="alert">\{err\}<\/div>\}/);
+  assert.match(nm, /<div className="modal-actions modal-actions-sticky nm-actions">\s*\{err && <div className="banner banner-red" role="alert">\{err\}(?:\{escrowBlocked && <EscrowGo onGo=\{onClose\} \/>\})?<\/div>\}/); // V55：恢复份额没分发被拒时，错误条里跟着“去处理”入口
   assert.match(css0(), /\.modal:has\(\.nm-actions\) > \.modal-head \{ position: sticky; top: 0;/, "实拍：滚动时标题栏留在顶上");
   assert.match(nm, /initial\?: \{ title\?: string; stance\?: string; confidentiality\?: string; scope\?: CollabScope; members\?: string\[\]; basis\?: ShareBasisDraft \}/, "第 74 批：连同共享依据");
   const mp = code("components/MatterPlace.tsx");
@@ -524,10 +524,9 @@ test("接线：事项页胶囊、常驻“事项成员”标签、“⋯ → 和
   assert.match(mh, /\{team && onMembers && <TeamPill view=\{team\.view\} failed=\{!!team\.error\} onMembers=\{onMembers\} \/>\}/);
   const mt = code("pages/Matter.tsx");
   assert.match(mt, /team=\{teamShared && !removedMe \? \{ view: members, error: membersErr \} : null\}/);
-  // 设计评分第一轮 T5 / 跨页 10：团队共享事项“事项成员”常驻为标签，“⋯”里不再重复
-  assert.match(mt, /\.\.\.\(teamShared && !removedMe \? \(\[\["members", "事项成员"\]\] as \[Tab, string\]\[\]\) : \[\]\),/);
-  assert.doesNotMatch(mt, /<span className="menu-label">事项成员<\/span>/);
-  assert.doesNotMatch(mt, /members: "事项成员"/);
+  // V55 06 §2：“事项成员”收进“更多”，成员头像常驻在右上角（点开就是“事项成员”）
+  assert.match(mt, /\.\.\.\(teamShared && !removedMe \? \[\["members", "事项成员"\]\] : \[\]\),/);
+  assert.match(mt, /className="matter-faces" aria-label=\{`事项成员：/);
   assert.match(mt, /<AddColleaguesDialog\s+mode="share"/);
   // 材料区说明：团队共享事项写明也会同步给加进来的同事
   assert.match(mt, /sharedNote=\{sharedMaterialNote\(teamShared\)\}/);
@@ -669,10 +668,10 @@ test("端到端验收 P3-2～P3-4：已申请等确认不再给“去申请 →�
   const mt = code("pages/Matter.tsx");
   // 第 74 批（D-320）：负责人已删除（ownerDeleted）与被移出同样转只读
   assert.match(mt, /const viewOnly = !removedMe && !ownerDeleted && \(matter\.can_write === false \|\| \(matter\.can_write === undefined && matter\.my_role === "viewer"\)\);\s*const locked = closed \|\| viewOnly \|\| removedMe \|\| ownerDeleted;/);
-  assert.match(mt, /\{!locked && \(\s*<button className="btn-ghost" aria-expanded=\{composerOpen/);
+  assert.match(mt, /\{!locked && \(\s*<button className="btn-ghost" aria-expanded=\{composing\}/);
   assert.match(mt, /\{matView === "list" && !locked && \(\s*<MaterialPicker/);
   assert.match(mt, /readOnly=\{locked\} disabled=\{busy\} onChanged=\{reload\}/);
-  assert.match(mt, /你在这个事项里是“只看”：可以看材料、AI 记录和成果，不能加材料、发起任务或改动。/);
+  assert.match(mt, /你在这个事项里是“只看”：可以看材料、争点、期限、记录和成果，不能加材料、发起任务或改动。/);
   // 上手第 2 步（第 75 批悬浮浮标）：按空间如实说
   const base = { own_matters: 1, materials: 0, runs: 0, deliverables: 0, latest_matter_id: null, latest_run: null };
   assert.match(onboardSteps(base, "team_member")[1]!.body, /团队共享事项的材料会同步给同事/);
@@ -991,7 +990,7 @@ test("11c 第三轮：只读事项概览不留伪操作；材料表窄宽度不�
   assert.match(mt, /<MatterBoard\s+matter=\{matter\}\s+runs=\{runs\}\s+docs=\{docs\}\s+readOnly=\{locked\}/);
   const bd = code("pages/Boards.tsx");
   assert.match(bd, /const readOnly = lockedHere \|\| \(matter\.lifecycle \?\? "active"\) !== "active" \|\| !!matter\.is_sample;/);
-  assert.match(bd, /\{!readOnly && \(\s*<button className="btn-link" onClick=\{\(\) => nav\(`\/reminders\/new\//, "填期限");
+  assert.match(bd, /\{!readOnly && onDeadlines && \(\s*<button className="btn-link" onClick=\{onDeadlines\}>/, "去登记期限");
   const ov = code("components/MatterOverview.tsx");
   assert.match(ov, /\{readOnly \? \(\s*<div className="stage-ro">/, "阶段只写当前值，不摆可点的阶段条");
   assert.match(ov, /\{!matter\.event_date && !readOnly && <span className="muted">/);

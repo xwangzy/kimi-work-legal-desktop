@@ -29,6 +29,8 @@ export const NO_SEAT_TEXT = "你还没有分配到 AI 使用名额，同事之�
 export const NO_SEAT_CONFIRMED_TEXT = "这台电脑已经管理员确认；但你还没有分配到 AI 使用名额，同事之间同步暂时用不了：请找管理员在“设置 → 团队”里分配。";
 /** 第 73 批（验收 P2-2）：负责人已把我移出这个事项（本机如实得知）。 */
 export const REMOVED_ME_TEXT = "负责人已把你移出这个事项：之后同事的改动你不会再收到，你的改动也不会再同步给同事；你电脑上已有的内容保留，只能查看。";
+/** 有风控负责人的所：移出只封存，清除要先由风控允许。 */
+export const REMOVED_SEALED_TEXT = "这台电脑上的这份副本已封存，现在还不能移除。需要移除的，请本所风控负责人在网页控制台“本所治理”里允许；允许后这台电脑下次联网就可以移除。";
 /**
  * 被移出的成员“从我的电脑移除”（第二轮复评 T13，内核 matters.remove_local_copy）：确认框要写清的三件事。纯函数。
  * 第 74 批（D-320）：ownerDeleted = 负责人已删除这个事项（中软上的副本已删）——第二条换成如实的一句。
@@ -37,12 +39,12 @@ export function removeLocalCopyLines(ownerDeleted = false): string[] {
   // 11d：句子写短，靠 text-wrap: pretty 折行，不手动断行
   return [
     "这台电脑上这个事项的全部内容（材料、代号对照、审查意见、事实、成果）都会删除，无法恢复。",
-    ownerDeleted ? "负责人已删除这个事项，中软上的加密副本也已删除（7 天内彻底清除）；其他同事电脑上的副本由他们自己处理。" : "负责人和其他同事电脑上的这个事项、中软那里的加密副本都不受影响。",
+    ownerDeleted ? "负责人已删除这个事项，中软上的加密副本也已删除（7 天内清除，备份里的旧副本再过 14 天内清除）；其他同事电脑上的副本由他们自己处理。" : "负责人和其他同事电脑上的这个事项、中软那里的加密副本都不受影响。",
     "删除后生成删除回执；法律保全中的事项不能删除。",
   ];
 }
 /** 第 74 批（D-320；D-330）：负责人已删除这个团队共享事项（本机核验过负责人签名的删除声明；事项页一条说明，旁边“从我的电脑移除…”）。 */
-export const OWNER_DELETED_TEXT = "负责人已删除这个事项：中软上的加密副本已删除（7 天内彻底清除），之后不会再和同事同步；你电脑上已有的内容保留，只能查看。";
+export const OWNER_DELETED_TEXT = "负责人已删除这个事项：中软上的加密副本已删除（7 天内清除，备份里的旧副本再过 14 天内清除），之后不会再和同事同步；你电脑上已有的内容保留，只能查看。";
 /**
  * 第 74 批（D-330 第 2 条）：中软说这个事项已删除，但没有负责人签名的删除声明（或核验不过）——不是负责人删的，原因未确认。
  * 事项照常可用、不转只读、不引导删本机副本；同步自动重试（中软可在 7 天内恢复）。
@@ -99,6 +101,13 @@ export interface ScopeAvailability {
   reason: string | null;
   /** 原因是这台电脑还没经团队确认：给“去申请 →”（设置 → 团队）。 */
   apply: boolean;
+  /** 本所规定新建一律为团队事项：“只有我”不能选。 */
+  must?: boolean;
+}
+/** 本所规定新建一律为团队事项时，把“只有我”去掉；客户要求不上云的照旧只在本机。纯函数。 */
+export function withTeamOnly(a: ScopeAvailability, teamOnly: boolean, level: string): ScopeAvailability {
+  if (!teamOnly || !a.show || level === "strict") return a;
+  return { ...a, must: true, reason: a.team ? null : `本所规定新建事项一律为团队事项。${a.reason ?? ""}` };
 }
 
 /**
@@ -601,7 +610,7 @@ export function localOnlyBlocked(m: { collab_scope?: string | null }): { short: 
 const TEAM_FLOWS_FALLBACK: readonly { key: string; label: string; text: string; when?: string }[] = [
   { key: "colleagues", label: "同事电脑", text: "经加密同步到事项成员的电脑；他们电脑上也有材料与成果" },
   // 第 74 批（D-323）：中软在这里是“同事之间同步的服务方”，不是 AI 次处理者
-  { key: "zr_relay", label: "中软", text: "同事之间同步的服务方：保存加密副本，打不开内容；负责人删除事项后 7 天内彻底清除" },
+  { key: "zr_relay", label: "中软", text: "同事之间同步的服务方：保存加密副本，打不开内容；负责人删除事项后 7 天内清除，备份里的旧副本再过 14 天内清除" },
 ];
 
 /** 同事电脑那一条的人数：内核给 count 用 count；否则从“本所同事 n 人”读；“之后加进来的同事”= 0；都没有为 null。纯函数。 */
@@ -661,8 +670,8 @@ export function flowWhen(f: { key: string; when?: string }): "on_ai_use" | "on_t
  */
 export function aiRoleOf(role: string, teamSection: boolean): string {
   if (!teamSection) return role;
-  // 第 74 批：中软那一段的新说法“负责人删除事项后 7 天内彻底清除”（D-330；旧说法“删除事项时一并删除”）同属同步副本，一并去掉
-  const kept = role.split("；").filter((seg) => !/同事之间同步|加密副本|删除事项时一并删除|删除事项后 7 天内彻底清除/.test(seg));
+  // 第 74 批：中软那一段的新说法“负责人删除事项后 7 天内清除”（D-330；旧说法“删除事项时一并删除”）同属同步副本，一并去掉
+  const kept = role.split("；").filter((seg) => !/同事之间同步|加密副本|删除事项时一并删除|删除事项后 7 天内/.test(seg));
   return kept.length > 0 ? kept.join("；") : role;
 }
 
@@ -787,8 +796,8 @@ const FALLBACK_REASON_TEXT: Readonly<Record<string, string>> = {
   unrecognized_newer: "本所规则比这台电脑上的软件新，暂按最严规则运行：请更新软件",
 };
 
-/** 开通弹窗里“服务方存的加密副本”那一条（第 74 批，D-320 / D-330：负责人删除团队共享事项后 7 天内彻底清除；关闭同步不删）。 */
-export const RELAY_COPY_RETENTION_TEXT = "服务方存的加密副本在负责人删除团队共享事项后 7 天内彻底清除；关闭同步不删已存的副本。";
+/** 开通弹窗里“服务方存的加密副本”那一条（第 74 批，D-320 / D-330：负责人删除团队共享事项后 7 天内清除；关闭同步不删）。 */
+export const RELAY_COPY_RETENTION_TEXT = "服务方存的加密副本在负责人删除团队共享事项后 7 天内清除，备份里的旧副本再过 14 天内清除；关闭同步不删已存的副本。访问日志里只有随机事项编号，保留 190 天。";
 
 /**
  * 开通弹窗的后果（A5 §5.2）。threshold > 1 时补一句还需另一位管理员；signsPending = 我是第二位、确认后即生效。纯函数。
@@ -864,6 +873,7 @@ export function relaxationText(r: string): string {
   if (k === "l3a_standard_model") return "敏感事项可以用通用 AI 服务（全部化名）";
   if (k === "support_upload") return "律师可以把问题报告直接发给客服（每次确认；保存 7 天）";
   if (k === "share_relay") return "同事之间可以经中软同步团队事项（加密，中软打不开）";
+  if (k === "dictation") return "律师可以用电脑系统自带的听写（语音由操作系统处理，不经过中软）";
   if (k === "connector") return `登记律所系统接入：${v}`;
   return r;
 }

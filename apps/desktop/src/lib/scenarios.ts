@@ -838,23 +838,23 @@ export const SCENARIOS: ScenarioCard[] = [
     intents: [["核对", "引用"], ["核验", "引用"], ["引用", "法条"], ["法条", "有效", "这份"], ["现行有效", "这份"], ["现行有效", "文书"], ["现行有效", "代理词"], ["现行有效", "起诉状"], ["文稿", "体检"]],
   },
   {
-    // 第 28 批：在原件上改（修订稿 + 清洁稿）。此前“按我的意见改这份 Word”没有入口——自由描述时助手按合同审查做，只出风险卡与表格
+    // 第 28 批：在原件上改（修订稿 + 修改对照表）。此前“按我的意见改这份 Word”没有入口——自由描述时助手按合同审查做，只出风险卡与表格
     id: "doc-revise",
     line: "transactional",
     general: true,
     title: "按你的意见修改文书",
     gives: "要修改的 Word 文书（.docx）；修改意见写在下面",
-    gets: ["修订稿.docx（修订痕迹）", "清洁稿.docx", "修改对照表.docx（附件）"],
+    gets: ["修订稿.docx（修订痕迹）", "修改对照表.docx（附件）"],
     scenario: "a1.agent_task",
     skill: "doc-revise",
     verb: "开始修改",
-    goal: "修改范围：{scope}。请按以下意见直接在原文上修改这份文书，给我修订稿和清洁稿：{opinion}",
+    goal: "修改范围：{scope}。请按以下意见直接在原文上修改这份文书，给我修订稿：{opinion}",
     fields: [
       { key: "opinion", label: "修改意见", kind: "long", placeholder: "例如：付款改为 3-4-3 分期；验收期改为 15 个工作日；争议解决改为我方所在地法院", required: true, help: "一处一条；你没提的风险只提示、不擅自改" },
       { key: "scope", label: "修改范围", kind: "select", options: ["只改意见点到的条款", "连带调整定义与互相引用的条款"] },
     ],
     minMaterials: 1,
-    steps: ["把你的意见拆成逐处修改（含定义、互引）", "在原件副本上逐处修改，保留原版式、编号与表格", "生成带修订痕迹的修订稿和接受全部修订的清洁稿", "按实际修改生成对照表；你没提的风险只提示"],
+    steps: ["把你的意见拆成逐处修改（含定义、互引）", "在原件副本上逐处修改，保留原版式、编号与表格", "生成带修订痕迹的修订稿；清洁稿和发对方的版本，你签发后导出", "按实际修改生成对照表；你没提的风险只提示"],
     intents: [["修改", "合同"], ["修改", "这份"], ["修订稿"], ["清洁稿"], ["清洁版"], ["修订痕迹"], ["按", "意见", "修改"], ["帮我", "改"]],
     // 第 34 批路由体检：“对方改了几处，帮我看看改了什么”是审对方的回稿，不是我方改文书
     // 第 35 批真实走查（N3）：“审查……出一份审查意见书，并给出建议的修改条款”被引到这里——要的是审查成果里的修改建议，不是我方改原件
@@ -892,7 +892,7 @@ export const SCENARIOS: ScenarioCard[] = [
     line: "transactional",
     title: "审合同",
     gives: "一份合同（Word 最佳）",
-    gets: ["审查意见书（内部稿）.docx", "逐条审查意见（审查工作台）", "问题清单.xlsx（附件）", "建议修订稿与清洁稿（可选）"],
+    gets: ["审查意见书（内部稿）.docx", "逐条审查意见（审查工作台）", "问题清单.xlsx（附件）", "建议修订稿（可选）"],
     scenario: "a1.agent_task",
     skill: "contract-review",
     verb: "开始审查",
@@ -1136,7 +1136,7 @@ export const SCENARIOS: ScenarioCard[] = [
     line: "inhouse",
     title: "合同审核",
     gives: "一份合同（Word 最佳）",
-    gets: ["审查意见书（内部稿）.docx", "逐条审核意见（审查工作台）", "问题清单.xlsx（附件）", "建议修订稿与清洁稿（可选）"],
+    gets: ["审查意见书（内部稿）.docx", "逐条审核意见（审查工作台）", "问题清单.xlsx（附件）", "建议修订稿（可选）"],
     scenario: "a1.agent_task",
     skill: "contract-review",
     verb: "开始审核",
@@ -1838,7 +1838,7 @@ export function sampleBannerText(m: { stance?: string | null } | null | undefine
 /**
  * 开始面板默认勾哪些材料。documents 按导入时间新的在前（matters.get：ORDER BY created_at DESC）。
  * V14 第 39 批真实走查 T2R2：针对一份文书的方法原写“只预选最近一份 Word”，却把列表反过来取，勾上的是最早那份——
- * 律师在成果页点“作为底稿继续修改”后，开始面板勾的是原件而不是刚加进来的上一轮清洁稿，直接开始就在原件上改了第二轮。
+ * 律师在成果页点“作为底稿继续修改”后，开始面板勾的是原件而不是刚加进来的上一轮稿子，直接开始就在原件上改了第二轮。
  */
 export function preselectDocs(card: Pick<ScenarioCard, "minMaterials" | "scenario" | "skill">, all: readonly { document_version_id: string; filename: string; supersedes?: string | null }[]): string[] {
   // 第 71 批（主 Agent 拍板）：不需要材料也能做的卡（minMaterials 0）仍一份不预选——没勾 = 助手按需读取本事项全部材料（D-183），
@@ -1858,6 +1858,28 @@ export function preselectDocs(card: Pick<ScenarioCard, "minMaterials" | "scenari
     return word ? [word.document_version_id] : docs.slice(0, 1).map((d) => d.document_version_id);
   }
   return docs.map((d) => d.document_version_id);
+}
+
+/** 各方法通常离不开的材料，按文件名认（V55 N-8：尽调没勾上同事项的增资协议与条款清单，报告只能写“本次未读取”，建议落不到条款号）。 */
+const RELATED_DOCS: Record<string, RegExp> = {
+  "due-diligence": /增资|投资(?:协议|意向|条款)|股权|股东|条款清单|审计|财务|章程|重大(?:合同|诉讼)|(?:采购|销售|借款|担保|租赁|许可)(?:合同|协议)|关联(?:交易|方)|知识产权|专利|商标|劳动|员工|诉讼|处罚|尽调清单|资料清单/,
+  "appeal-draft": /判决|裁定|笔录|鉴定|上诉/,
+  "defense-draft": /起诉状|应诉|举证通知|传票|证据/,
+  "cross-exam-opinion": /证据|举证|笔录/,
+  "agency-statement": /判决|笔录|起诉状|答辩|证据|质证/,
+  "labor-arbitration-draft": /仲裁申请|受理|解除|劳动合同|手册|考勤|工资/,
+  "enforcement-application": /判决|调解书|裁定|裁决|生效|还款/,
+  "contract-review": /补充协议|附件|主合同|框架协议|报价|技术(?:协议|要求|规格)|订单|工作说明|\bSOW\b|验收标准|保密协议|往来邮件|谈判/i,
+};
+/**
+ * 勾了一部分材料、同事项里还有这类任务通常用得上的没勾：列出来让律师决定，不替律师勾（勾选就是边界，D-183）。
+ * 一份都没勾 = 可读全部，不提醒；旧版本不提醒。纯函数。
+ */
+export function relatedUnpicked<T extends { document_version_id: string; filename: string; supersedes?: string | null }>(card: Pick<ScenarioCard, "skill">, all: readonly T[], picked: readonly string[]): T[] {
+  const re = card.skill ? RELATED_DOCS[card.skill] : undefined;
+  if (!re || picked.length === 0) return [];
+  const old = new Set(all.map((d) => d.supersedes).filter((x): x is string => typeof x === "string" && x.length > 0));
+  return all.filter((d) => !picked.includes(d.document_version_id) && !old.has(d.document_version_id) && re.test(d.filename));
 }
 
 /**

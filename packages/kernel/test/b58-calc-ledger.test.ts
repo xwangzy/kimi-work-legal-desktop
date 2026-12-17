@@ -499,6 +499,11 @@ test("经本机端点：违约金基数、待核日期、调减参照一次调�
     assert.equal(qc?.ok ?? qc?.issues?.length === 0, true, JSON.stringify(qc).slice(0, 800));
     assert.equal(otBack[0]!.formulas?.L3, "MAX(0,J3-K3)");
     recompute(otBack);
+    // V55：证据目录的案号、提交人写在证据行上面的，挪到表尾；别的表不动
+    const cat = await call("xlsx.render_table", { title: "证据目录-测试", sheets: [{ name: "证据目录", columns: ["证据编号", "证据名称", "证明目的"], rows: [["案号", "测劳人仲字第1号", ""], ["提交人", "甲公司", ""], ["证据一", "劳动合同", "证明双方存在劳动关系"]] }, { name: "对照", columns: ["项目", "内容"], rows: [["案号", "测劳人仲字第1号"]] }] }, 5);
+    assert.equal(cat.result?.isError, false, JSON.stringify(cat).slice(0, 600));
+    const cr = tk.kernel.db.get<{ storage_uri: string }>(`SELECT storage_uri FROM artifact_versions WHERE artifact_version_id = ?`, [cat.result.structuredContent.artifact_version_id]);
+    assert.deepEqual(readCreatedXlsx(tk.kernel.blobs.read(cr!.storage_uri))![0]!.rows.map((r) => r[0]), ["证据编号", "证据一", "案号", "提交人"]);
     const bad = await call("xlsx.render_table", { title: "x", sheets: [], computed: [{ tool: "calc.labor", params: { kind: "unlawful" } }] }, 4);
     assert.equal(bad.result?.isError, true);
   } finally {
@@ -521,4 +526,16 @@ test("口径前提：写了 premise 的在汇总表单列一行；没有提示�
   assert.deepEqual(row("口径前提"), ["口径前提", "超期修复属卖方原因，质保金顺延 29 日", "—"]);
   assert.equal(row("需要留意"), undefined, "两个口径都没有提示时不出这一行");
   assert.ok(row("本表录入的付款合计（元）"), "已付款合计改名，免得读成案件全部已付款");
+});
+
+test("加班费算 24 个月：分类合计与应付合计差几角的，口径里写明差多少、以应付为准", () => {
+  const months = Array.from({ length: 24 }, (_, i) => ({ month: `${2024 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}`, base_yuan: 4_311, workday_hours: 27, restday_hours: 7, holiday_hours: 3 }));
+  const r = calcOvertime({ kind: "overtime", months });
+  const byClass = Math.round(r.months.reduce((n, m) => n + m.workday_pay_yuan + m.restday_pay_yuan + m.holiday_pay_yuan, 0) * 100) / 100;
+  const gap = Math.round(Math.abs(byClass - r.due_total_yuan) * 100) / 100;
+  const line = r.assumptions.find((a) => a.startsWith("当月应付"))!;
+  if (gap >= 0.01) assert.ok(line.includes(`相差 ${gap.toFixed(2)} 元`), line);
+  assert.match(line, /以当月应付为准/);
+  const one = calcOvertime({ kind: "overtime", months: [{ month: "2026-03", base_yuan: 8_700, workday_hours: 20 }] });
+  assert.ok(!one.assumptions.some((a) => a.includes("相差")));
 });

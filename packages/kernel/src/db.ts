@@ -37,15 +37,22 @@ export class KernelDb {
     this.db.pragma("secure_delete = ON");
   }
 
-  migrate(migrationsDir?: string): void {
+  /** 已跑过的与还没跑的迁移（按文件名排序）。 */
+  pendingMigrations(migrationsDir?: string): { dir: string; files: string[]; applied: string[]; pending: string[] } {
     // ESM 直跑（Node ≥ 26 类型剥离）取包内目录；CJS 制品（esbuild）取制品旁目录
     const here = typeof __dirname !== "undefined" ? __dirname : fileURLToPath(new URL(".", import.meta.url));
     const dir = migrationsDir ?? join(here, "migrations");
     this.db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at text NOT NULL)`);
-    const applied = new Set(this.all<{ name: string }>(`SELECT name FROM schema_migrations`, []).map((r) => r.name));
+    const applied = this.all<{ name: string }>(`SELECT name FROM schema_migrations ORDER BY name`, []).map((r) => r.name);
     const files = readdirSync(dir)
       .filter((f) => f.endsWith(".sql"))
       .sort();
+    return { dir, files, applied, pending: files.filter((f) => !applied.includes(f)) };
+  }
+
+  migrate(migrationsDir?: string): void {
+    const { dir, files, applied: done } = this.pendingMigrations(migrationsDir);
+    const applied = new Set(done);
     for (const f of files) {
       if (applied.has(f)) continue;
       const sql = readFileSync(join(dir, f), "utf8");
@@ -72,9 +79,17 @@ export class KernelDb {
         }
         continue;
       }
-      // 早期迁移脚本自带 BEGIN/COMMIT（不重建表、不关外键）
-      this.db.exec(sql);
-      this.run(`INSERT OR IGNORE INTO schema_migrations (name, applied_at) VALUES (?, ?)`, [f, new Date().toISOString()]);
+      // 早期迁移脚本自带 BEGIN/COMMIT（不重建表、不关外键）；没带的由这里包起来——中途断电时整份不生效，下次启动从头再来，不会卡在“表已存在”
+      const own = /^\s*BEGIN\b/im.test(sql);
+      const note = (): unknown => this.run(`INSERT OR IGNORE INTO schema_migrations (name, applied_at) VALUES (?, ?)`, [f, new Date().toISOString()]);
+      if (own) {
+        this.db.exec(sql);
+        note();
+      } else
+        this.tx(() => {
+          this.db.exec(sql);
+          note();
+        });
     }
     // 每次启动都检查外键完整性（复审 R-16）：有违例即拒绝启动，不带着坏数据运行
     const violations = this.db.pragma("foreign_key_check") as unknown[];
@@ -116,7 +131,32 @@ export class KernelDb {
 
   /** 事务：只包同步代码段（模型调用等异步动作不得放在事务内）。 */
   tx<T>(fn: () => T): T {
-    return this.db.transaction(fn)();
+    const mark = this.after.length;
+    this.depth++;
+    let out: T;
+    try {
+      out = this.db.transaction(fn)();
+    } catch (e) {
+      // 这一层回滚了：这一层里登记的事一件也不做
+      this.after.length = mark;
+      throw e;
+    } finally {
+      this.depth--;
+    }
+    if (this.depth === 0) for (const f of this.after.splice(0)) f();
+    return out;
+  }
+
+  private depth = 0;
+  private readonly after: (() => void)[] = [];
+
+  /**
+   * 事务提交成功之后才做的事（删文件这类回滚不了的动作）；不在事务里就马上做。
+   * 例外不得抛出：这时数据已经落库。
+   */
+  afterCommit(fn: () => void): void {
+    if (this.depth === 0) fn();
+    else this.after.push(fn);
   }
 
   /**

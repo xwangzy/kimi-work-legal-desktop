@@ -34,12 +34,16 @@ export const EVENTS = {
   CHILD_STDERR_UNSTRUCTURED: { level: "debug", fields: { proc: PROCS, lines: "int" } },
 
   // —— 内核 ——
+  /** V55 后台读材料：一份读完 / 没读成（只记用时与原因类别）。 */
+  KERNEL_MATERIAL_READ: { level: "info", fields: { outcome: ["done", "failed"], ms: "ms", "reason?": "ident" } },
   KERNEL_INDEX_EXCLUDE: { level: "info", fields: { outcome: ["done", "failed", "not_applicable"] } },
   KERNEL_STARTED: { level: "info", fields: { engine: ["kap", "sdk"], at_rest: ["required", "on", "off"], control_plane: ["dev", "configured"] } },
   // 第 72 批（A1 S7）：ms = close() 用时（换账号、激活后重启都经过这里；原来偶发等满主进程 8 秒强杀）
   KERNEL_CLOSED: { level: "info", fields: { "ms?": "ms" } },
   // 第 72 批（A1 §2.4 T1）：内核启动各阶段耗时（init_wait = 进程启动到 createKernel，含装载与等 kernel.init；其余为上一阶段结束起算）
   KERNEL_BOOT_PHASE: { level: "info", fields: { phase: ["init_wait", "db_open_migrate", "lawdb", "skills", "identity_device", "endpoints", "ready"], ms: "ms", onboarding: "bool" } },
+  /** 升级前自动留了一份账本（V55）；放不下时记 no_space，不拦升级。 */
+  KERNEL_PRE_UPGRADE_COPY: { level: "info", fields: { result: ["kept", "no_space", "copy_failed"], bytes: "int" } },
   KERNEL_SKILLS_UNAVAILABLE: { level: "warn", fields: {} },
   KERNEL_RECOVERY_REJECTED: { level: "warn", fields: {} },
   /** 正式安装包里的开发内容签名公钥（复核 A-14 余项）：随包公钥是开发公钥即拒载；content_keys 里的开发公钥剔除并记把数。 */
@@ -131,10 +135,15 @@ export const EVENTS = {
   // 第 74 批 FX4：foreign = 本机库里状态未结束、但是同事电脑上发起的任务条数（不恢复，只读）
   KERNEL_RUNS_RECOVERED: { level: "warn", fields: { count: "int", parked: "bool", "foreign?": "int" } },
   KERNEL_CHECKPOINT_FAILED: { level: "warn", fields: { ...ERR } },
+  KERNEL_EDIT_RUN_FAILED: { level: "warn", fields: { ...ERR } },
+  KERNEL_REVIEW_REQUESTS_FAILED: { level: "warn", fields: { ...ERR } },
+  KERNEL_DRAFT_COMMIT_FAILED: { level: "warn", fields: { ...ERR } },
   KERNEL_SYNC_TIMER_FAILED: { level: "warn", fields: { ...ERR } },
   KERNEL_REMINDER_TICK_FAILED: { level: "warn", fields: { ...ERR } },
   // 第 74 批 FX9（M6）：同步后检查“等你复核 / 被退回”通知失败（只记错误码，不记成果与人名）
   KERNEL_REVIEW_NOTICE_FAILED: { level: "warn", fields: { ...ERR } },
+  // V55：交成员链时中继逐行丢弃的条数（核不过的事件；只记条数，不记事项与成员）
+  KERNEL_RELAY_CHAIN_REJECTED: { level: "warn", fields: { count: "int" } },
   KERNEL_RELAY_PUSH_FAILED: { level: "warn", fields: { ...ERR } },
   // 第 74 批（D-320）：负责人删除事项后，中软上的副本有了删除结果（只记结果种类，不记事项编号）；补发回执失败另记
   KERNEL_RELAY_REMOTE_DELETE: { level: "info", fields: { outcome: ["deleted", "absent", "not_controller", "pending"] } },
@@ -223,6 +232,9 @@ export const EVENTS = {
   MAIN_RUNTIME_PROBLEM: { level: "error", fields: { count: "int", stage: ["startup", "background"] } },
   // 第 64 批：随包运行时摘要核对完成（scope：gate = 出站闸门闭包先核完即放行闸门；all = 全部文件）；ms 自主进程开始核对算起
   MAIN_RUNTIME_VERIFIED: { level: "info", fields: { scope: ["gate", "all"], files: "int", ms: "ms" } },
+  /** 恢复份额工具（V55 G0⑤）：窗口没打开、哪一步没做成；不记原因文字。 */
+  MAIN_ESCROW_WINDOW_FAILED: { level: "error", fields: ERR },
+  MAIN_ESCROW_STEP_FAILED: { level: "warn", fields: { op: "ident" } },
   MAIN_SMOKE_FAILED: { level: "error", fields: { reason: "ident" } },
   MAIN_SAVE_FAILED: { level: "warn", fields: { ...ERR } },
   // v9.4 第 21 批：用系统默认程序打开刚保存的成果失败

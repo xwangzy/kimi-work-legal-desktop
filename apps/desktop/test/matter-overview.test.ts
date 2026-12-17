@@ -41,11 +41,14 @@ test("待办说法：推出的待办写清谁做；手工待办只写填了的",
   assert.equal(todoMeta({ assignee_kind: "ai", assignee_name: null, reviewer_name: null }), "AI做");
 });
 
-test("事项页：输入框不常驻（标题行“发起任务”展开）；“任务”改名“AI 记录”；概览有阶段条与待办", () => {
+test("事项页：常驻一行输入框，要多选几样再从“发起任务”展开（V55 恢复第 3 项，两者不同时出现）；“任务”改名“记录”；概览有阶段条与待办", () => {
   const m = src("pages/Matter.tsx");
   assert.ok(m.includes("发起任务"));
-  assert.ok(/\(composerOpen \|\| !!value\.goal\.trim\(\)\) && <div className="matter-composer/.test(m), "没展开且没写字时不渲染输入框");
-  assert.ok(m.includes("`AI 记录（${runs.length}）`"));
+  assert.match(m, /const composing = composerOpen \|\| !!value\.goal\.trim\(\);\s*const asking = !locked && !composing;/);
+  assert.match(m, /\{!locked && composing && <div className="matter-composer/, "没展开且没写字时不渲染大的输入框");
+  assert.match(m, /\{asking && \(\s*<MatterAsk/);
+  assert.ok(m.includes("`记录（${runs.length}）`"));
+  assert.ok(!m.includes("AI 记录"));
   assert.ok(!m.includes("`任务（${runs.length}）`"));
   const b = src("pages/Boards.tsx");
   assert.ok(b.includes("<StageStrip") && b.includes("<MatterTodos"));
@@ -65,7 +68,7 @@ test("复核页：按事件时点核对的引用单列一组，须勾选；勾�
   assert.deepEqual(citationChecklist(n, { cases: false, outside: false, unchecked: false, timing: true }), { citations_event_time_checked: true });
   const kernel = readFileSync(new URL("../../../packages/kernel/src/services/artifact-citations.ts", import.meta.url), "utf8");
   assert.ok(kernel.includes('CITATIONS_EVENT_TIME_CHECK_KEY = "citations_event_time_checked"'));
-  assert.ok(src("pages/Review.tsx").includes("已按事件时点和地域核对上面的引用"));
+  assert.ok(src("components/SignChecks.tsx").includes("已按事件时点和地域核对上面的引用"));
 });
 
 test("期限提醒：从事项导入关键日期与待办期限（分析截止日、过去的、已设过的不列）；过期的分组收起；常用期间", async () => {

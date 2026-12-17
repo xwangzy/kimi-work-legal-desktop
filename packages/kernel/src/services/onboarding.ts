@@ -36,7 +36,7 @@ import {
   validDisplayName,
   type FirmBundle,
 } from "@zr-legal/firm-trust";
-import { DomainError } from "@zr-legal/domain";
+import { DomainError, FaultCode } from "@zr-legal/domain";
 import { slog } from "@zr-legal/safe-log";
 import { activationFilePath, PENDING_WORKSPACE_SLUG, type ActivationFile, type KernelConfig } from "../config.ts";
 import { configureSecretSealing, generateJoinDeviceKeys, getFirmRootPrivateKey, keysDirOf, readSecretFile, writeStagedSecret, type FirmIdentityRow } from "../devices.ts";
@@ -151,7 +151,7 @@ async function cpPost(
   body: unknown,
   method: "POST" | "GET" = "POST",
   headers: Record<string, string> = {},
-): Promise<{ ok: true; json: Record<string, any> } | { ok: false; code: string; message?: string; min_version?: string; retry_after_s?: number; hold?: { reason: string; sms_available: boolean; phone_masked: string | null }; devices?: unknown[]; device_limit?: number; limit_kind?: "signed_in" | "registered" }> {
+): Promise<{ ok: true; json: Record<string, any> } | { ok: false; code: string; message?: string; min_version?: string; retry_after_s?: number; hold?: { reason: string; sms_available: boolean; phone_masked: string | null; confirm_code: string | null }; devices?: unknown[]; device_limit?: number; limit_kind?: "signed_in" | "registered" }> {
   const r = await relay({ method, path, headers, body: method === "GET" ? "" : JSON.stringify(body) });
   // 证书类、安装包配置类的代码原样保留（cp_tls_*、cp_upstream_*），其余通道错误并成 cp_unreachable
   if (!r.ok) return { ok: false, code: r.reason.startsWith("cp_") && !cloudFailureText(r.reason) ? "cp_unreachable" : r.reason };
@@ -173,7 +173,7 @@ async function cpPost(
       ...(Number.isSafeInteger(json?.error?.retry_after_s) && json.error.retry_after_s > 0 && json.error.retry_after_s <= 86_400 ? { retry_after_s: json.error.retry_after_s } : {}),
       // 第 66 批（V40，D-292）：新电脑自动登记被风控暂停时的原因与能否用短信确认
       ...(json?.error?.code === "device_enroll_hold"
-        ? { hold: { reason: String(json.error.reason ?? ""), sms_available: json.error.sms_available === true, phone_masked: typeof json.error.phone_masked === "string" && json.error.phone_masked.length <= 20 ? json.error.phone_masked : null } }
+        ? { hold: { reason: String(json.error.reason ?? ""), sms_available: json.error.sms_available === true, phone_masked: typeof json.error.phone_masked === "string" && json.error.phone_masked.length <= 20 ? json.error.phone_masked : null, confirm_code: /^\d{6}$/.test(String(json.error.confirm_code ?? "")) ? String(json.error.confirm_code) : null } }
         : {}),
       // 第 68 批（V42，D-295）：登记新电脑时电脑数已满，云端给出已登记的电脑
       ...(json?.error?.code === "device_limit" && Array.isArray(json.error.devices) ? { devices: (json.error.devices as unknown[]).slice(0, 20) } : {}),
@@ -911,7 +911,9 @@ export class OnboardingService {
           hold_reason: r.hold.reason,
           sms_available: r.hold.sms_available,
           phone_masked: r.hold.phone_masked,
-          message: r.hold.sms_available ? (r.message ?? onboardingStateText("device_enroll_hold")) : "短时间内有多台新电脑登录这个账号，为安全起见已暂停自动登记。账号没有绑定手机号（或短信暂不可用）：请先在已登录的电脑上移除不认识的电脑并修改密码，24 小时后再试，或联系客服",
+          // V55：要在已登录的电脑上点“是我”——两边核对同一个核对码，点过之后在这里继续（沿用同一副设备密钥）
+          confirm_code: r.hold.confirm_code,
+          message: r.hold.reason === "confirm_on_device" || r.hold.reason === "denied_on_device" ? (r.message ?? onboardingStateText("device_enroll_hold")) : r.hold.sms_available ? (r.message ?? onboardingStateText("device_enroll_hold")) : "短时间内有多台新电脑登录这个账号，为安全起见已暂停自动登记。账号没有绑定手机号（或短信暂不可用）：请先在已登录的电脑上移除不认识的电脑并修改密码，24 小时后再试，或联系客服",
         };
       // 第 72 批：enroll_in_progress（重试几次仍在登记）也给人话，不再落到泛化的 cpErrorText
       const known = ["session_not_fresh", "device_auto_unavailable", "sms_phone_mismatch", "sms_code_invalid", "sms_code_expired", "sms_code_attempts", "enroll_in_progress"];
@@ -952,7 +954,12 @@ export class OnboardingService {
   }
 
   /** 第 66 批：新电脑自动登记被风控暂停后，用账号绑定手机号收到的验证码（/v1/auth/sms/send purpose = login）确认是本人，再登记一次。 */
-  async deviceConfirm(p: { phone?: unknown; sms_code?: unknown }): Promise<Record<string, unknown>> {
+  async deviceConfirm(p: { phone?: unknown; sms_code?: unknown; on_device?: unknown }): Promise<Record<string, unknown>> {
+    // V55：已在别的电脑上点了“是我”，再登记一次
+    if (p.on_device === true) {
+      if (!this.autoPending) throw new DomainError("conflict", "这次登录已结束：请重新登录", 409);
+      return this.autoEnroll(null);
+    }
     const phone = typeof p.phone === "string" ? p.phone.replace(/\s+/g, "") : "";
     const code = typeof p.sms_code === "string" ? p.sms_code.replace(/\s+/g, "") : "";
     if (!/^1\d{10}$/.test(phone)) throw new DomainError("validation", "请填写账号绑定的 11 位手机号", 400);
@@ -1230,7 +1237,15 @@ export interface MembersDeps {
   audit: (action: string, kind: string, objectId: string) => void;
   /** 第 72 批（U-2）：确认成员电脑接收团队共享事项之后立即同步一次（设备目录随之更新）。 */
   afterApprove?: () => Promise<unknown>;
+  /** V55 G0⑧：本所风控的姓名（报错里写“告诉本所风控〈姓名〉”；没有风控时为 null，写“合伙人”）。 */
+  riskNames?: () => string | null;
 }
+
+/** V55 G0⑧：“我是怎么核对的”——批准时必选，进审计、随批准上报。 */
+export const VERIFIED_HOW = { in_person: "当面看屏幕", phone: "回拨所内登记电话", video: "视频看屏幕" } as const;
+export type VerifiedHow = keyof typeof VERIFIED_HOW;
+/** 核对码连续不一致几次即自动拒绝。 */
+export const CHECK_CODE_MAX_MISMATCHES = 3;
 
 /** 管理员本机记录的律所名称（与成员机兑换时的取法一致：激活记录里的名称，开发形态没有激活记录时用律所标识）。 */
 function firmNameOf(d: MembersDeps): string {
@@ -1242,6 +1257,8 @@ function requireCp(d: MembersDeps): SignedCall {
   return d.call;
 }
 
+const CHECK_LOCKED_TEXT = "核对码连续三次不一致，这份申请已自动拒绝，并已通知本所风控。请对方在那台电脑上重新申请。";
+
 function cpFail(r: { ok: false; error: string }): never {
   // 第 76 批（第三轮评分环境准备发现）：申请已失效的几种云端答复原来落到“没有完成，请稍后重试”，管理员会一直重试；如实说明，按冲突报
   const gone: Record<string, string> = {
@@ -1249,10 +1266,12 @@ function cpFail(r: { ok: false; error: string }): never {
     role_changed: "这位成员的角色在提交申请后改过：这份申请已失效，不能再批准（刷新后不再显示）；他重新登录后会按现在的角色重新申请",
     upgrade_stale: "这台电脑或它所属的成员身份已变化：这份申请已失效（刷新后不再显示）",
   };
+  if (r.error === "check_code_locked") throw new DomainError(FaultCode.checkCodeLocked, CHECK_LOCKED_TEXT, 409, { reason: r.error });
   if (gone[r.error]) throw new DomainError("conflict", gone[r.error]!, 409, { reason: r.error });
   const map: Record<string, string> = {
     admin_required: "只有律所管理员能做这件事",
     join_unknown: "这个申请已处理或已过期，请刷新",
+    join_decided: "这个申请已处理或已过期，请刷新",
     activation_not_claimed: "这个邀请已作废或已使用",
     too_many_open_codes: "未使用的邀请过多，请先作废不用的邀请",
     member_slug_invalid: "成员信息不合规",
@@ -1364,14 +1383,49 @@ export const membersApi = (d: MembersDeps) => {
   };
   const inviteOf = (activationId: string) =>
     d.db.get<LocalInvite>(`SELECT activation_id, member_slug, role, display_name, invite_secret, status FROM member_invitations WHERE activation_id = ? AND tenant_id = ?`, [activationId, d.identity.tenantId]);
+  const attemptsOf = (id: string) => d.db.get<{ mismatches: number; locked_at: string | null }>(`SELECT mismatches, locked_at FROM join_check_attempts WHERE join_request_id = ?`, [id]);
+  /**
+   * V55 G0⑧：批准任何一种申请（新入组、升级、账号新电脑）之前的人工核对——须输入对方屏幕上的 12 位核对码，并选“我是怎么核对的”。
+   * 申请里的设备编号与公钥都来自控制面；核对码由本机按申请公钥算出，只留在内核里逐位比对，不给界面（给了就能照抄）。
+   * 每次比对都报控制面；连续三次不一致自动拒绝并通知风控。次数记在库里：刷新成员页、重启不清零。
+   */
+  const verifyTyped = async (call: SignedCall, snap: JoinSnapshot, p: { check_code?: unknown; verified_how?: unknown }): Promise<VerifiedHow> => {
+    const digits = (v: unknown) => (typeof v === "string" ? v.replace(/[\s-]/g, "") : "");
+    if (attemptsOf(snap.id)?.locked_at) throw new DomainError(FaultCode.checkCodeLocked, CHECK_LOCKED_TEXT, 409, { reason: "check_code_locked" });
+    if (!/^\d{12}$/.test(digits(p.check_code))) throw new DomainError("validation", "请输入对方屏幕上的 12 位核对码", 400, { reason: "check_code_required" });
+    if (typeof p.verified_how !== "string" || !Object.hasOwn(VERIFIED_HOW, p.verified_how)) throw new DomainError("validation", "请选择你是怎么核对的：当面看屏幕、回拨所内登记电话，或视频看屏幕", 400, { reason: "verified_how_required" });
+    const how = p.verified_how as VerifiedHow;
+    const at = new Date().toISOString();
+    const report = (match: boolean) => call("POST", `/v1/join-requests/${snap.id}/check`, { match }).catch(() => null);
+    if (digits(p.check_code) === digits(snap.check_code)) {
+      d.db.run(`DELETE FROM join_check_attempts WHERE join_request_id = ?`, [snap.id]);
+      const r = await report(true);
+      if (r && !r.ok && r.error === "check_code_locked") cpFail(r);
+      return how;
+    }
+    d.db.run(`INSERT INTO join_check_attempts (join_request_id, mismatches, updated_at) VALUES (?, 1, ?) ON CONFLICT(join_request_id) DO UPDATE SET mismatches = mismatches + 1, updated_at = excluded.updated_at`, [snap.id, at]);
+    d.audit("member.join_check_mismatch", "device", snap.device_id);
+    const r = await report(false);
+    const n = attemptsOf(snap.id)!.mismatches;
+    const cloudLocked = !!r && ((r.ok && r.json.locked === true) || (!r.ok && r.error === "check_code_locked"));
+    if (cloudLocked || n >= CHECK_CODE_MAX_MISMATCHES) {
+      d.db.run(`UPDATE join_check_attempts SET locked_at = ? WHERE join_request_id = ?`, [at, snap.id]);
+      // 云端没有自动拒绝（旧云端，或前几次没报上去）：由这台电脑拒绝；拒绝没送到也不要紧——本机已锁定，批不了
+      if (!cloudLocked) await call("POST", `/v1/join-requests/${snap.id}/reject`, {}).catch(() => null);
+      snapshots.delete(snap.id);
+      roleAck.delete(snap.id);
+      attentionCache = null;
+      d.audit("member.join_check_locked", "device", snap.device_id);
+      throw new DomainError(FaultCode.checkCodeLocked, cloudLocked && d.riskNames?.() ? CHECK_LOCKED_TEXT : `核对码连续三次不一致，这份申请已自动拒绝。请告诉本所${riskWho()}，并请对方在那台电脑上重新申请。`, 409, { reason: "check_code_locked" });
+    }
+    throw new DomainError("conflict", `核对码不一致：不要批准。请让对方重新念一遍；仍不一致请点〔拒绝〕，并告诉本所${riskWho()}。`, 409, { reason: "check_code_mismatch", mismatches: n, left: CHECK_CODE_MAX_MISMATCHES - n });
+  };
+  const riskWho = (): string => ((n) => (n ? `风控${n}` : "合伙人"))(d.riskNames?.() ?? null);
   /**
    * 第 72 批（U-2，D-304）：确认成员电脑接收团队共享事项——须输入对方屏幕上的 12 位核对码、与本机按申请公钥算出的逐位一致；
    * 用律所根签发证书（字段与新入组一致：同一设备编号、申请里的两把公钥、本所成员编号与申请角色）。不需要律所公钥包与批准核对段。
    */
-  const approveUpgrade = async (call: SignedCall, snap: JoinSnapshot, typed: unknown): Promise<Record<string, unknown>> => {
-    const digits = (v: unknown) => (typeof v === "string" ? v.replace(/[\s-]/g, "") : "");
-    if (!/^\d{12}$/.test(digits(typed))) throw new DomainError("validation", "请输入对方屏幕上的 12 位入组核对码", 400);
-    if (digits(typed) !== digits(snap.check_code)) throw new DomainError("conflict", "入组核对码不一致：不要确认。请让对方重新念一遍；仍不一致请点“拒绝”，并联系 Kimi Work 客服", 409, { reason: "check_code_mismatch" });
+  const approveUpgrade = async (call: SignedCall, snap: JoinSnapshot, how: VerifiedHow): Promise<Record<string, unknown>> => {
     let root: { publicKeyPem: string; privateKeyPem: string };
     try {
       root = getFirmRootPrivateKey(d.keysDir);
@@ -1390,7 +1444,7 @@ export const membersApi = (d: MembersDeps) => {
       issuedAt: new Date(now).toISOString(),
       expiresAt: new Date(now + 365 * 24 * 3600 * 1000).toISOString(),
     });
-    const r = await call("POST", `/v1/join-requests/${snap.id}/approve`, { cert });
+    const r = await call("POST", `/v1/join-requests/${snap.id}/approve`, { cert, verified_how: how });
     if (!r.ok) cpFail(r);
     // 云端已批准（这台电脑此后就是律所根签发的）：本机成员记录写入失败不能让管理员以为没确认成功——记日志、照常审计与同步，下次确认 / 同步时幂等补写
     // 第 72 批（补测 D1）：memberships.user_id 外键引用 users——先写 users（成员还没进过本机任何事项时没有这一行），再写 / 更正 memberships
@@ -1410,6 +1464,7 @@ export const membersApi = (d: MembersDeps) => {
     snapshots.delete(snap.id);
     attentionCache = null;
     d.audit("member.device_share_approve", "device", snap.device_id);
+    d.audit(`member.verified_${how}`, "device", snap.device_id);
     // 设备目录随之更新：立即同步一次，本机设备表即含这台电脑（团队共享事项的密钥此后可包给它）
     await d.afterApprove?.().catch(() => undefined);
     return { ok: true, status: "approved", kind: "upgrade" };
@@ -1469,8 +1524,12 @@ export const membersApi = (d: MembersDeps) => {
           name: local?.display_name ?? memberName,
           role: local?.role ?? snap.role,
           requested_at: x.created_at,
-          // 第 72 批（补测 D4）：“接收团队共享事项”的确认要管理员输入对方念出的核对码——本机算出的那串不给界面（否则照抄即“一致”），只留在快照里逐位比对
-          check_code: snap.via === "upgrade" ? null : snap.check_code,
+          // 第 72 批（补测 D4）、V55 G0⑧：批准三种申请都要管理员输入对方屏幕上的核对码——本机算出的那串不给界面（否则照抄即“一致”），只留在快照里逐位比对
+          check_code: null,
+          code_required: true,
+          // 连续三次不一致已自动拒绝（云端还没来得及去掉的）
+          ...(attemptsOf(snap.id)?.locked_at ? { code_locked: true } : {}),
+          code_mismatches: attemptsOf(snap.id)?.mismatches ?? 0,
           // 第 44 批：账号新设备（同一成员换电脑或加电脑）——没有邀请可对，须当面或电话核对核对码
           via: snap.via,
           account_email: snap.account_email,
@@ -1517,12 +1576,13 @@ export const membersApi = (d: MembersDeps) => {
     },
 
     /** 批准：只用列表时核对过的快照（复核 A-01）；成员编号与角色取本机邀请记录；证书 + 律所公钥包 + 用秘密段对批准结果做的 HMAC。 */
-    async approve(p: { join_request_id?: unknown; check_code?: unknown; accept_role?: unknown }): Promise<Record<string, unknown>> {
+    async approve(p: { join_request_id?: unknown; check_code?: unknown; accept_role?: unknown; verified_how?: unknown }): Promise<Record<string, unknown>> {
       const call = requireCp(d);
       const id = String(p.join_request_id ?? "");
+      if (attemptsOf(id)?.locked_at) throw new DomainError(FaultCode.checkCodeLocked, CHECK_LOCKED_TEXT, 409, { reason: "check_code_locked" });
       const snap = snapshots.get(id);
       if (!snap) throw new DomainError("conflict", "请先刷新成员页、核对数字后再批准（只能批准核对通过的申请）", 409);
-      if (snap.via === "upgrade") return approveUpgrade(call, snap, p.check_code);
+      if (snap.via === "upgrade") return approveUpgrade(call, snap, await verifyTyped(call, snap, p));
       // 第 76 批（N1）：角色与本机记录不一致的申请，须明确按申请里的角色确认（accept_role 与申请一致），否则不批
       const ackFrom = roleAck.get(id);
       if (ackFrom !== undefined && p.accept_role !== snap.role)
@@ -1538,6 +1598,9 @@ export const membersApi = (d: MembersDeps) => {
       } catch {
         throw new DomainError("forbidden", "这台电脑不能批准新成员（需要在律所开通时的那台电脑上操作）", 409);
       }
+      // V55 G0⑤：恢复过的开通电脑还没接回托管公钥——这时批准，新成员拿到的是空的托管公钥，他建的事项谁也恢复不了
+      if (!d.firm.recoveryPublicKeyPem) throw new DomainError(FaultCode.escrowNotReady, "这台电脑恢复之后还没有接回恢复托管公钥：请先用“恢复份额工具”接回或重新分发，再批准新成员", 409, { reason: "escrow_key_missing" });
+      const how = await verifyTyped(call, snap, p);
       const userId = `usr_${d.config.firmSlug}_${snap.member_slug}`;
       const now = Date.now();
       const cert = issueDeviceCertificate(root.privateKeyPem, {
@@ -1559,7 +1622,7 @@ export const membersApi = (d: MembersDeps) => {
       const adminMac = viaAccount
         ? null
         : inviteMac(local!.invite_secret, approvalMacBytes({ tid: d.identity.tenantId, joinRequestId: snap.id, cert, rootPublicKeyPem: root.publicKeyPem, bundle, firmName: firmNameOf(d), memberName: displayName }));
-      const r = await call("POST", `/v1/join-requests/${id}/approve`, { cert, firm_bundle: bundle, ...(adminMac ? { admin_mac: adminMac } : {}) });
+      const r = await call("POST", `/v1/join-requests/${id}/approve`, { cert, firm_bundle: bundle, verified_how: how, ...(adminMac ? { admin_mac: adminMac } : {}) });
       if (!r.ok) cpFail(r);
       d.db.tx(() => {
         if (!viaAccount) d.db.run(`UPDATE member_invitations SET status = 'approved', device_id = ?, decided_at = ? WHERE activation_id = ?`, [snap.device_id, new Date(now).toISOString(), snap.activation_id]);
@@ -1571,6 +1634,7 @@ export const membersApi = (d: MembersDeps) => {
       roleAck.delete(id);
       attentionCache = null;
       d.audit(viaAccount ? "member.device_approve" : "member.join_approve", "device", snap.device_id);
+      d.audit(`member.verified_${how}`, "device", snap.device_id);
       if (ackFrom !== undefined) d.audit("member.device_approve_role_accepted", "user", userId);
       return { ok: true, status: "approved" };
     },

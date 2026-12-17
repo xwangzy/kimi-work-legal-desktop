@@ -14,10 +14,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type QuotaStatus } from "../api.ts";
 import { fmtCount, fmtLeft, fmtPct, modelLabel, periodRange } from "../lib/firm-usage.ts";
-import { bjClock, bjDayTime, burstView, collapseFree, dailySeries, dayGroups, kindSplit, limitedNote, ownModels, paceView, personalView, planNoteText, resetIn, rowScale, trialCapacityText, usageStatus, usageTone, whereView, type UsageRow } from "../lib/personal-usage.ts";
+import { bjClock, bjDayTime, burstView, collapseFree, dailySeries, dayGroups, kindSplit, limitedNote, ownModels, paceView, personalView, planNoteText, resetIn, rowScale, trialCapacityText, quotaNotes, usageStatus, usageTone, whereView, type UsageRow } from "../lib/personal-usage.ts";
 export { personalView };
 import { ListSkeleton, LoadError } from "../components/Loading.tsx";
 import { DailyBars, UsageRing } from "../components/UsageCharts.tsx";
+import { WorkTime } from "../components/WorkTime.tsx";
 import { dayLabel } from "../lib/account.ts";
 import "../styles-usage.css";
 
@@ -81,6 +82,7 @@ export function PersonalUsage({ admin = false }: { admin?: boolean }) {
             )}
           </div>
         </div>
+        <WorkTime />
       </div>
     );
 
@@ -91,6 +93,7 @@ export function PersonalUsage({ admin = false }: { admin?: boolean }) {
   const tone = noAi ? "ok" : usageTone(v);
   const range = periodRange(q.period);
   const resetAt = bjDayTime(q.period?.resets_at);
+  const notes = quotaNotes(q);
   const until = resetIn(q.period?.resets_at, nowMs);
   const burst = q.burst ?? null;
   const status = usageStatus(q, v, resetAt, bjClock(burst?.resets_at));
@@ -204,6 +207,8 @@ export function PersonalUsage({ admin = false }: { admin?: boolean }) {
             </p>
           )}
         </div>
+
+        {notes.length > 0 && !noAi && <p className="pu-notes">{notes.join("。")}。</p>}
 
         {/* 5 小时频率限制：窗口是全所共用的，单席位时就是本人的才显示；多人律所被窗口卡住时只在上面的状态句里说 */}
         {/* 第五轮：本期额度已用完时 5 小时一行没有意义（新任务本来就发不起），不显示 */}
@@ -442,6 +447,7 @@ export function PersonalUsage({ admin = false }: { admin?: boolean }) {
         {ledger && nextBefore === null && items.length <= visible && <p className="pu-quiet">{rows.length === 0 ? "近 180 天没有更早的记录。" : "以上是近 180 天的全部记录。"}</p>}
         <p className="pu-fine">按 AI 服务实际返回的处理量计入；中途中断或没取得用量的调用不计入。除“5 小时频率限制”按该时段上限计，其余百分比都以你{per}的额度为分母。</p>
       </section>
+      <WorkTime />
     </div>
   );
 }

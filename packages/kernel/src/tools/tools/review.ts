@@ -11,7 +11,8 @@
  * 事项与任务一律取自端点按任务记录派生的身份（claims.mid / claims.rid；local-server toolClaims），不采信参数里的事项。
  * 结果交回 Agent 前由本机端点按事项令牌化（local-server tokenizeToolResult）。
  */
-import { DomainError, newId, notFound, sha256Hex } from "@zr-legal/domain";
+import { readBrief } from "../../services/argument-brief.ts";
+import { DomainError, sha256Hex } from "@zr-legal/domain";
 import { createXlsx, readCreatedXlsx, type SheetSpec } from "@zr-legal/docx-engine";
 import { slog } from "@zr-legal/safe-log";
 import type { InvokeCtx } from "../registry.ts";
@@ -19,12 +20,12 @@ import { confirmedView, latestOutline, submitOutline } from "../../services/argu
 import { proposeDraft } from "../../services/review-rules.ts";
 import { fillCells, tableForAgent } from "../../services/review-tables.ts";
 import { acceptedText, changesDocument, listFacts, listRiskCards, submitFacts, submitRiskCards, riskCardProgress } from "../../services/review-cards.ts";
-import { latestOfLineage, runLineage, sameFollowUpChain } from "../../services/artifact-lineage.ts";
+import { latestOfLineage, sameFollowUpChain } from "../../services/artifact-lineage.ts";
 import { checkDeliverable, factRefNos, qualityScrubNote, scrubQualityRows } from "../../services/deliverable-check.ts";
 import { calcOvertime, overtimeSheet, type CalcOvertimeParams } from "./labor-overtime.ts";
 import { FACT_COLUMNS, FACT_SHEET_NAME, factTableRows, unknownFactNote } from "../../services/fact-refs.ts";
 import { cellChars, shrinkCheck } from "../../services/version-shrink.ts";
-import { reviveSuperseded } from "../../services/attempt-supersede.ts";
+import { registerRunDraft, type RunDraft } from "../../services/run-draft.ts";
 import { amountWordsConflicts, extractFacts, payDayConflicts, type FactRow } from "../../executor/casefile.ts";
 import { materialCaseIndex } from "../../services/case-provenance.ts";
 
@@ -306,13 +307,14 @@ export function checkRedLineSources(ctx: Pick<InvokeCtx, "db" | "tokens">, matte
 /** 比对用：去掉全部空白与条款编号后的换行差异（材料文字视图里一段可能断成几行）。 */
 const squash = (t: string): string => t.replace(/\s+/g, "");
 
-export function outlineGet(ctx: InvokeCtx) {
+export async function outlineGet(ctx: InvokeCtx) {
   const s = scopeOf(ctx);
   if (!s.runId) throw new DomainError("forbidden", "只有任务内的调用可以读取论点提纲", 403);
   const o = latestOutline(ctx.db, s.runId);
   if (!o) return { status: "none", note: "本任务还没有提交论点提纲：文书类任务请先用 outline.submit 提交" };
   if (o.status !== "confirmed") return { status: o.status, outline_id: o.outline_id, note: "律师还没确认：请用提问工具请律师在任务页确认后再读取；确认之前不要起草" };
   return {
+    ...(await readBrief(ctx.db, s.runId)),
     status: "confirmed",
     outline_id: o.outline_id,
     doc_kind: o.doc_kind,
@@ -378,31 +380,11 @@ function safeTitle(t: string): string {
 /** 登记为本任务的草稿成果（版本按 事项+kind+audience 递增；同一任务内同内容去重——别的任务生成同样内容时本任务另有自己的成果行，复核 B3-B03）。 */
 export function registerToolArtifact(
   ctx: InvokeCtx,
-  art: { kind: string; filename: string; sha256: string; storage_uri: string; manifest: Record<string, unknown> },
+  art: RunDraft,
 ): { artifact_version_id: string; filename: string; reused: boolean } {
   const s = scopeOf(ctx);
   if (!s.runId) throw new DomainError("forbidden", "只有任务内的调用可以登记成果", 403);
-  const run = ctx.db.get<{ tenant_id: string; created_by: string; matter_id: string }>(`SELECT tenant_id, created_by, matter_id FROM runs WHERE run_id = ?`, [s.runId]);
-  if (!run || run.matter_id !== s.matterId) throw notFound("任务");
-  const existing = ctx.db.get<{ artifact_version_id: string }>(
-    `SELECT artifact_version_id FROM artifact_versions WHERE matter_id = ? AND run_id = ? AND kind = ? AND audience = 'internal' AND sha256 = ?`,
-    [s.matterId, s.runId, art.kind, art.sha256],
-  );
-  if (existing) {
-    // 重新运行生成了与上一次字节相同的文件（第 44 批）：上一次那一行已被取代，这一份就是这一次的成果，恢复成草稿
-    reviveSuperseded(ctx.db, existing.artifact_version_id);
-    return { artifact_version_id: existing.artifact_version_id, filename: art.filename, reused: true };
-  }
-  const id = newId("artifactVersion");
-  ctx.db.tx(() => {
-    const v = ctx.db.get<{ next: number }>(`SELECT COALESCE(MAX(version), 0) + 1 AS next FROM artifact_versions WHERE matter_id = ? AND kind = ? AND audience = 'internal'`, [s.matterId, art.kind])!;
-    ctx.db.run(
-      `INSERT INTO artifact_versions (artifact_version_id, tenant_id, matter_id, run_id, kind, version, baseline_id, audience, status, filename, sha256, storage_uri, open_items, manifest, created_by, lineage)
-       VALUES (?,?,?,?,?,?,NULL,'internal','draft',?,?,?,'[]',?,?,?)`,
-      [id, run.tenant_id, s.matterId, s.runId, art.kind, v.next, art.filename, art.sha256, art.storage_uri, JSON.stringify(art.manifest), run.created_by, runLineage(ctx.db, s.runId!, art.kind, art.filename)],
-    );
-  });
-  return { artifact_version_id: id, filename: art.filename, reused: false };
+  return registerRunDraft(ctx.db, s.matterId, s.runId, art);
 }
 
 /**
@@ -420,6 +402,31 @@ function normalizeCell(c: unknown): { value: string | number | null; lost: boole
   return { value: String(typeof c === "object" ? JSON.stringify(c) : c).slice(0, MAX_CELL), lost: false };
 }
 
+/** 整格就是一个金额：“58,290.40元”“418,637.93”。没有千分位也没写“元”的（案号、天数、比例）不动。 */
+const YUAN_CELL = /^\s*[-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*元\s*$/;
+const COMMA_CELL = /^\s*[-−]?\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?\s*$/;
+const cellYuan = (v: string): number => Number(v.replace(/[,\s元]/g, "").replace("−", "-"));
+
+/**
+ * 金额列存成数字（V55 m26：敞口表说是给律师“更新金额”用的，可“58,290.40元”全是文字，Excel 里既不能求和也不能重算）。
+ * 整列的非空格子都是“××元”或数字的：去掉“元”存成数字，表头没写单位的补“（元）”；列里混着“待核”“A元／B元”的整列不动。
+ * 表头已经写了“（元）”的，带千分位的文字逐格转成数字。
+ */
+export function amountsAsNumbers(cols: readonly string[], body: (string | number | null)[][]): string[] {
+  return cols.map((head, ci) => {
+    const cells = body.map((r) => r[ci] ?? null).filter((v) => v !== null && String(v).trim() !== "");
+    const texts = cells.filter((v): v is string => typeof v === "string");
+    const inYuan = /[（(]\s*(?:人民币)?元\s*[）)]/.test(head);
+    const whole = texts.length > 0 && texts.some((t) => YUAN_CELL.test(t)) && texts.every((t) => YUAN_CELL.test(t) || COMMA_CELL.test(t)) && (inYuan || texts.length === cells.length);
+    if (!whole && !inYuan) return head;
+    for (const r of body) {
+      const v = r[ci];
+      if (typeof v === "string" && (YUAN_CELL.test(v) || COMMA_CELL.test(v)) && Math.abs(cellYuan(v)) < 1e11) r[ci] = cellYuan(v);
+    }
+    return inYuan ? head : `${head}（元）`;
+  });
+}
+
 export function xlsxRenderTable(ctx: InvokeCtx, p: { title: string; sheets: { name: string; columns: string[]; rows: unknown[][] }[]; computed?: unknown }) {
   const sheets = Array.isArray(p.sheets) ? p.sheets : [];
   // 第 58 批：加班费计算表由内核按 calc.labor 的同一算法写入（带公式），排在模型写的表之后
@@ -433,19 +440,23 @@ export function xlsxRenderTable(ctx: InvokeCtx, p: { title: string; sheets: { na
     if (cols.length === 0 || cols.length > MAX_COLS) throw new DomainError("validation", `第 ${si + 1} 个表的列数须为 1–${MAX_COLS}`, 422);
     const rows = Array.isArray(sh.rows) ? sh.rows : [];
     if (rows.length > MAX_ROWS) throw new DomainError("validation", `第 ${si + 1} 个表超过 ${MAX_ROWS} 行，请分表`, 422);
-    const body = rows.map((r, ri) =>
+    const cells0 = rows.map((r, ri) =>
       (Array.isArray(r) ? r : []).slice(0, cols.length).map((c, ci): string | number | null => {
         const n = normalizeCell(c);
         if (n.lost) lost.push(`第 ${si + 1} 个表第 ${ri + 1} 行“${cols[ci] ?? `第 ${ci + 1} 列`}”`);
         return n.value;
       }),
     );
+    // 证据目录的“案号”“提交人”写在证据行上面的，挪到表尾（目录的落款位置）：夹在表头和证据一之间，打印出来像两条证据
+    const isInfo = (r: (string | number | null)[]): boolean => /^(?:案号|案由|提交人|提交日期|当事人)$/.test(String(r[0] ?? "").trim()) && r.slice(2).every((c) => c === null || c === "");
+    const lead = /证据(?:目录|清单)/.test(`${p.title} ${sh.name}`) ? cells0.findIndex((r) => !isInfo(r)) : 0;
+    const body = lead > 0 ? [...cells0.slice(lead), ...cells0.slice(0, lead)] : cells0;
     // 表名去重（文档工程审查 E-03：同名工作表 Excel 打开要修复）
     const base = String(sh.name || `表${si + 1}`).replace(/[\\/?*[\]:]/g, "").slice(0, 31) || `表${si + 1}`;
     let name = base;
     for (let k = 2; usedNames.has(name.toLowerCase()); k++) name = `${base.slice(0, 31 - String(k).length - 2)}（${k}）`;
     usedNames.add(name.toLowerCase());
-    return { name, rows: [cols, ...body] };
+    return { name, rows: [amountsAsNumbers(cols, body), ...body] };
   });
   if (lost.length > 0) throw new DomainError("validation", `表格有误，未生成：${lost.slice(0, 8).join("、")}是超长的数字（身份证号、账号一类），按数字传已失真，请改成文字（加引号）后重新提交`, 422, { problems: lost });
   for (const sh of computed) {
@@ -660,6 +671,8 @@ export function xlsxEditCells(
     const header = sh.rows[0]!.map((c) => String(c ?? ""));
     let ci = header.indexOf(col);
     if (ci < 0) ci = header.findIndex((h) => h.trim() === col.trim());
+    // 金额列生成时表头补了“（元）”，按原来的列名也认
+    if (ci < 0) ci = header.findIndex((h) => h === `${col.trim()}（元）`);
     if (ci < 0) {
       rejected.push({ op: "edits", index, reason: `“${sh.name}”没有“${col}”这一列（列名逐字照抄表头）；该表的列：${header.map((h) => `“${h}”`).join("、")}` });
       return;
@@ -678,6 +691,7 @@ export function xlsxEditCells(
       return;
     }
     const v = normalizeCell(e?.value);
+    if (typeof v.value === "string" && /[（(]元[）)]/.test(header[ci]!) && (YUAN_CELL.test(v.value) || COMMA_CELL.test(v.value))) v.value = cellYuan(v.value);
     if (v.lost) {
       rejected.push({ op: "edits", index, reason: `新值${lostReason}` });
       return;

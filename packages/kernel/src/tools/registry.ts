@@ -4,6 +4,7 @@
  * “平台对工具 schema 校验严格”（§4.1）——inputSchema 一律 additionalProperties:false。
  * 外发、签发、删除类工具根本不在注册表内（§6.2）。
  */
+import { saveCalcResult } from "../services/unchecked-amounts.ts";
 import { calcAnnualLeave, calcLabor } from "./tools/labor.ts";
 import { calcOvertime } from "./tools/labor-overtime.ts";
 import { calcCourtFee } from "./tools/court-fee.ts";
@@ -27,14 +28,18 @@ import { calcDeadline, PROCEDURAL_PERIOD_TYPES } from "./tools/deadline.ts";
 import { evidenceRulesCheck, EVIDENCE_KINDS } from "./tools/evidence-rules.ts";
 import { redactScan } from "./tools/redact.ts";
 import { materialsReadExcerpt } from "./tools/materials.ts";
-import { docxApplyRevisions, docxCompare, docxRenderReport, docxSanitize, redactApply } from "./tools/docx.ts";
+import { docxApplyRevisions, docxCompare, docxRenderReport, docxSanitize, normalizeTables, redactApply } from "./tools/docx.ts";
+import { dropParts, joinedSections, savePart, type PartNo, type PartSection } from "../services/draft-parts.ts";
 import { docxAmendRevision, docxRevise } from "./tools/revise.ts";
 import { docxEditDraft, sectionsOfDocx } from "./tools/edit-draft.ts";
+import { assertNotRewritten } from "../services/rewrite-check.ts";
+import { assertUndecidedMarked, issueMarks, issuesGet, materialsDigest, issuesSubmit, noteMarks, recordWriteBack, type WorkDeps } from "./tools/issues.ts";
 import { assertMaterialInScope, factsList, factsSubmit, materialsList, outlineGet, outlineSubmit, registerToolArtifact, rulesPropose, riskcardsList, riskcardsSubmit, tableFill, tableGet, xlsxEditCells, xlsxRenderTable } from "./tools/review.ts";
 import { assertOutlineSettled } from "../services/argument-outlines.ts";
-import { checkDeliverable, factRefNos, isInternalDocument, qualityScrubNote, scrubQualitySections, type DeliverableCheck, type DeliverableSection } from "../services/deliverable-check.ts";
+import { checkDeliverable, factRefNos, isInternalDocument, qualityScrubNote, dropRepeatedTitle, numberRequests, scrubQualitySections, type DeliverableCheck, type DeliverableSection } from "../services/deliverable-check.ts";
 import { FACT_SHEET_NAME, factSection, factTableRows, unknownFactNote } from "../services/fact-refs.ts";
 import { sectionChars, shrinkCheck } from "../services/version-shrink.ts";
+import { lengthNote } from "./tools/length-note.ts";
 import { localToday } from "../services/local-date.ts";
 import type { MatterTokenStore } from "../egress/matter-tokens.ts";
 import { errFields, slog } from "@zr-legal/safe-log";
@@ -70,6 +75,8 @@ export interface InvokeCtx {
   tokens?: MatterTokenStore;
   /** 激活记录里的律所名称（V14 第 39 批：对外修订稿的署名在没设修订署名时用它，10-23 拍板）；开发形态为 null。 */
   firmName?: string | null;
+  /** V55 B2a：争点与段落对应要写本人签名的记录（设备密钥在内核，工具这里只拿现成的依赖）；单独用例不传即不处理标记。 */
+  work?: ((tenantId: string) => WorkDeps) | undefined;
   /** 第 77 批：专业数据库检索任务（没有云端检索服务的形态为空：research.* 工具如实报不可用）。 */
   research?: ResearchJobs;
   /** 第 78 批：律所自有订阅的专业数据库（北大法宝、威科先行；没有启用的形态为空）。 */
@@ -268,7 +275,7 @@ export const TOOLS: readonly ToolDef[] = [
     title: "债权台账（分段计息、还款抵充、汇总）",
     description:
       "一次算完一笔或几笔欠款到某日为止的全部金额：本金随每笔付款变动自动分段计息或计违约金，每笔付款按抵充顺序逐笔冲抵，给出本金余额、已冲与未付的利息、违约金、费用和未清偿合计；你只给事实与口径，不做任何加减乘除，也不用自己分段（每笔款项只在自己的基数或利率变化时分段）。每个口径的 premise 写这个口径成立的前提（一句话），表里汇总页会单列一行“口径前提”——表是工具算出来的，之后不能逐格改，前提要在调用时写全。" +
-      "scenarios 里每个口径独立计算（最多 4 个，有争议的口径各写一个并列）：as_of 暂计截止日（含当日，不要自己加一天）；debts 每笔款项写 label、amount_yuan，起算写 due_date（最后履行日，系统自次日起算）或 accrue_from（起算日，含当日）二选一，计到某日为止的写 accrue_to（含当日，如逾期交货计到实际交付的前一日）。" +
+      "scenarios 里每个口径独立计算（最多 4 个，有争议的口径各写一个并列）：as_of 暂计截止日（含当日，不要自己加一天）；debts 每笔款项写 label、amount_yuan，起算写 due_date（最后履行日，系统自次日起算）或 accrue_from（起算日，含当日）二选一，计到某日为止的写 accrue_to（含当日，如逾期交货的违约金主位计到实际交付日；对方可能主张交付当日不计的，另设一个口径计到前一日）。" +
       "kind：principal（缺省，本金；按 rate 计得的是利息还是违约金用 accrual 写明——逾期付款违约金写 accrual: penalty，借款利息、资金占用费写 interest，可在口径上统一写）；penalty 是违约金的计算基数（如逾期交付货物的价款、迟延履行部分的价款），amount_yuan 填实际基数，基数本身不计入欠款合计、不参与抵充，只计出违约金；" +
       "penalty_fixed 是数额已经确定的违约金；interest 是数额已经确定的利息；cost 是实现债权的费用或应由对方负担的诉讼费。cap_yuan 写在口径上是利息或违约金的总上限，写在某一笔上是这一笔的上限（各部分分别适用上限时逐笔写）。" +
       "payments 逐笔写 date、amount_yuan；付款日或起算日只知道区间的，改写 date_range / due_date_range / accrue_from_range { earliest, latest }，系统按最早、最晚各算一个口径并列，并标出哪几段依赖待核日期——不要因为一个日期不明就放弃其他确定的期间。" +
@@ -281,7 +288,7 @@ export const TOOLS: readonly ToolDef[] = [
       "返回各口径的 summary（一句话结论，可照抄进文书）、totals、segments、payments、penalty_check、pending_dates；文书和答复里用到的金额逐字照抄返回值。warnings 用自己的话向律师说明它影响哪个数。",
     sideEffect: "write_draft",
     resource: "matter_work",
-    version: "1",
+    version: "2",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -393,12 +400,12 @@ export const TOOLS: readonly ToolDef[] = [
     description:
       "确定性计算解除或终止劳动合同的经济补偿 N（kind=compensation，劳动合同法第四十七条）或违法解除赔偿金 2N（kind=unlawful，第八十七条、实施条例第二十五条），逐步写出年限、基数、三倍封顶与代通知金。start_date 写入职日（用工之日），end_date 写劳动关系的最后一日（含当日）。" +
       "月工资三种给法（只给一种）：①有工资台账的写 wage_table——months 把台账逐月各项目原样抄一次（month 如 2026-08，items 写“项目名: 金额”，扣款写负数），include 写本口径计入月工资的项目名；工资构成有争议（加班费、年终奖计不计入，扣款加不加回）时每个口径调用一次、只改 include，不要自己把数剔除或加回后再传；②只有逐月合计数的写 monthly_wages_yuan；③只有一个平均数的写 avg_monthly_wage_yuan。当地上年度职工月平均工资、最低工资由律师或材料给出，不要凭记忆填；没给时结果带 warnings。2008 年以前的工作年限按当时规定另算，不在结果里。" +
-      "未休年休假工资报酬用 kind=annual_leave：给月工资（剔除加班工资后的月平均，同上两种给法）与 unused_days（应休未休天数），leave_multiple 缺省 2（正常工资已发，另付 200%）、全额 300% 写 3；这一类不需要 start_date、end_date。是否应当支付由律师判断，本工具只算数额；warnings 用自己的话向律师说明。" +
+      "未休年休假工资报酬用 kind=annual_leave：给月工资（剔除加班工资后的月平均，同上两种给法）与 unused_days（应休未休天数），leave_multiple 缺省 2（正常工资已发，另付 200%）、全额 300% 写 3；end_date 写劳动关系最后一日（在职的写支付日），不满一年的同时写 start_date；系统据此核对工资期间是不是它之前的十二个月、首尾是不是整月——各年度未休的天数都用这同一个期间，不按年度分别取平均；不需要 start_date。是否应当支付由律师判断，本工具只算数额；warnings 用自己的话向律师说明。" +
       "加班费与加班费差额用 kind=overtime（第 58 批）：months 逐月写 month（YYYY-MM）、base_yuan（当月加班费计算基数，口径在 base_basis 写明）、workday_hours（工作日延长工作时间）、restday_hours（休息日加班又不能安排补休的；已安排补休的不填）、holiday_hours（法定休假日）、paid_yuan（当月已付加班费）——小时数照考勤或台账原样逐月抄，不要自己合计；" +
       "divisor_days 缺省 21.75、hours_per_day 缺省 8，倍数缺省 150% / 200% / 300%（劳动法第四十四条，multiples 可改）。工具逐月算小时工资、各类加班费、应付、差额（已付超过应付的该月按 0 计）与合计。要成表的，把同一组参数放进 xlsx.render_table 的 computed（tool 写 calc.labor），表由内核写入并带公式，不要自己抄数。",
     sideEffect: "read",
     resource: "pure",
-    version: "3",
+    version: "4",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -718,8 +725,8 @@ export const TOOLS: readonly ToolDef[] = [
   },
   {
     name: "docx.sanitize",
-    title: "受众净化",
-    description: "接受修订、清除批注与作者属性，产出对外版本；保留生成标识。",
+    title: "受众净化（已停用）",
+    description: "已停用：清洁稿与对外版由律师在成果页逐处处理修改、签发之后导出，任务里不能生成。调用会被拒绝。",
     sideEffect: "write_draft",
     resource: "matter_documents",
     version: "1",
@@ -729,7 +736,9 @@ export const TOOLS: readonly ToolDef[] = [
       required: ["document_version_id"],
       properties: { document_version_id: { type: "string" } },
     },
-    invoke: async (p, ctx) => (assertMaterialInScope(ctx, p?.document_version_id), docxSanitize(ctx.db, ctx.blobs, ctx.claims.mid, p)),
+    invoke: async () => {
+      throw new DomainError("forbidden", "清洁稿与对外版不在任务里生成：律师在成果页逐处处理完修改并签发后，由系统导出。请在最终答复里这样告诉律师，不要另想办法生成", 403);
+    },
   },
   {
     name: "docx.render_report",
@@ -740,13 +749,14 @@ export const TOOLS: readonly ToolDef[] = [
       "格数不符或超限时整份不生成并逐条说明，改正后重交。分析用的大表（争点矩阵、尽调清单等）仍用 xlsx.render_table 作附件。" +
       "每节可写 level 表示节标题层级（缺省 1）：按中文法律文书惯例，大节用 1（“一、”），大节下的小节用 2（“（一）”），再下一层用 3（“1.”）；小标题写成单独一节并标对层级，不要都写成 1 级。" +
       "返回的 quality_check 是交付前检查（工具用语或内部编号外露、正文夹杂英文、Markdown 符号、条款编号不连续、互引指向不存在的条款、大小写金额不一致、错误条号）：issues 不为空时用 docx.edit_draft 在这份文书上逐处改正（几秒完成），不要整份重新生成；确实不需要改的在最终答复里说明理由。" +
-      "生成前先在心里把全文写完、自查一遍再一次提交；生成后的局部修改一律用 docx.edit_draft。" +
+      "长文书按节交：正文预计超过约 1,500 字的，写好一两节就先交，part 写 first（律师马上能看到，不对会叫停），接着用同一个 title 只交后面的节，part 写 next，最后一次写 last，系统合成一份并做交付前检查；已经交过的节不要重交，要改的等合成后用 docx.edit_draft，整个思路要重来的 part 写 first 从头交。短文书不写 part，一次交完。生成后的局部修改一律用 docx.edit_draft。" +
       "律师要求“一页纸”的汇报用 layout: one_page（宋体五号、单倍行距），同时控制字数；" +
       "本任务有待律师确认的论点提纲（outline.submit）时拒绝生成，先等律师确认。",
     sideEffect: "write_draft",
     resource: "matter_work",
     // V18 首轮 B11：节标题层级 level（v5）
-    version: "6",
+    // V55 B2b：按节交付 part（v7）
+    version: "7",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -755,6 +765,7 @@ export const TOOLS: readonly ToolDef[] = [
         title: { type: "string" },
         // 第 58 批：one_page 为“一页纸”汇报的紧凑版式（宋体五号、单倍行距）
         layout: { type: "string", enum: ["standard", "one_page"] },
+        part: { type: "string", enum: ["first", "next", "last"] },
         sections: {
           type: "array",
           items: {
@@ -786,36 +797,56 @@ export const TOOLS: readonly ToolDef[] = [
       assertOutlineSettled(ctx.db, typeof ctx.claims.rid === "string" ? ctx.claims.rid : null);
       // 事实对照（V16 第 41 批）：内部文书正文引用了“事实 N”的，文末自动加一节对照表；对外文书不加，由交付前检查报出改成证据名称
       // 质量说明（第 42 批）：“通用辅助 · 未经本所质量验收”“草稿 · 待律师复核”不进任何交付文件——独立成段的由内核直接删掉，不靠助手自觉
+      // V55 B2a：段首的〖回应 N〗标记记成段落与主张的对应；律师还没定的项由内核换成占位，不管助手写了什么
+      const rid = typeof ctx.claims.rid === "string" ? ctx.claims.rid : null;
+      const part = rid ? (p.part as PartNo | undefined) : undefined;
+      if (rid && part) {
+        const given = { title: String(p.title), sections: normalizeTables(p.sections) as PartSection[], ...(p.layout ? { layout: p.layout } : {}) };
+        if (part !== "last") {
+          const v = savePart(ctx.db, rid, String(ctx.claims.aid ?? ""), given, part);
+          return { saved_sections: v.sections.length, note: `已收到《${v.title}》前 ${v.sections.length} 节，律师现在就能看。接着用同一个 title 只交后面的节；写完的那次 part 写 last。` };
+        }
+        p = { ...p, sections: joinedSections(ctx.db, rid, given.title, part, given.sections) };
+      }
+      if (Array.isArray(p.sections)) p = { ...p, sections: numberRequests(dropRepeatedTitle(String(p.title ?? ""), p.sections)) };
+      const marks = issueMarks(ctx, p);
+      if (marks) {
+        assertUndecidedMarked(ctx, marks, String(p.title ?? ""));
+        p = { ...p, sections: marks.sections };
+      }
       const scrubbed = Array.isArray(p.sections) ? scrubQualitySections(p.sections as DeliverableSection[]) : { sections: p.sections, removed: 0 };
       if (scrubbed.removed > 0) p = { ...p, sections: scrubbed.sections };
       const facts = ctx.claims.rid && ctx.claims.mid ? factSectionFor(ctx, p) : null;
       if (facts?.section) p = { ...p, sections: [...p.sections, facts.section] };
+      if (rid && Array.isArray(p.sections)) assertNotRewritten({ db: ctx.db, blobs: ctx.blobs }, rid, fileTitle(p.title), p.sections);
       const r = docxRenderReport(ctx.blobs, p, ctx.claims.mid);
       const auto_cleaned = qualityScrubNote(scrubbed.removed);
       // 交付前检查（第 35 批）：工具用语与内部编号外露、夹杂英文、条款编号与互引、大小写金额、错误条号——随结果交回助手当场改正
       const quality_check = deliverableQualityFor(ctx, p, r.storage_uri);
       // 任务内调用（Agent 经本机端点）：登记为草稿成果，律师在执行态与交付件页可见
       if (!ctx.claims.rid) return { ...r, ...(quality_check ? { quality_check } : {}), ...(auto_cleaned ? { auto_cleaned } : {}) };
-      const title = String(p.title ?? "文书").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "").trim().slice(0, 60) || "文书";
+      const title = fileTitle(p.title);
       const textChars = sectionChars(p.sections);
       const reg = registerToolArtifact(ctx, { kind: "agent_report", filename: `${title}.docx`, sha256: r.sha256, storage_uri: r.storage_uri, manifest: { tool: "docx.render_report", sections: Array.isArray(p.sections) ? p.sections.length : 0, tables: Array.isArray(p.sections) ? p.sections.filter((s: any) => s?.table).length : 0, text_chars: textChars, ...(facts?.section ? { fact_section: "auto" } : {}) } });
+      dropParts(ctx.db, ctx.claims.rid, String(p.title));
+      const issue_marks = marks ? noteMarks(ctx, marks, reg.artifact_version_id, String(p.title ?? "")) : null;
       // 版本缩水检查（第 35 批）：同一任务里重出的同名文书比上一版明显变短，提示助手核对是否漏了内容
       const shrink = reg.reused ? null : shrinkCheck(ctx.db, ctx.claims.rid, "agent_report", reg.filename, reg.artifact_version_id, textChars);
-      return { ...r, ...reg, ...(quality_check ? { quality_check } : {}), ...(auto_cleaned ? { auto_cleaned } : {}), ...(shrink ? { shrink } : {}), ...(facts?.note ? { fact_table: facts.note } : {}) };
+      return { ...r, ...reg, ...lengthNote(ctx, reg.artifact_version_id), ...(quality_check ? { quality_check } : {}), ...(auto_cleaned ? { auto_cleaned } : {}), ...(shrink ? { shrink } : {}), ...(facts?.note ? { fact_table: facts.note } : {}), ...(issue_marks ? { issue_marks } : {}) };
     },
   },
   {
     name: "docx.revise",
-    title: "在原件上修订（修订稿 + 清洁稿）",
+    title: "在原件上修订（修订稿）",
     description:
       "按律师意见修改已上传的 Word 原件：每处给出要改的原文（anchor，逐字照抄材料原文、同一段落之内）与新文字（proposed_text，空串为删除；insert_after=true 为在该段之后插入新段落），" +
       "表格相关：insert_after_table=true 把新段落插在整张表格之后（“在第 6.1 款及其后表格之后新增一款”：anchor 写表格前紧挨着的那一段、或表格里任一格的原文，新款沿用表格前那一段的格式与自动编号）；insert_row_after=true 在 anchor 所在的表格行之后新增一行（proposed_text 各格用“｜”分隔，纵向合并的格子留空或不写；整行以修订痕迹显示）；delete_row=true 删除 anchor 所在的整行（proposed_text 为空串）。这四种落位一条修改只用一种。" +
       "表格里的格子：anchor 只写这一格的原文，paragraph_hint 写“行名｜列名”（如“定金｜比例”），行名、列名照原件写。" +
-      "在原件副本上生成带修订痕迹的修订稿（保留原版式、编号、表格）与接受全部修订后的清洁稿，并由系统按实际写入的修改生成《修改对照表》（逐段修改前、修改后与理由），登记为本任务草稿成果；原件不变。" +
+      "在原件副本上生成带修订痕迹的修订稿（保留原版式、编号、表格；内部稿），并由系统按实际写入的修改生成《修改对照表》（逐段修改前、修改后与理由），登记为本任务草稿成果；原件不变。清洁稿与发给对方的版本不在这里出：律师在成果页逐处处理并签发后由系统导出。" +
       "直接正式提交：写入后返回 changes（每个改到的段落改前与改后的整段文字），逐段读一遍。任一处找不到或有歧义时整体不写，逐条返回原因（index 是第几条，从 1 起）。" +
       "补交：内核记着本任务对这份原件上一次提交的完整清单（试写、被退回、已写入都算），更正时不要重发全部修改，只写 amend——replace 按 index 换掉几条、remove 去掉几条、add 在末尾加几条（amend: {} 即照上一次清单原样提交）；给了 amend 就不给 patches。只改几条的也可以用 docx.amend_revision（参数平铺，不带 patches）。内核合成新的完整清单后从原件重新生成，已写入过的生成新版本、旧版本保留。" +
       "dry_run=true 只试写、不生成文件（清单特别大或律师要先看预览时用），试写后正式写入用 amend: {}。" +
-      "修订稿只在最新一版上改（第 76 批）：写成之后再改一律用 amend；每写一次，修订稿、清洁稿、对外版与修改对照表各多一版，要更正的攒齐了一次补交；清单与最新一版相同的不重出（status=unchanged）；同一处修改在同一段里写入后只能再改写一次，再改的不写入（held）；出修订稿那一段最后几分钟不再出新版本（status=wrap_up），把 not_written 列进最终答复。" +
+      "修订稿只在最新一版上改（第 76 批）：写成之后再改一律用 amend；每写一次，修订稿与修改对照表各多一版，要更正的攒齐了一次补交；清单与最新一版相同的不重出（status=unchanged）；同一处修改在同一段里写入后只能再改写一次，再改的不写入（held）；出修订稿那一段最后几分钟不再出新版本（status=wrap_up），把 not_written 列进最终答复。" +
       "页眉、页脚里的文字（材料正文里看不到，试写结果的 header_footer_text 会列出）也能改：该条 paragraph_hint 写“页眉”或“页脚”，anchor 照抄 header_footer_text 里的原文；页眉页脚不加批注，修改理由写在最终答复里。",
     sideEffect: "write_draft",
     resource: "matter_documents",
@@ -853,7 +884,7 @@ export const TOOLS: readonly ToolDef[] = [
       "本任务已经用 docx.revise 对这份原件提交过修改清单（写成修订稿、试写或被退回都算）之后，要更正、去掉或补加几条时用本工具：只写这次要动的几条，其余各条内核记着，不用重发。" +
       "replace 按序号换掉几条：[{index, patch}]，index 是上一次清单里的第几条（从 1 起，以最近一次返回的清单为准），patch 与 docx.revise 的 patches 每条同一写法（anchor 逐字照抄原件原文、proposed_text、comment 等）；" +
       "remove 写要去掉的序号；add 在清单末尾加新的修改（同 patches 每条的写法）。三项至少写一项，同一条不要既换又删。" +
-      "内核在上一次清单上合成新的完整清单，从原件重新生成：已写成过修订稿的出新版本（修订稿、清洁稿、对外版与修改对照表，旧版本保留），返回与 docx.revise 相同（changes 改后整段、amend 统计、dropped / retargeted、held、wrap_up），逐段读一遍。" +
+      "内核在上一次清单上合成新的完整清单，从原件重新生成：已写成过修订稿的出新版本（修订稿与修改对照表，旧版本保留），返回与 docx.revise 相同（changes 改后整段、amend 统计、dropped / retargeted、held、wrap_up），逐段读一遍。" +
       "要更正的攒齐了一次补交。试写过、要照试写的清单原样正式写入的，用 docx.revise 写 amend: {}。",
     sideEffect: "write_draft",
     resource: "matter_documents",
@@ -939,6 +970,21 @@ export const TOOLS: readonly ToolDef[] = [
     invoke: async (p, ctx) => (assertMaterialInScope(ctx, p?.document_version_id), redactApply(ctx.db, ctx.blobs, ctx.claims.mid, p)),
   },
   {
+    name: "materials.digest",
+    title: "逐份材料要点",
+    description: "批量取材料要点：每份给出材料种类、一句话说明、带原文摘句的要点。没读过的由系统逐份读（约 40 份一批），到时间先交回读完的，其余在 pending 里再调一次。材料多于 5 份时先用它通读，再对关键处用 materials.read_excerpt 看原文。",
+    sideEffect: "read",
+    resource: "matter_materials",
+    version: "1",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["document_version_ids"],
+      properties: { document_version_ids: { type: "array", minItems: 1, maxItems: 40, items: { type: "string", minLength: 1, maxLength: 80 } } },
+    },
+    invoke: (p, ctx) => materialsDigest(ctx, p, (docId) => assertMaterialInScope(ctx, docId)),
+  },
+  {
     name: "materials.list",
     title: "材料目录",
     description:
@@ -960,10 +1006,11 @@ export const TOOLS: readonly ToolDef[] = [
       "kind 分四类：risk 条款写了但不利（缺省）/ missing 该有的条款没有 / deviation 偏离本所或客户的审查规则 / consistency 定义、金额、日期、交叉引用前后不一致。" +
       "missing 卡：不写 anchor_text，改写 insert_after（逐字摘自建议插入位置之前那一段的原文，可省略）、suggestion（要补的条款全文），并在 searched_terms 列出查过的说法、searched_docs 列出查过的文件——内核会在材料里逐个复查，找得到的会标“可能误报”。" +
       "deviation 卡必须写 rule_ref（规则编号与要点）。rule_source 标明判断依据：law 法律强制 / firm_rule 本所或客户规则 / general 通用建议（没有规则时的意见，须律师判断）——不要把商业偏好写成法律强制。" +
-      "跨文件审查：同一事项有补充协议、附件、附函的，先读全，按各文件合起来的有效约定判断；卡片挂在本合同的条款上，related 附另一份文件的逐字原文（document_version_id、quote，relation：amends 变更或补充了本条 / conflicts 与本条不一致 / refers 本条援引的内容），内核在那份文件里定位。",
+      "跨文件审查：同一事项有补充协议、附件、附函的，先读全，按各文件合起来的有效约定判断；卡片挂在本合同的条款上，related 附另一份文件的逐字原文（document_version_id、quote，relation：amends 变更或补充了本条 / conflicts 与本条不一致 / refers 本条援引的内容），内核在那份文件里定位。" +
+      "更正本任务已提交的某一张：写 replaces（riskcards.list 返回的 seq）并把那张卡写全，原位替换；律师已处理的不会改。",
     sideEffect: "write_draft",
     resource: "matter_work",
-    version: "4",
+    version: "5",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -977,6 +1024,7 @@ export const TOOLS: readonly ToolDef[] = [
             additionalProperties: false,
             required: ["severity", "issue"],
             properties: {
+              replaces: { type: "integer", minimum: 1 },
               kind: { type: "string", enum: ["risk", "missing", "deviation", "consistency"] },
               clause_ref: { type: "string" },
               anchor_text: { type: "string" },
@@ -1147,6 +1195,116 @@ export const TOOLS: readonly ToolDef[] = [
       },
     },
     invoke: (p, ctx) => outlineSubmit(ctx, p),
+  },
+  {
+    name: "issues.submit",
+    title: "列出对方的主张与程序性事项",
+    description:
+      "答辩状、仲裁答辩书、代理词、质证意见起草之前调用：把对方文书里的诉讼（仲裁）请求与事实主张逐项列出来，交律师在争点页逐项决定怎么回应（承认、否认、部分承认、不知情）。程序性事项（管辖异议、时效抗辩、反诉等）由系统按程序列全，不用你列；有需要律师留意的（例如合同里有仲裁条款、最后一次付款距起诉已满三年）写进 procedural_hints。我方可以打的点写进 ours：一条一句话的抗辩理由，reason 写为什么站得住，evidence 写所依据的材料与原句；主打还是备用由律师选。" +
+      "每一项写一句独立、完整的主张，不要把几个事实并成一项；事实里夹着评价的（“依约支付”“无故拖延”“恶意”），claim 只写事实本身（支付了多少、何时），评价另列一项——律师选“承认”时只认到事实；quote 逐字抄对方文书原句。你可以在 advice 里建议“deny 否认”或“unknown 不知情”，不要建议承认——应当承认的事实不写 advice，由律师定。对方主张的是我方自己做过、没做过、在场或收到的事（签订、收货、付款、收函、没有回复、我方员工说过的话）时 own_act 写 true——材料里没有记载不等于我方不知情；我方提交的书证能证实这一事实时 proved_by_our_documents 写 true：这两种情形系统不显示相应建议。" +
+      "同一主张不会重复列，再次调用只补新的。返回每项的序号 no 与律师目前的决定；律师还没定的也可以先起草，那几段系统会留空。",
+    sideEffect: "write_draft",
+    resource: "matter_work",
+    version: "3",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["doc_kind", "opponent"],
+      properties: {
+        doc_kind: { type: "string" },
+        opponent: {
+          type: "array",
+          minItems: 1,
+          maxItems: 60,
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["claim"],
+            properties: {
+              claim: { type: "string" },
+              document_version_id: { type: "string" },
+              quote: { type: "string" },
+              advice: { type: "string", enum: ["deny", "unknown"] },
+              reason: { type: "string" },
+              own_act: { type: "boolean" },
+              proved_by_our_documents: { type: "boolean" },
+              evidence: {
+                type: "array",
+                maxItems: 12,
+                items: { type: "object", additionalProperties: false, properties: { document_version_id: { type: "string" }, quote: { type: "string" }, note: { type: "string" } } },
+              },
+            },
+          },
+        },
+        ours: {
+          type: "array",
+          maxItems: 30,
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["point"],
+            properties: {
+              point: { type: "string" },
+              reason: { type: "string" },
+              evidence: {
+                type: "array",
+                maxItems: 12,
+                items: { type: "object", additionalProperties: false, properties: { document_version_id: { type: "string" }, quote: { type: "string" }, note: { type: "string" } } },
+              },
+            },
+          },
+        },
+        procedural_hints: {
+          type: "array",
+          maxItems: 12,
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["key", "note"],
+            properties: {
+              key: { type: "string", enum: ["jurisdiction", "arb_agreement", "limitation", "counterclaim", "add_party", "appraisal", "investigate", "witness", "preservation", "arb_validity", "arbitrator"] },
+              note: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+    invoke: (p, ctx) => issuesSubmit(ctx, p),
+  },
+  {
+    name: "issues.get",
+    title: "读取律师定下的回应方式",
+    description:
+      "读取本事项的争点清单与律师的决定：对方主张逐项的回应方式（承认、否认、部分承认及承认到哪里、不知情、律师未定）、程序性事项提不提、法庭归纳的焦点。起草答辩类文书前读取：只按律师的决定写；“部分承认”的只承认到 scope 写明的范围；“律师未定”的项照常在对应段落段首标〖回应 N〗，系统会留出占位。",
+    sideEffect: "read",
+    resource: "matter_work",
+    version: "1",
+    inputSchema: { type: "object", additionalProperties: false, properties: {} },
+    invoke: (_p, ctx) => issuesGet(ctx),
+  },
+  {
+    name: "record.write_back",
+    title: "把本次的指示、依据与理由记回事项",
+    description:
+      "任务结束前调用一次，把这次任务里以后还要用的四样写回事项记录——以后在这个事项里起草、修改的任务只看得到事项记录，看不到这次会话。四样都必填，某一样没有就写空数组 []，不要编。" +
+      "instructions：律师对本案处理方式的要求（例如“维修迟延如实承认再解释”“不主动提时效”），lawyer_words 逐字抄律师在委托说明、填写、追问或作答里的原话，about 用几个字写明针对什么；只对这一次有效的格式、篇幅要求不写，材料里的话一律不能写。" +
+      "authorities：这次文书实际采用的依据，法条写 law 与 article（系统在法规库里核过才保存，并自动取原文），外部检索到的类案写 case_no。" +
+      "reasons：律师对对方第 no 项主张的回应说过理由、而争点页还没写理由的，lawyer_words 逐字抄。facts：这次新提交或新确认的事实编号（fact_id）。",
+    sideEffect: "write_draft",
+    resource: "matter_work",
+    version: "1",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["instructions", "authorities", "reasons", "facts"],
+      properties: {
+        instructions: { type: "array", maxItems: 20, items: { type: "object", additionalProperties: false, required: ["lawyer_words"], properties: { lawyer_words: { type: "string" }, about: { type: "string" } } } },
+        authorities: { type: "array", maxItems: 40, items: { type: "object", additionalProperties: false, properties: { law: { type: "string" }, article: { type: "integer" }, case_no: { type: "string" } } } },
+        reasons: { type: "array", maxItems: 60, items: { type: "object", additionalProperties: false, required: ["no", "lawyer_words"], properties: { no: { type: "integer" }, lawyer_words: { type: "string" } } } },
+        facts: { type: "array", maxItems: 500, items: { type: "string" } },
+      },
+    },
+    invoke: (p, ctx) => recordWriteBack(ctx, p),
   },
   {
     name: "rules.propose",
@@ -1440,6 +1598,9 @@ function deliverableQualityFor(ctx: InvokeCtx, p: { title?: unknown; sections?: 
   }
 }
 
+/** 文书标题取作文件名：去掉文件系统不认的字符。 */
+const fileTitle = (t: unknown): string => String(t ?? "文书").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "").trim().slice(0, 60) || "文书";
+
 export function findTool(name: string): ToolDef | undefined {
   return TOOLS.find((t) => t.name === name);
 }
@@ -1533,6 +1694,8 @@ function rememberCalcResult(name: string, ctx: InvokeCtx, out: unknown): void {
     if (list.length < 60) list.push(JSON.stringify(out).slice(0, 40_000));
     CALC_RESULTS.set(rid, list);
     if (CALC_RESULTS.size > 200) CALC_RESULTS.delete(CALC_RESULTS.keys().next().value!);
+    // V55：数值按事项留底，重启之后签发页仍能认出哪些数算过
+    if (typeof ctx.claims?.mid === "string") saveCalcResult(ctx.db, { matterId: ctx.claims.mid, runId: rid, tool: name }, out);
   } catch {
     // 结果序列化失败不影响工具本身
   }

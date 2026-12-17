@@ -104,7 +104,7 @@
 .mat-pop-body { mask-image: none; padding-bottom: 8px; }
 .mat-pop .role-pills { display: inline-flex; gap: 0; padding: 2px; border-radius: var(--r-sm); background: var(--bg-muted); }
 .mat-pop .mp-row .role-pill, .mat-pop .mp-row .role-pill:not(.on), .mat-pop .mp-row:hover .role-pill:not(.on), .mat-pop .mp-row:focus-within .role-pill:not(.on) { height: 22px; padding: 0 8px; border: 0; border-radius: var(--r-xs); background: transparent; color: var(--text-secondary); font-size: var(--fs-xs); }
-.mat-pop .mp-row .role-pill.on { background: var(--bg-surface); color: var(--text-primary); font-weight: var(--fw-medium); box-shadow: var(--shadow-xs); }
+.mat-pop .mp-row .role-pill.on { background: var(--bg-seg-on); color: var(--text-primary); font-weight: var(--fw-medium); box-shadow: var(--shadow-xs); }
 .mat-pop .mp-row .role-pill:hover:not(.on) { color: var(--text-primary); }
 /* 第三轮（独立评审 R2-11）：材料弹层与输入框同宽，盖住下面推荐卡的图标（原来比下方卡片窄，左缘露出图标） */
 .mat-pop { left: 0; right: 0; }
@@ -119,8 +119,6 @@
 .place-pop { position: fixed; right: auto; bottom: auto; z-index: 61; padding: 0; overflow: hidden; max-height: none; display: flex; flex-direction: column; box-shadow: var(--shadow-lg); }
 .place-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .place-foot { flex: none; border-top: 1px solid var(--border-subtle); }
-.place-suggest { margin-top: var(--sp-2); font-size: var(--fs-caption); color: var(--text-secondary); }
-.place-suggest .btn-link { padding: 0; font-size: inherit; }
 .place-head { padding: var(--sp-3) var(--sp-4) var(--sp-2); }
 .place-title { font-size: var(--fs-body); font-weight: var(--fw-strong); color: var(--text-primary); }
 .place-sub { margin-top: 2px; font-size: var(--fs-xs); color: var(--text-secondary); line-height: 1.6; }

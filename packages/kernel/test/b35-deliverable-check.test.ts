@@ -191,3 +191,50 @@ test("V10 真实走查 V3：对外意见书里讲“本文怎么写”的写作�
   const hits = r.issues.filter((i) => i.kind === "internal_term").map((i) => i.where);
   assert.deepEqual(hits, ["七、问题三第 1 段", "七、问题三第 2 段", "七、问题三第 3 段"], JSON.stringify(r.issues));
 });
+
+test("V55：分几次写入剩下的“本部分重点为……”导语报出；正文里正常说到“本部分”的不报", () => {
+  const hit = (t: string) => checkDeliverable("合同审查意见书", [{ heading: "一、逐条意见", paragraphs: [t] }]).issues.filter((i) => i.kind === "internal_term").map((i) => i.text);
+  assert.equal(hit("本部分重点为付款违约、服务水平、知识产权及会员数据处理。").length, 1);
+  assert.equal(hit("本部分为保密、责任限制、解除、不可抗力、争议解决及通知。").length, 1);
+  assert.deepEqual(hit("甲方逾期支付本部分费用的，按日承担违约金。"), []);
+});
+
+test("V55：复算表的说法（“除以12复现”）进了文书要报；技术文书里的“故障复现”不报", () => {
+  const hit = (t: string) => checkDeliverable("劳动仲裁答辩书", [{ heading: "二、赔偿金", paragraphs: [t] }]).issues.filter((i) => i.kind === "internal_term").length;
+  assert.equal(hit("该37,590.52元可按十三个月应发工资合计451,086.21元除以12复现。"), 1);
+  assert.equal(hit("其算术本身一致，但基数不符合法定口径。"), 1);
+  assert.equal(hit("检测机构到场后该故障未能复现。"), 0);
+});
+
+test("V55：段首标记的编号（“答辩状回应15之后”“见回应12”）写进清单要报；“回应2项请求”不报", () => {
+  const hit = (t: string) => checkDeliverable("提交前核对清单", [{ heading: "清单", paragraphs: [t] }]).issues.filter((i) => i.kind === "internal_term").length;
+  assert.equal(hit("答辩状回应15之后补写违约金计算。"), 1);
+  assert.equal(hit("见回应12，需核对服务记录原件。"), 1);
+  assert.equal(hit("答辩状回应2项请求后，另附证据目录。"), 0);
+  assert.equal(hit("对方在回应2026年7月的函件时确认欠款。"), 0);
+});
+
+test("证据目录里给律师的待办：整张表报一条；只写提交时状态的不报，核对清单照写不误", () => {
+  const cols = ["证据编号", "证据名称", "页数", "原件或复印件", "证明目的", "备注"];
+  const run = (title: string, rows: string[][]) => checkDeliverable(title, [{ heading: "证据目录", paragraphs: [], table: { columns: cols, rows } }], { table: true }).issues.filter((i) => i.kind === "note_to_lawyer" && /证据目录随文书/.test(i.fix));
+  const bad = run("证据目录-甲诉乙", [["证据1", "收款记录", "3", "原件或复印件待核", "拟证明付款情况", "财务台账；补充银行流水、发票及认证抵扣资料。"], ["证据2", "来函", "2", "复印件", "拟证明对方提出异议", "核对来函原件是否另附生产记录"]]);
+  assert.equal(bad.length, 1);
+  assert.match(bad[0]!.text, /待核.*补充银行流水.*核对来函/);
+  assert.equal(run("证据目录-甲诉乙", [["证据1", "经核对的对账单", "3", "原件", "拟证明双方核对、确认欠款", "共3页；含送货单1份"]]).length, 0);
+  assert.equal(run("提交前核对清单-甲诉乙", [["证据1", "收款记录", "3", "待核", "x", "补充银行流水"]]).length, 0);
+  for (const name of ["补充协议一（2025年3月）", "另行约定违约金的函", "保留条款见第5条", "核对单3张"]) assert.equal(run("证据目录-甲诉乙", [["证据1", name, "3", "原件", "拟证明双方约定", name]]).length, 0, name);
+});
+
+test("“母公司口径”“上市公司口径”是尽调、年报的正常说法，不当成讲答辩怎么写", () => {
+  const n = (t: string) => checkDeliverable("法律尽职调查报告", [{ heading: "一、财务", paragraphs: [t] }]).issues.filter((i) => /答辩怎么写/.test(i.fix)).length;
+  assert.equal(n("本表净利润为母公司口径，未合并子公司。"), 0);
+  assert.equal(n("上述数据按上市公司口径披露。"), 0);
+  assert.equal(n("赔偿金按公司口径计算为369,189.72元。"), 1);
+});
+
+test("V55：依据栏写“本所工作底线”、意见书写“必查项”要报；“建议底线”不报", () => {
+  const hit = (t: string) => checkDeliverable("解除程序核对清单", [{ heading: "清单", paragraphs: [t] }]).issues.filter((i) => i.kind === "internal_term").length;
+  assert.equal(hit("劳动合同法第4、43条；本所工作底线"), 1);
+  assert.equal(hit("违约金、解除和争议解决必查项的结论分别见问题8、11。"), 1);
+  assert.equal(hit("建议底线（待客户决定）：预付款不超过合同总价20%。"), 0);
+});

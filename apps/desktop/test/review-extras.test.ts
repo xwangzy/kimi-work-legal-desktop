@@ -1,5 +1,5 @@
 /**
- * v9.4 第 20 批：表格审阅残余（按列排序、复核模式、据此起草、自建列）与工作台残余（批量接受边界、误报驳回、意见表 Word、对外版提示）。
+ * v9.4 第 20 批：表格审阅残余（按列排序、复核模式、据此起草、自建列）与工作台残余（批量接受边界、误报驳回、意见表 Word、修订稿说明）。
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -62,9 +62,9 @@ test("批量接受的边界与内核同一判定：只收提示级与前后不�
   assert.equal(body(src("lib/workbench.ts")), body(kernel));
 });
 
-test("工作台：批量勾选与撤回本批、缺失卡“误报：其实有”、意见表 Word、对外版的可见提示", () => {
+test("工作台：批量勾选与撤回本批、缺失卡“误报：其实有”、意见表 Word、修订稿是内部稿的可见提示", () => {
   const w = src("components/ReviewWorkbench.tsx");
-  for (const s of ["接受所选", "撤回本批", "误报：其实有", "驳回并记住", "意见表 Word", "对外版只有修订，不带系统生成的批注、理由、规则号和底线"]) assert.ok(w.includes(s), s);
+  for (const s of ["接受所选", "撤回本批", "误报：其实有", "驳回并记住", "意见表 Word", "发给对方的版本和清洁稿，在成果页处理完修改并签发后导出"]) assert.ok(w.includes(s), s);
 });
 
 test("对方改动模式：有基线时可切“只看对方改动”，每处并排我方原稿与对方改稿，卡上三个动作（接受对方 / 恢复我方 / 改用退让文本）", () => {
@@ -83,9 +83,7 @@ test("入口：整理案卷精读版接 casefile-organize（视角作方法参�
   assert.equal(COMING_SOON.length, 0);
   assert.ok(COMING_SOON.every((x) => !SCENARIOS.some((c) => c.title === x.title)));
   for (const t of ["起草上诉状", "起草仲裁申请书", "庭审提纲", "财产保全申请", "强制执行申请", "股东会与董事会文件", "交割清单", "规章制度审查"]) assert.ok(SCENARIOS.some((c) => c.title === t && c.skill), t);
-  assert.ok(src("pages/Home.tsx").includes("COMING_SOON.some((x) => x.line === line) &&"), "为空时首页不显示“即将推出”一行");
   assert.ok(src("pages/Methods.tsx").includes('aria-disabled="true"'));
-  assert.ok(src("pages/Home.tsx").includes("即将推出："));
   assert.ok(src("components/ReviewWorkbench.tsx").includes("/start/redline-notes/${matterId}"));
   const amount = SCENARIOS.find((c) => c.id === "amount")!;
   assert.ok(amount.fields.some((f) => (f.options ?? []).includes("LPR 倍数（如上浮 50%）")));

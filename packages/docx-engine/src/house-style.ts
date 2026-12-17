@@ -104,8 +104,9 @@ function rFonts(eastAsia: string): string {
 /** 本产品的 styles.xml（Normal 为缺省段落样式）。 */
 function ourStylesXml(style: HouseStyle): string {
   const f = fonts(style);
+  // 用内置名字的不标“自定义”：标了，Word 一存盘就当成重名，改叫“标题1”“标题 11”，导航窗格和样式库也认不出（V55 真 Word 往返）
   const st = (id: string, name: string, ppr: string, rpr: string, extra = "") =>
-    `<w:style w:type="paragraph" w:customStyle="1" w:styleId="${id}"><w:name w:val="${name}"/><w:basedOn w:val="Normal"/><w:next w:val="${IDS.body}"/><w:qFormat/>${extra}<w:pPr>${ppr}</w:pPr><w:rPr>${rpr}</w:rPr></w:style>`;
+    `<w:style w:type="paragraph"${name.startsWith("Kwl ") ? ` w:customStyle="1"` : ""} w:styleId="${id}"><w:name w:val="${name}"/><w:basedOn w:val="Normal"/><w:next w:val="${IDS.body}"/><w:qFormat/>${extra}<w:pPr>${ppr}</w:pPr><w:rPr>${rpr}</w:rPr></w:style>`;
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault><w:rPr>${rFonts(f.body)}<w:sz w:val="${f.size}"/><w:szCs w:val="${f.size}"/><w:lang w:val="en-US" w:eastAsia="zh-CN"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>${f.line}</w:pPr></w:pPrDefault></w:docDefaults>
 <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/><w:pPr><w:jc w:val="both"/></w:pPr></w:style>
@@ -340,7 +341,7 @@ export function readTemplate(buf: Buffer): TemplateParts | null {
   const styles = stylesBuf.toString("utf8");
   const ids: Partial<Record<Role, string>> = {};
   let normalId = "Normal";
-  for (const m of styles.matchAll(/<w:style\b([^>]*)>([\s\S]*?)<\/w:style>/g)) {
+  for (const m of styles.matchAll(/<w:style\b([^>]*)>((?:(?!<w:style\b)[\s\S])*?)<\/w:style>/g)) {
     if (attrOf(m[1]!, "w:type") !== "paragraph") continue;
     const id = attrOf(m[1]!, "w:styleId");
     const name = /<w:name\s+w:val="([^"]*)"/.exec(m[2]!)?.[1]?.toLowerCase();
@@ -677,10 +678,17 @@ export function inlineRuns(text: string): Run[] {
 
 /**
  * 落款行（复核 R15B-21）：整行是律所名称（可带“（盖章）”）、“（承办）律师：”、各类诉讼主体的署名（答辩人、申请人、上诉人……）、
- * 单独的“（盖章）”或日期。文末几行里出现时右对齐；正文里提到律所的句子不算。
+ * 单独的“（盖章）”或日期。文末几行里出现时右对齐；正文里提到律所的句子不算，以“原告”“被告”起头的整句（带逗号或句末标点）也不算。
  */
 const SIGNATURE_LINE =
-  /^(?:[^，。；,;：:]{2,30}律师事务所(?:（盖章）|\(盖章\))?|律师事务所[:：].{0,30}|(?:承办|经办)?律师[:：].{0,20}|(?:具状人|答辩人|申请人|被申请人|申请执行人|再审申请人|复议申请人|异议人|上诉人|被上诉人|起诉人|反诉人|反诉原告|反诉被告|第三人|委托人|声明人|承诺人|原告|被告)[:：]?.{0,30}|(?:法定代表人|负责人|授权代表|授权代理人|(?:委托)?(?:诉讼)?代理人)(?:或(?:授权代表|授权代理人|委托代理人|负责人))?(?:[（(](?:签名|签字|盖章|签名或盖章|签字或盖章)[)）])?[:：].{0,30}|[（(]盖章[)）]|(?:签署|签发|出具)?日期[:：].{0,20}|(?:\d{4}|[〇零一二三四五六七八九]{4})\s*年\s*\S{1,3}\s*月\s*\S{1,3}\s*日|[_＿\s]*年[_＿\s]*月[_＿\s]*日)$/;
+  /^(?!.*[。；！？]$)(?!.*(?:目录|清单|明细|一览表|对照表|计算表)[:：]?$)(?:[^，。；,;：:]{2,30}律师事务所(?:（盖章）|\(盖章\))?|律师事务所[:：].{0,30}|(?:承办|经办)?律师[:：].{0,20}|(?:具状人|答辩人|申请人|被申请人|申请执行人|再审申请人|复议申请人|异议人|上诉人|被上诉人|起诉人|反诉人|反诉原告|反诉被告|第三人|委托人|声明人|承诺人|原告|被告)(?:[:：].{0,30}|[^，。；,;]{0,30})|(?:法定代表人|负责人|授权代表|授权代理人|(?:委托)?(?:诉讼)?代理人)(?:或(?:授权代表|授权代理人|委托代理人|负责人))?(?:[（(](?:签名|签字|盖章|签名或盖章|签字或盖章)[)）])?[:：].{0,30}|[（(]盖章[)）]|(?:签署|签发|出具)?日期[:：].{0,20}|(?:\d{4}|[〇零一二三四五六七八九]{4})\s*年\s*\S{1,3}\s*月\s*\S{1,3}\s*日|[_＿\s]*年[_＿\s]*月[_＿\s]*日)$/;
+
+/** 以单位名义发的函（V55 真实任务：企业催告函落款“某某有限公司 / 法务部 / 日期”，只有日期右对齐）：日期上方的单位、部门行。 */
+const ORG_SIGN_LINE = /^(?:[^，。；,;：:、]{2,36}(?:公司|集团|中心|合伙企业|合作社|研究院|分行|支行|协会|学院|医院|厂|店)(?:[（(](?:盖章|公章)[)）])?|[^，。；,;：:、]{2,12}(?:部|部门|办公室))$/;
+/** 日期上方、以“（签名）：____”结尾的一行，前面怎么称呼都算（V55 m14：“原告某某公司之诉讼代理人（签名）：____”没认出，和日期分到了两页）。 */
+const PAREN_SIGN_LINE = /^[^。；！？]{2,36}[（(](?:签名|签字|盖章|签章|签名或者?盖章|签字或者?盖章)[)）]\s*[:：]?[\s_＿—-]*$/;
+/** 附页表上方的表名，写成了正文一行（“被告证据目录：”）。 */
+const ANNEX_TITLE_LINE = /^.{0,16}(?:目录|清单|明细表?|一览表|对照表|计算表)[:：]?$/;
 
 /** 把文末连续的落款行改成右对齐（Markdown 转换与 createDocx 共用）。 */
 export function alignSignature(blocks: DocBlock[]): DocBlock[] {
@@ -688,17 +696,35 @@ export function alignSignature(blocks: DocBlock[]): DocBlock[] {
   // 文末是附页表（证据目录、计算表）时，落款在附页之前：跳过末尾的表格与它的小标题再找（第 32 批，复核 A-06）
   let end = out.length - 1;
   // 附页标题的位置（落款认出来之后，附页另起一页）
-  let annexHeading = -1;
-  if (out[end]?.kind === "table") {
+  const annexes: number[] = [];
+  // 表后面还有说明文字时提成标题的小标题：最后没认出落款的改回去（意见书里“付款明细：”＋表＋说明，不是附页）
+  const promoted: [number, DocBlock][] = [];
+  for (let round = 0; round < 4; round += 1) {
+    // 表后面还有几句说明的（“2026年12月1日起，以……为基数继续计算至实际清偿之日止。”，V55 真实复验起诉状）：也算附页，一并跳过
+    let t = end;
+    for (let n = 0; n < 4 && t >= 0 && (out[t]!.kind === "blank" || (out[t]!.kind === "p" && !(out[t] as { sign?: boolean }).sign && !SIGNATURE_LINE.test((out[t] as { runs: { text: string }[] }).runs.map((x) => x.text).join("").trim()))); n += 1) t -= 1;
+    if (out[t]?.kind !== "table") break;
+    const tail = out.slice(t + 1, end + 1).some((b) => b.kind === "p");
+    end = t;
     while (end >= 0 && (out[end]!.kind === "table" || out[end]!.kind === "blank")) end -= 1;
     // 表与它的小标题之间可以有一两段说明（V18 第 43 批真实回归：起诉状落款后接“违约金计算明细”标题 + 一段说明 + 表，
     // 说明段挡在中间，落款没被认出、整段按正文缩进排，附页也紧贴着落款）
     let h = end;
-    for (let skipped = 0; h >= 0 && out[h]!.kind === "p" && skipped < 3; skipped += 1) h -= 1;
-    if (h >= 0 && /^h[123]$/.test(out[h]!.kind)) {
-      annexHeading = h;
-      end = h - 1;
+    const plain = (k: number): string => {
+      const b = out[k]!;
+      return b.kind === "p" ? b.runs.map((r) => r.text).join("").trim() : "";
+    };
+    for (let skipped = 0; h >= 0 && out[h]!.kind === "p" && skipped < 3; skipped += 1) {
+      if (ANNEX_TITLE_LINE.test(plain(h))) {
+        if (tail) promoted.push([h, out[h]!]);
+        out[h] = { kind: "h1", text: plain(h).replace(/[:：]$/, "") };
+        break;
+      }
+      h -= 1;
     }
+    if (!(h >= 0 && /^h[123]$/.test(out[h]!.kind))) break;
+    annexes.push(h);
+    end = h - 1;
   }
   // 第 76 批 L 回归（m25-L-1 答辩书）：“附：1. 本答辩书副本1份；”后面还有续行“2. 证据目录1份。”——续行不以“附”开头，
   // 原先的跳过只认“附：”开头的行，落款三行没被认出、按正文首行缩进排。“附：”之后只有编号续行的，整段一起跳过
@@ -727,16 +753,22 @@ export function alignSignature(blocks: DocBlock[]): DocBlock[] {
     const b = out[k]!;
     if (b.kind !== "p" || b.sign) break;
     const text = b.runs.map((r) => r.text).join("").trim();
-    if (text.length > 40 || !SIGNATURE_LINE.test(text)) break;
+    const above = k > 0 && out[k - 1]!.kind === "p" ? (out[k - 1] as { runs: { text: string }[] }).runs.map((r) => r.text).join("").trim() : "";
+    // 单位、部门行只在下面已经认出日期或署名时才算落款；“此致”下面那一行是受文单位，不算
+    const org = aligned > 0 && ORG_SIGN_LINE.test(text) && !/^(?:此\s*致|致)[，,：:]?$/.test(above);
+    const signed = SIGNATURE_LINE.test(text) || (aligned > 0 && PAREN_SIGN_LINE.test(text));
+    if (text.replace(/[\s_＿]+$/, "").length > 40 || !(signed || org)) break;
     // 落款各行与下一行同页，最后一行除外（第 35 批 R3：律所、经办律师、日期三行跨页拆开）
     out[k] = { kind: "right", text, ...(n > 0 ? { keepNext: true } : {}) };
     aligned += 1;
   }
+  if (aligned === 0) for (const [k, b] of promoted) out[k] = b;
   // 落款之后的附页另起一页（只在确实认出了落款时；没有落款的文书照旧）
-  if (aligned > 0 && annexHeading >= 0) {
-    const hb = out[annexHeading]!;
-    if (hb.kind === "h1" || hb.kind === "h2" || hb.kind === "h3") out[annexHeading] = { ...hb, pageBreakBefore: true };
-  }
+  if (aligned > 0)
+    for (const a of annexes) {
+      const hb = out[a]!;
+      if (hb.kind === "h1" || hb.kind === "h2" || hb.kind === "h3") out[a] = { ...hb, pageBreakBefore: true };
+    }
   // “此致”与下一行（受文机关）放在同一页（第 33 批，Word 实开：“此致”独自落在页末）
   for (let k = 0; k < out.length - 1; k += 1) {
     const b = out[k]!;
@@ -746,7 +778,10 @@ export function alignSignature(blocks: DocBlock[]): DocBlock[] {
       const next = out[k + 1]!;
       if (next.kind === "p" && !next.sign) {
         const t = next.runs.map((r) => r.text).join("").trim();
-        if (t.length > 0 && t.length <= 40 && !/[。；]/.test(t) && !SIGNATURE_LINE.test(t)) out[k + 1] = { ...next, flush: true };
+        if (t.length > 0 && t.length <= 40 && !/[。；]/.test(t) && !SIGNATURE_LINE.test(t)) {
+          // 受文机关与下面的落款也同页：落款整块不单独落到下一页
+          out[k + 1] = { ...next, flush: true, ...(out[k + 2]?.kind === "right" ? { keepNext: true } : {}) };
+        }
       }
     }
   }

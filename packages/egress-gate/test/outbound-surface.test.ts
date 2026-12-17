@@ -29,6 +29,7 @@ const ALLOWED: Readonly<Record<string, string>> = Object.freeze({
   "packages/kap-host/src/host-egress.ts": "宿主出口：undici 只连出站闸门与内核的本机套接字；其余主机名在本进程内失败",
   "packages/kap-host/src/main.ts": "安装上面的宿主出口为进程全局调度器",
   "packages/kernel/src/local-server.ts": "内核本机端点：只监听本机套接字/管道（与开发用回环端口），不发起外连",
+  "packages/kernel/src/services/escrow-tool-host.ts": "V55 恢复份额工具的本机通道：只监听本机套接字/命名管道（地址由一次性连接码派生、30 分钟、错三次即关），不监听网络端口、不发起外连",
   "packages/kernel/src/index.ts": "只有 node:http 的 Server 类型导入",
   "packages/kernel/src/services/prodb.ts": "第 78 批专业数据库自有订阅：node:http 只连出站闸门的本机套接字（socketPath，/m/<事项>/prodb），不直连北大法宝、威科先行",
   "packages/kernel/src/services/prodb-callback.ts": "第 78 批 OAuth 本机回环回调（RFC 8252）：只监听 127.0.0.1 随机端口、只收一次授权码，不发起任何外连",
@@ -199,7 +200,13 @@ test("出网面（D-58）：Electron 主进程只有自动更新（updater.cjs�
     .filter((n) => n.endsWith(".cjs") && !n.includes(".bundle."))
     .filter((n) => NET_MAIN.test(stripComments(readFileSync(join(dir, n), "utf8"))))
     .sort();
-  assert.deepEqual(hits, ["updater.cjs"], `主进程出网位置：${hits.join("、")}`);
+  // V55 G0⑤ escrow-link.cjs：恢复份额工具窗口连本机内核，只许连由连接码派生的本机套接字或命名管道，不许出现主机与端口
+  assert.deepEqual(hits, ["escrow-link.cjs", "updater.cjs"], `主进程出网位置：${hits.join("、")}`);
+  const link = stripComments(readFileSync(join(dir, "escrow-link.cjs"), "utf8"));
+  assert.deepEqual([...link.matchAll(/\bconnect\s*\([^;]*;/g)].map((m) => m[0]), ["connect(addressOf(code));"]);
+  assert.match(link, /const \{ connect \} = require\("node:net"\);/);
+  assert.equal([...link.matchAll(/require\(/g)].length, 5);
+  assert.ok(!/\b(host|port)\b/.test(link) && /\\\\\.\\\\pipe/.test(link) && /join\(tmpdir\(\)/.test(link));
   const up = readFileSync(join(dir, "updater.cjs"), "utf8");
   for (const must of ["setCertificateVerifyProc", "tlsPinMatch", "verifyReleaseManifest", "checkDownloaded", "allowDowngrade = false", "u.host === host"]) assert.ok(up.includes(must), `updater.cjs 缺少 ${must}`);
 });

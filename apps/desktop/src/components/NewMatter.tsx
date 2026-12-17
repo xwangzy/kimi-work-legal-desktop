@@ -17,8 +17,10 @@ import { Modal } from "./Modal.tsx";
 import { notifyDataChanged } from "../lib/events.ts";
 import { Select } from "./Select.tsx";
 import { eventDateProblem, STAGE_LABELS, stagesFor } from "../lib/matter-stage.ts";
-import { createErrorText, pickableColleagues, scopeAvailability, scopeToSubmit, type CollabScope } from "../lib/team-matters.ts";
-import { ScopeField, useDeviceShareApplied, useRelayState, useRoster, useTeamKind } from "./TeamMatter.tsx";
+import { createErrorText, pickableColleagues, scopeAvailability, scopeToSubmit, withTeamOnly, type CollabScope } from "../lib/team-matters.ts";
+import { ScopeField, useDeviceShareApplied, useRelayState, useRoster, useTeamKind, useTeamOnly } from "./TeamMatter.tsx";
+import { EscrowGo } from "./EscrowPanel.tsx";
+import { isEscrowNotReady } from "../lib/trust.ts";
 import { EMPTY_SHARE_BASIS, shareBasisMissing, shareBasisToSubmit, type ShareBasisDraft } from "../lib/share-basis.ts";
 
 // 我方立场（v9.4：补上劳动争议、借贷担保、委托服务、建设工程与二审的立场——S1 评审 §2.4；按业务类型分组提示）
@@ -75,15 +77,17 @@ export function useMatterScope(level: string, initial?: { scope?: CollabScope; m
   const roster = useRoster(team);
   const relay = useRelayState(team);
   const applied = useDeviceShareApplied(team && ws.issuer === "account_ca");
-  const avail = scopeAvailability({ kind, issuer: ws.issuer, level, roster, applied });
+  const teamOnly = useTeamOnly(team);
+  const avail = withTeamOnly(scopeAvailability({ kind, issuer: ws.issuer, level, roster, applied }), teamOnly, level);
+  const eff: CollabScope = avail.must && avail.team ? "team" : scope;
   // 只提交名单里还能加的人（“更多设置”带过来的选择可能已过时）；名单还没取到时原样交给内核核验
   const ok = roster && roster.members.length > 0 ? new Set(pickableColleagues(roster).map((m) => m.user_id)) : null;
   const nameOf = (id: string) => roster?.members.find((m) => m.user_id === id)?.name ?? null;
-  const base = scopeToSubmit(scope, avail, ok ? picked.filter((id) => ok.has(id)) : picked);
+  const base = scopeToSubmit(eff, avail, ok ? picked.filter((id) => ok.has(id)) : picked);
   // 真要提交团队共享时才要依据（选了一起办但不能选、回落到只有我时不要）
   const basisNeed = base.collab_scope === "team" ? shareBasisMissing(basis) : null;
   const sb = base.collab_scope === "team" ? shareBasisToSubmit(basis) : null;
-  return { scope, setScope, picked, setPicked, basis, setBasis, basisNeed, avail, relay, nameOf, submit: sb ? { ...base, share_basis: sb } : base };
+  return { scope: eff, setScope, picked, setPicked, basis, setBasis, basisNeed, avail, relay, nameOf, submit: sb ? { ...base, share_basis: sb } : base };
 }
 
 export function NewMatterDialog({ onClose, onCreated, initial }: { onClose: () => void; onCreated: (m: Matter) => void; /** 第 72 批：从首页“放进哪个事项”的“更多设置”进来时带上已填的三项（第 73 批：连同“谁能看到”与选的同事；第 74 批：连同共享依据）。 */ initial?: { title?: string; stance?: string; confidentiality?: string; scope?: CollabScope; members?: string[]; basis?: ShareBasisDraft } }) {
@@ -106,6 +110,7 @@ export function NewMatterDialog({ onClose, onCreated, initial }: { onClose: () =
     if (t) setF((cur) => ({ ...cur, stance: t.stances.includes(cur.stance) || (t.stance_aliases ?? []).includes(cur.stance) ? cur.stance : t.stances[0]!, stage: t.stage ?? cur.stage }));
   };
   const [err, setErr] = useState("");
+  const [escrowBlocked, setEscrowBlocked] = useState(false);
   const [busy, setBusy] = useState(false);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const submit = async () => {
@@ -143,6 +148,7 @@ export function NewMatterDialog({ onClose, onCreated, initial }: { onClose: () =
       onCreated(r.matter);
     } catch (e) {
       setErr(sc.submit.collab_scope ? createErrorText(e, sc.nameOf) : (e as Error).message);
+      setEscrowBlocked(isEscrowNotReady(e));
     } finally {
       setBusy(false);
     }
@@ -239,7 +245,7 @@ export function NewMatterDialog({ onClose, onCreated, initial }: { onClose: () =
       )}
       {/* 第 73 批：底部按钮吊底（与开始面板、发起前确认同一修法），出错的一句写在按钮旁 */}
       <div className="modal-actions modal-actions-sticky nm-actions">
-        {err && <div className="banner banner-red" role="alert">{err}</div>}
+        {err && <div className="banner banner-red" role="alert">{err}{escrowBlocked && <EscrowGo onGo={onClose} />}</div>}
         {/* 第 74 批（D-324）：团队共享还没选共享依据时，按钮旁说一句 */}
         {!err && sc.basisNeed && <span className="authz-wait-note">{sc.basisNeed}</span>}
         <button className="btn-ghost" onClick={onClose}>取消</button>

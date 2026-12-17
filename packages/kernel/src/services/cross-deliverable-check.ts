@@ -43,6 +43,7 @@ import type { KernelDb } from "../db.ts";
 import type { BlobStore } from "../blobs.ts";
 import { latestAmountDocs, MACHINE_BASIS } from "../executor/amount-reconcile.ts";
 import type { ReviewFinding } from "./independent-review.ts";
+import { CHECKLIST, typedName } from "./doc-type.ts";
 
 export interface CrossIssue {
   /** 同一处不一致的标识：修改后重跑核对，这个标识还在就是没落实。 */
@@ -56,6 +57,12 @@ export interface CrossIssue {
   fix: string;
   /** X1 为 true（必须改）；X5 为 false（须核，交修改轮与律师判断）。 */
   must: boolean;
+  /** 查漏提示：要不要照改得看材料。回看时不按“还在就是没落实”算，交复核人核对不改的理由站不站得住。 */
+  judge?: boolean;
+  /** 查漏提示里“原来有、修改时删没了”也要报的：修改轮之后新出现就交回补改（V55 m13：删不利的引文时，连对那句话的回应一起删掉，回看只核原来几条，没发现）。 */
+  regress?: boolean;
+  /** 问题说的是正文里的某个字样时写上（“14箱/分钟”）：挂到稿子上时，写了这个字样的每一段都点到。 */
+  mark?: string;
 }
 
 // ───────────────────────── 公共 ─────────────────────────
@@ -94,6 +101,8 @@ const clip = (s: string, n = 160): string => {
 /** 文字单元：文书段落、表格里的一个文字格。rowKey 相同的格属于同一行。 */
 interface Unit {
   filename: string;
+  /** 认类型用的名字（文件名认不出时带上标题或登记的类型）。 */
+  typed: string;
   where: string;
   text: string;
   rowKey?: string;
@@ -105,14 +114,14 @@ const cellText = (c: string | number | null | undefined): string => (typeof c ==
 
 function unitsOf(doc: AmountDoc): Unit[] {
   const out: Unit[] = [];
-  for (const p of doc.paragraphs ?? []) if (p.text.trim()) out.push({ filename: doc.filename, where: p.where, text: p.text });
+  for (const p of doc.paragraphs ?? []) if (p.text.trim()) out.push({ filename: doc.filename, typed: typedName(doc), where: p.where, text: p.text });
   for (const r of doc.rows ?? []) {
     let textCells = 0;
     r.cells.forEach((c, ci) => {
       const t = cellText(c);
       if (!t.trim()) return;
       const col = cellText(r.columns?.[ci]).trim();
-      out.push({ filename: doc.filename, where: `${r.where}${col ? `“${col}”列` : `第 ${ci + 1} 列`}`, text: t, rowKey: `${doc.filename}|${r.where}`, label: textCells++ < 2 });
+      out.push({ filename: doc.filename, typed: typedName(doc), where: `${r.where}${col ? `“${col}”列` : `第 ${ci + 1} 列`}`, text: t, rowKey: `${doc.filename}|${r.where}`, label: textCells++ < 2 });
     });
   }
   return out;
@@ -530,10 +539,10 @@ const ANAPHORA = /该条款|该条|该款|该项|上述条款|前述条款|该�
 const NEG_PATTERNS: { re: RegExp; embed?: boolean; clause?: boolean }[] = [
   // “不以此为依据”“不以该版为依据”才承前；“不以工会程序事项为依据”说的是别的事，不承前
   { re: /不(?:以|把|将)([^。；，]{0,40}?)(?:为|作为|作)[^。；，]{0,10}依据/g, embed: true },
-  { re: /(?:不作为|不作|不能作为|不应作为|不宜作为|不得作为|不再作为|并非|不是|不构成)[^。；，]{0,16}依据/g },
+  { re: /(?:不作为|不作|不能作为|不应作为|不宜作为|不得作为|不再作为|(?:并非|不是)(?![仅只单])|不构成)[^。；，]{0,16}依据/g },
   { re: /不再适用|不予适用|不适用|不再援引|不予援引|不再主张/g, clause: true },
   // 第 76 批（V39 m25-r6 答辩书第（二）2 节第 2 段）：“……直接依据劳动法第二十五条第（二）项，而非以2021版作为现行规章制度”
-  { re: /(?:而非|并非|而不是|不是)(?:以|把|将)([^。；，]{0,40}?)(?:为|作为|作)[^。；，]{0,10}(?:依据|规章制度)/g, embed: true },
+  { re: /(?:而非|并非|而不是|不是)(?![仅只单])(?:以|把|将)([^。；，]{0,40}?)(?:为|作为|作)[^。；，]{0,10}(?:依据|规章制度)/g, embed: true },
 ];
 /** 限定式否定：只否定“独立 / 单独 / 直接 / 唯一 / 主 / 必要”依据——不排除作辅助证据、与法律并用。 */
 const NEG_QUALIFIER = /独立|单独|直接|唯一|主要?依据|首要|必要/;
@@ -562,7 +571,7 @@ const POS_PATTERNS: { re: RegExp; embed?: boolean; after?: boolean; fallback?: b
 /** 介词式依据：“依据《X》”“根据2021版手册第5.3条”。 */
 const POS_PREFIX = /(?:依据|根据|按照|依照|基于|适用)(?:的是)?\s*$/;
 /** 分句里肯定词之前出现这些否定，整句是否定（“不把2023版作为无争议直接依据”）。 */
-const CLAUSE_NEG = /不(?:以|把|将|宜|应|能|得|再|作|是|予)|并非/;
+const CLAUSE_NEG = /不(?:以|把|将|宜|应|能|得|再|作|是|予)|并非(?![仅只单])/;
 /** 本句写了别的版本或书名号文件：没写对象的否定句不承上句、不按行推定。 */
 const OTHER_REF = /《|\d{4}\s*年?\s*(?:版|修订)/;
 const NEG_LEAD = /(?:不|非|并非|未|无|不能|不应|不得|不宜|不再)\s*$/;
@@ -783,7 +792,7 @@ function rolesOf(units: readonly Unit[], byKey: ReadonlyMap<string, Obj>): Role[
       if (BACKUP.test(sen.text) || ATTRIB.test(sen.text) || HEDGE.test(sen.text)) return;
       // 主会话（第 65 批真实验收 v39-m18 误报）：叙述对方的行为（“被申请人以……为由，依据《员工手册（2023版）》……解除”）不是我方把它当依据——
       // 按文书一方定对方的称谓：申请书、起诉状、上诉状里对方是被申请人、被告、被上诉人；答辩书、答辩状里对方是申请人、原告、上诉人
-      if (counterpartNarrates(u.filename, sen.text)) return;
+      if (counterpartNarrates(u.typed, sen.text)) return;
       const inNeg = (a: number, b: number): boolean => negSpans.some(([x, y]) => a < y && x < b);
       const posFound = new Map<Mention, Grade>();
       const found = (m: Mention, g: Grade): void => {
@@ -929,7 +938,7 @@ export function explainRoles(docs: readonly AmountDoc[]): { object: string; sign
 
 // ───────────────────────── 第 76 批：同一文书内的口径（L-2 / L-6） ─────────────────────────
 /** 律师递交前逐项核对的控制件：自身口径不一同样会误导律师（第 65 批真实验收 v39-m25 的教训）。 */
-const CONTROL_DOC = /核对清单|核对表|提交前核对/;
+const CONTROL_DOC = new RegExp(`${CHECKLIST.source}|提交前核对`);
 
 /**
  * 同一依据在同一份文书所有出现位置的口径一致（V39 m25-r3、m25-r6 最后两轮都栽在这里，跨交付件核对按设计跳过同一文件）：
@@ -971,7 +980,7 @@ function selfIssues(docs: readonly AmountDoc[]): CrossIssue[] {
         text: clip(first.sentence),
         problem: `${o.label}在同一份文件里口径不一：${spots(posSide)}——${realUse ? "作为依据使用" : "用来证明知悉或拿其中规则证明事实"}；${spots(negSide)}——却写它不作为依据`,
         fix: `按律师确定的口径统一本文件各处：确定不作依据的，改掉作依据使用的几处（确属只作辅助证据或备位的写明）；确定作依据的，删改“不作为依据”的说法。其他成果里的同一说法一并核对`,
-        must: realUse && (isFiled(d.filename) || CONTROL_DOC.test(d.filename)),
+        must: realUse && (isFiled(typedName(d)) || CONTROL_DOC.test(typedName(d))),
       });
     }
   }

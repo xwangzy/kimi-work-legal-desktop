@@ -49,6 +49,8 @@ const PATHS: readonly RegExp[] = [
   /^\/v1\/auth\/devices\/[A-Za-z0-9_-]{1,128}\/name$/,
   // 第 71 批（V45，D-298）：让本人账号的一台电脑退出登录（POST，空请求体；可逆，不吊销设备）
   /^\/v1\/auth\/devices\/[A-Za-z0-9_-]{1,128}\/signout$/,
+  // V55 恢复第 8 项（云端待做）：个人工作室新电脑登录的二次确认（开关；放行或拒绝一台，请求体只有一个布尔值）
+  /^\/v1\/auth\/new-device-confirm(?:\/[A-Za-z0-9_-]{1,128})?$/,
   /^\/v1\/audit\?after=\d{1,15}&limit=\d{1,3}$/,
   // 第 13 批：开通与成员入组（开通码兑换、入组申请与取回、管理员发邀请与批准；记录编号固定 16 位）
   /^\/v1\/activation\/redeem$/,
@@ -88,6 +90,27 @@ const PATHS: readonly RegExp[] = [
   // 第 75 批（V49，D-336 / D-341 用户 12-03 放行）：律师端使用统计（POST，设备签名，随控制面同步；请求体只有租户编号与至多 200 条事件——
   // 事件编号、类型、截到分钟的时刻与按类型白名单的枚举 / 小整数；不含事项、任务、成果编号与任何文字。口径见 residency.json 第 31 类）
   /^\/v1\/devices\/activity$/,
+  // V55（G0④～⑧、G1a、G1c）：本所治理文件、通知、删除与解除保全的第二人确认、核对码比对结果、本人对新电脑的回答、成员移出的计数、
+  // 操作记录每日链头、办公去向与标识日志、不使用 AI 的事项——只有编号、时刻、计数与枚举，不含事项名称、姓名与内容；路径与《V55 云端接口契约》一致
+  /^\/v1\/firm-governance$/,
+  /^\/v1\/notices$/,
+  /^\/v1\/notices\/[A-Za-z0-9_-]{1,80}\/read$/,
+  /^\/v1\/matter-confirmations$/,
+  /^\/v1\/matter-confirmations\/mcf_[A-Za-z0-9_-]{8,40}\/(?:confirm|reject|withdraw)$/,
+  /^\/v1\/join-requests\/jr_[A-Za-z0-9_-]{16}\/check$/,
+  /^\/v1\/devices\/[A-Za-z0-9_-]{1,200}\/receipt$/,
+  /^\/v1\/member-removals$/,
+  // V55 恢复第 8 项：没进目录的电脑写的成员改动后来生效了；两台电脑收到的设备目录不一样（只有编号、时刻、版本与摘要）
+  /^\/v1\/late-events$/,
+  /^\/v1\/directory-conflicts$/,
+  /^\/v1\/escrow-(?:uses|custody)$/,
+  /^\/v1\/audit\/heads$/,
+  /^\/v1\/firm-records\/(?:office|labels|device-counts)$/,
+  // V55 恢复第 8 项：停用后删除本机团队事项密钥（取指令、回执）；系统失败的用量返还（只有请求编号与原因）；按事项关外部检索（匿名编号与一个开关）
+  /^\/v1\/device\/key-wipe(?:\/done)?$/,
+  /^\/v1\/usage\/refunds$/,
+  /^\/v1\/anon-matters\/[A-Za-z0-9_-]{16,64}\/search-block$/,
+  /^\/v1\/anon-matters\/[A-Za-z0-9_-]{16,64}\/ai-block$/,
 ];
 const METHODS = new Set(["GET", "POST", "PUT", "DELETE"]);
 // 第 44 批：x-kwl-session = 账号会话令牌（内核从封装文件读出、只附在控制面请求上）

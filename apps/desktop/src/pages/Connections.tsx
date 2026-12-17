@@ -12,6 +12,7 @@
  * （所有成员：团队名称、我的角色、名额与用量、团队共享、离所交接、退出团队；管理员另有成员、邀请、电脑待确认、新电脑策略），
  * “管理”只留团队策略、操作记录、技术支持、代号准确度（管理员与合伙人）。
  */
+import { PersonalFlow } from "../components/DataFlow.tsx";
 import { ConfirmButton } from "../components/ConfirmButton.tsx";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import "../styles-dataflow.css";
@@ -20,18 +21,22 @@ import { notifyDataChanged } from "../lib/events.ts";
 import { api, recovery as recoveryApi, updates, type AiAuthorization, type Capabilities, type ConnectionDiagnosis, type ContentCheckResult, type ContentStatus, type ControlPlaneStatus, type PolicyDraft } from "../api.ts";
 import { CONTENT_CHECK_FAILED, CONTENT_PANEL_NOTE, contentCheckLine, contentSourceLine, contentStaleLine } from "../lib/content-labels.ts";
 import { nav, OPEN_GUIDE, type SettingsTab } from "../App.tsx";
-import { displayVersion, fmtDate, fmtTime, groupDigits, RESEARCH_SOURCE_LABEL } from "../lib/labels.ts";
+import { ACTIVITY_STATS_TEXT, displayVersion, fmtDate, fmtTime, groupDigits, RESEARCH_SOURCE_LABEL } from "../lib/labels.ts";
 import { deviceSafetyTile } from "../lib/device-status.ts";
 import { applyUiTheme, applyUiZoom, readUiTheme, readUiZoom, UI_THEME_OPTIONS, UI_ZOOM_OPTIONS } from "../lib/ui-prefs.ts";
 import { RecallEvalPanel } from "./RecallEval.tsx";
 import { CpAuditPanel } from "./FirmUsage.tsx";
 import { PersonalUsage } from "./PersonalUsage.tsx";
 import { AccountSection } from "../components/AccountPanel.tsx";
+import { DICTATION_NOTE, readDictation } from "../lib/dictation.ts";
 import { SupportUpload } from "../components/SupportUpload.tsx";
+import { DiagPackages } from "../components/DiagPackages.tsx";
 import { TeamShare } from "../components/TeamShare.tsx";
 import { POLICY_DRAFT_PRESET, SHARE_RELAY_CHANGED, SHARE_RELAY_RELOAD, ShareRelayExpiring, ShareRelayRow } from "../components/ShareRelayRow.tsx";
 import { relaxationText as relaxationLabel, TEAM_ROSTER_VISIBILITY_TEXT } from "../lib/team-matters.ts";
 import { MembersAdmin } from "../components/MembersAdmin.tsx";
+import { EscrowPanel } from "../components/EscrowPanel.tsx";
+import { GovernancePanel } from "../components/GovernancePanel.tsx";
 import { MemberDevicePolicy, TeamAdmin } from "../components/TeamAdmin.tsx";
 import { LeaveTeam, TeamHeader, WorkspaceSection } from "../components/TeamSpace.tsx";
 import { useWorkspace, type WorkspaceState } from "../components/WorkspaceSwitch.tsx";
@@ -44,6 +49,10 @@ import { DepartedMembers } from "../components/DepartedMembers.tsx";
 import { DocStyle } from "../components/DocStyle.tsx";
 import { WritingPrefs } from "../components/WritingPrefs.tsx";
 import { Select } from "../components/Select.tsx";
+import { ArchiveSetting } from "../components/ArchiveCopy.tsx";
+import { ARCHIVE_LAYOUT_TEXT } from "../lib/archive.ts";
+import type { ArchiveLayout } from "../api-archive.ts";
+import { DictationSetting } from "../components/Dictate.tsx";
 import { SettingRow } from "../components/SettingRow.tsx";
 import { FirmRootBanner, FirmRootRow } from "../components/FirmRootBackup.tsx";
 import { Icon } from "../components/Icons.tsx";
@@ -283,6 +292,8 @@ function GeneralTab({ version }: { version: string }) {
             在 Windows“设置 → 系统 → 通知”里关闭 Kimi Work 的通知。
           </details>
         </SettingRow>
+        {/* V55 恢复第 9 项：系统听写，缺省不出现 */}
+        <DictationSetting />
         {/* 首次上手指南（2026-11）：五步认识事项、发起任务、复核成果、期限与问答 */}
         <SettingRow label="上手指南" hint="用一分钟认识事项、发起任务、复核成果和期限提醒。">
           <button className="btn-ghost btn-sm" onClick={() => window.dispatchEvent(new Event(OPEN_GUIDE))}>
@@ -303,6 +314,7 @@ function WritingTab() {
       <div className="panel">
         <DocStyle />
         <WritingPrefs />
+        <ArchiveSetting />
         <SettingRow label="本所范本" hint="本所常用的合同范本，审合同时每条意见旁会列出范本的写法。">
           <button className="btn-ghost btn-sm" onClick={() => nav("/methods")}>
             去“方法与模板”管理范本 →
@@ -335,8 +347,10 @@ function VisibilityTab({ gate, im, recovery, firm, syncOn }: { gate: any; im: an
   const inTeam = ws.kind === "team";
   // 第 78 批（12-09 走查）：去向说明补上专业数据库与通用办公——授权条款已把它们列为次处理者，这一页原先只画了“这台电脑 → 中软 → Kimi 模型”
   const [platformDbs, setPlatformDbs] = useState<string[]>([]);
+  // 使用统计随中软账号同步发出；没连中软账号的工作区不发
+  const [viaCloud, setViaCloud] = useState(false);
   useEffect(() => {
-    api.quotaStatus().then((q) => setPlatformDbs(q.mode === "control_plane" ? (q.research?.sources ?? []) : [])).catch(() => setPlatformDbs([]));
+    api.quotaStatus().then((q) => { setViaCloud(q.mode === "control_plane"); setPlatformDbs(q.mode === "control_plane" ? (q.research?.sources ?? []) : []); }).catch(() => setPlatformDbs([]));
   }, []);
   useEffect(() => {
     api.exampleRequest().then(setExample).catch(() => setExample(null));
@@ -389,6 +403,7 @@ function VisibilityTab({ gate, im, recovery, firm, syncOn }: { gate: any; im: an
         { label: "只转发，不保存", tone: "pass", items: [{ text: "发给 AI 的任务内容与问答的问题", note: "已把姓名、证件号等换成代号" }, ...(gate?.search_configured ? [{ text: "联网检索的查询", note: "默认去掉当事人名称，转发给检索服务" }] : [])] },
         // 原句保留（第 44 批口径：用量单位就是 token，如实写出中软看得到的字段）
         { label: "保存（不含内容）", tone: "meta", items: [{ text: "账号与用量记录", note: "你的登录邮箱、姓名和登记的电脑，以及每次 AI 调用的用量（请求编号、模型、token 数、金额）；看不到内容" }, { text: "匿名事项编号、调用记录与律所规则" }] },
+        { label: "待书面确认", tone: "warn", items: [{ text: "中软 MaaS 平台（向 Kimi 发起模型调用）是否留存内容、留多久" }] },
       ],
     },
     {
@@ -398,7 +413,7 @@ function VisibilityTab({ gate, im, recovery, firm, syncOn }: { gate: any; im: an
       sub: "月之暗面",
       groups: [
         { label: "处理", tone: "plain", items: [{ text: "换成代号后的任务内容与问题", note: "生成回答后返回这台电脑" }] },
-        { label: "书面确认", tone: "warn", items: [{ text: "与月之暗面“不用于训练、不保留”的书面确认：待签署" }] },
+        { label: "书面确认", tone: "warn", items: [{ text: "与月之暗面“不用于训练、不保留”的书面确认：待签署" }, { text: "通用办公与平台数据库用到的托管智能体在哪里处理、是否出境：待书面确认。涉外或不许出境的材料，请先不要用这两项" }] },
       ],
     },
   ];
@@ -411,10 +426,14 @@ function VisibilityTab({ gate, im, recovery, firm, syncOn }: { gate: any; im: an
     ...(im.length > 0 ? [{ name: "从聊天工具转文件", line: "文字与文件经所用的聊天平台（如企业微信）传递" }] : []),
     ...(syncOn ? [{ name: "团队共享", line: "经律所指定的共享文件夹同步（加密）" }] : []),
     ...(inTeam ? [{ name: "团队同事名单", line: TEAM_ROSTER_VISIBILITY_TEXT }] : []),
-    // 第 74 批（D-320 / D-330）：负责人删除团队共享事项后 7 天内彻底清除（原来写“保存到律所停止使用”）
-    ...(relayStored ? [{ name: "团队事项的加密副本", line: `中软打不开，只看得到大小、时间和哪几台电脑参与；负责人删除事项后 7 天内彻底清除${relayOn ? "" : "；本所已关闭这一项，已存的仍在"}` }] : []),
+    // 第 74 批（D-320 / D-330）：负责人删除团队共享事项后 7 天内清除（原来写“保存到律所停止使用”）
+    ...(relayStored ? [{ name: "团队事项的加密副本", line: `中软打不开，只看得到大小、时间和哪几台电脑参与；负责人删除事项后 7 天内清除，备份里的旧副本再过 14 天内清除${relayOn ? "" : "；本所已关闭这一项，已存的仍在"}` }] : []),
     // 第 10 批 S9：期限提醒交中软通知服务——中软只保存提醒时间与接收设备，内容加密
     ...(gate?.notify_configured ? [{ name: "电脑关机时的期限提醒", line: "中软只保存响铃时间和接收电脑，提醒内容加密；响过 7 天后删除" }] : []),
+    ...(!viaCloud ? [] : [{ name: "使用统计", line: `${ACTIVITY_STATS_TEXT}${inTeam ? "；本所管理员只看得到全所合计，可以在控制台整体关闭" : ""}` }]),
+    { name: "导出对外版时不带末页标识", line: "中软留一条记录：成员编号、电脑编号、时间、文件大小与文件的校验值；不含文件名、事项和正文，保存 400 天" },
+    ...(readDictation() ? [{ name: "听写", line: DICTATION_NOTE }] : []),
+    { name: "登录短信", line: "用手机号登录时，中软经短信服务商向这个号码发验证码" },
     ...(updatesOn ? [{ name: "检查更新", line: "中软保存访问记录（IP 与版本）" }] : []),
     // 复核 S8A-05：法规库与方法模板的在线更新也是一条出网（服务端看得到账号与设备）
     ...(contentOn ? [{ name: "法规库与方法模板更新", line: "中软保存下载记录（账号、设备、版本与时间；不含案件信息）" }] : []),
@@ -522,6 +541,7 @@ function VisibilityTab({ gate, im, recovery, firm, syncOn }: { gate: any; im: an
       </section>
 
       <div className="dfx-folds">
+        <PersonalFlow />
         <details className="dfx-fold">
           <summary>
             <span className="dfx-fold-title">发出前替换了什么</span>
@@ -849,6 +869,12 @@ function AccountTab({ ws }: { ws: WorkspaceState }) {
         {cp && cp.mode === "control_plane" && <AccountSection firm={firm?.firm?.name ?? null} />}
       </section>
       )}
+      {cp && cp.mode !== "control_plane" && (
+        <section className="panel device-section" aria-labelledby="sec-noaccount">
+          <h2 className="section-h h-section" id="sec-noaccount">{firm ? "登录" : "账号"}</h2>
+          <p className="muted">这个工作区没有连接中软账号：事项、材料和设置都只在这台电脑上，没有要登录或退出的账号。</p>
+        </section>
+      )}
     </div>
   );
 }
@@ -905,6 +931,9 @@ function TeamTab({ ws, mySafety }: { ws: WorkspaceState; mySafety: string | null
           <PolicyTab key={policyKey} relayRowAbove />
         </section>
       )}
+      {/* V55：恢复份额（G0⑤）与本所治理（G0⑦、G1a）——所内每个人都看得到，能做什么按角色 */}
+      <EscrowPanel admin={f.adminTab} />
+      <GovernancePanel canExport={f.teamRead} />
       <section className="panel device-section" aria-labelledby="sec-share">
         <h2 className="section-h h-section" id="sec-share">协作与离开</h2>
         <TeamShare admin={f.teamRead} note={note} canEnable={f.teamAdmin} relayRowAbove={f.adminTab} />
@@ -952,6 +981,7 @@ function BackupTab({ caps, gate, support = null, supportOpen = false }: { caps: 
         <DiagExportRow>
           <SupportUpload allowed={gate ? !!gate.support_upload_allowed : null} configured={gate ? !!gate.support_configured : null} />
         </DiagExportRow>
+        <DiagPackages />
         {/* Windows 环境自检（v9.2 §3.7；Y5 P1-6）：只提示会让“本机加密保存”打折扣的系统设置，读不到的写“未知”；给 IT 看，默认折叠 */}
         {env && env.platform === "win32" && (
           // 不自动展开（第 26 批，评审 U2-11）：律师只需知道要不要找 IT；明细给 IT，可一键复制
@@ -1378,7 +1408,7 @@ function DiagnosticsTab({ caps, gate, devices, unresolved, onReconciled, im, rec
         <ol className="plain-list">
           <li>案件数据在本机加密保存，解密密钥受 Windows 数据保护（DPAPI）保护、与你的 Windows 账户绑定；以同一账户运行的其他程序（包括恶意软件）技术上可以调用同一保护机制，使用域账户的律所，域管理员按 Windows 的设计也具备恢复能力。</li>
           <li>这台电脑的身份凭证与解密密钥目前由软件保存，尚未存放在电脑的安全芯片（TPM）中。</li>
-          <li>律所恢复所需的根密钥目前保存在各成员的电脑上；律所版将改为线下分片保管。</li>
+          <li>恢复团队事项用的私钥拆成 5 份，由本所指定的保管人分别保管，凑齐 3 份才能用；没有分发之前，它在开通本所的那台电脑上（见“设置 → 团队 → 恢复份额”）。</li>
           <li>删除事项会销毁本机密钥并删除数据；Windows 还原点、文件历史和备份软件中的旧副本不在删除范围内。</li>
           <li>建议开启 BitLocker，并使用本机（非漫游、非重定向）的用户目录。</li>
         </ol>
@@ -1761,7 +1791,7 @@ function DraftContent({ d }: { d: PolicyDraft }) {
         有效期：{fmtTime(String(doc.issued_at ?? ""))} 至 {fmtTime(String(doc.expires_at ?? ""))}
         <div className="muted">
           最高档位：{MODE_TEXT[String(b.max_mode)] ?? String(b.max_mode)} · “放手做”可以事先同意：{Array.isArray(b.auto_preauthorizations) && b.auto_preauthorizations.length > 0 ? b.auto_preauthorizations.join("、") : "无"} ·
-          官方网站之外还可打开的网站：{Array.isArray(b.fetch_allowlist_extra) && b.fetch_allowlist_extra.length > 0 ? b.fetch_allowlist_extra.join("、") : "无"} · 敏感事项用通用 AI 服务：{b.l3a_standard_model === "allow" ? "放开" : "不放开"} · 上传诊断包给中软支持：{b.support_upload === "allow" ? "允许" : "不允许"} · 经中软共享服务的团队共享：{b.share_relay === "allow" ? "允许" : "不允许"}
+          官方网站之外还可打开的网站：{Array.isArray(b.fetch_allowlist_extra) && b.fetch_allowlist_extra.length > 0 ? b.fetch_allowlist_extra.join("、") : "无"} · 敏感事项用通用 AI 服务：{b.l3a_standard_model === "allow" ? "放开" : "不放开"} · 上传诊断包给中软支持：{b.support_upload === "allow" ? "允许" : "不允许"} · 经中软共享服务的团队共享：{b.share_relay === "allow" ? "允许" : "不允许"} · 新材料自动让 AI 先读：{b.material_read_ahead === "on" ? "缺省打开" : "由律师按事项打开"} · 系统听写：{b.dictation === "on" ? "允许" : "不允许"} · 签发后另存的子文件夹：{b.archive_layout ? `建议${ARCHIVE_LAYOUT_TEXT[b.archive_layout as ArchiveLayout]}` : "没有建议"}
         </div>
       </div>
     );
@@ -1792,6 +1822,8 @@ function PolicyDraftForm({ busy, base = null, onSubmit }: { busy: boolean; base?
   const [l3a, setL3a] = useState(base?.l3a_standard_model === "allow");
   const [support, setSupport] = useState(base?.support_upload === "allow");
   const [relay, setRelay] = useState(base?.share_relay === "allow");
+  const [dictation, setDictation] = useState(base?.dictation === "on");
+  const [archive, setArchive] = useState<ArchiveLayout | "">(base?.archive_layout ?? "");
   const [ttl, setTtl] = useState(30);
   // 第 73 批（设计评分第一轮 T8）：团队策略首行“关闭…”——预置“不允许同事之间同步”、滚到这里并提示核对（其余各项保持现在生效的样子）
   const formRef = useRef<HTMLDivElement>(null);
@@ -1842,11 +1874,19 @@ function PolicyDraftForm({ busy, base = null, onSubmit }: { busy: boolean; base?
               <label className="pd-check">
                 <input type="checkbox" checked={relay} onChange={(e) => setRelay(e.target.checked)} /> 同事之间可以经中软同步团队事项（加密，中软打不开）
               </label>
+              <label className="pd-check">
+                <input type="checkbox" checked={dictation} onChange={(e) => setDictation(e.target.checked)} /> 律师可以用电脑系统自带的听写（语音由操作系统处理，有的系统会发给系统厂商）
+              </label>
               {relay && (
                 <span className="sg-help">
-                  开启后，团队事项会加密后经中软在同事电脑之间同步（中软打不开）；负责人删除团队共享事项后，中软上的副本 7 天内彻底清除；关闭后已存的副本保留到律所停止使用。
+                  开启后，团队事项会加密后经中软在同事电脑之间同步（中软打不开）；负责人删除团队共享事项后，中软上的副本 7 天内清除，备份里的旧副本再过 14 天内清除（访问日志里的随机事项编号保留 190 天）；关闭后已存的副本保留到律所停止使用。
                 </span>
               )}
+            </span>
+            <span className="sg-k">签发后另存</span>
+            <span className="sg-v sg-select">
+              <Select aria-label="签发后另存的子文件夹建议" value={archive} onChange={(v) => setArchive(v as ArchiveLayout | "")} options={[{ value: "", label: "不给建议" }, ...(Object.keys(ARCHIVE_LAYOUT_TEXT) as ArchiveLayout[]).map((k) => ({ value: k, label: ARCHIVE_LAYOUT_TEXT[k] }))]} />
+              <span className="sg-help">建议怎么分子文件夹；存到哪里由每位律师在自己电脑上选</span>
             </span>
             <span className="sg-k">有效期</span>
             <span className="sg-v">
@@ -1855,14 +1895,14 @@ function PolicyDraftForm({ busy, base = null, onSubmit }: { busy: boolean; base?
               </span>
             </span>
           </div>
-          {(support || relay) && <div className="banner banner-gray">勾选后，没更新软件的电脑会暂时按最严规则运行，直到更新。建议先让全所电脑更新到最新版。</div>}
+          {(support || relay || dictation || archive) && <div className="banner banner-gray">勾选后，没更新软件的电脑会暂时按最严规则运行，直到更新。建议先让全所电脑更新到最新版。</div>}
           <div className="muted pd-note">{base ? "初值是现在生效的规则，只改要改的那几项。" : ""}放宽的规则须管理员各自在电脑上确认后才生效（团队版 1 人，律所版 2 人）。</div>
           <button
             className="btn-primary btn-sm"
             disabled={busy}
             onClick={() =>
               onSubmit(
-                { max_mode: maxMode, auto_preauthorizations: maxMode === "auto" && preSearch ? ["search_generalized"] : [], fetch_allowlist_extra: [...new Set(domains)], l3a_standard_model: l3a ? "allow" : "deny", ...(support ? { support_upload: "allow" } : {}), ...(relay ? { share_relay: "allow" } : {}) },
+                { max_mode: maxMode, auto_preauthorizations: maxMode === "auto" && preSearch ? ["search_generalized"] : [], fetch_allowlist_extra: [...new Set(domains)], l3a_standard_model: l3a ? "allow" : "deny", ...(support ? { support_upload: "allow" } : {}), ...(relay ? { share_relay: "allow" } : {}), ...(base?.material_read_ahead ? { material_read_ahead: base.material_read_ahead } : {}), ...(dictation ? { dictation: "on" } : {}), ...(archive ? { archive_layout: archive } : {}) },
                 ttl,
               )
             }

@@ -53,7 +53,7 @@ export const LEVEL_LABELS: Record<string, string> = {
 };
 
 /** 成果状态（交付件页、执行页版本记录同一份）。 */
-export const ARTIFACT_STATUS_LABELS: Record<string, string> = { draft: "草稿", pending_review: "待复核", approved: "已签发", issued: "已发送", rejected: "已退回", superseded: "已被替代" };
+export const ARTIFACT_STATUS_LABELS: Record<string, string> = { draft: "草稿", pending_review: "等签发", approved: "已签发", issued: "已发出", rejected: "已退回", superseded: "已被替代" };
 
 export const RUN_STATUS_LABELS: Record<string, string> = {
   created: "已创建",
@@ -345,8 +345,8 @@ export const PARSE_FLAG_TEXT: Record<string, string | ((n: string) => string)> =
   tables_flattened: "表格按文字读取",
   tables_as_rows: "表格按行读取（合并单元格可能错位）",
   list_numbers_rendered: "",
-  comments_revisions_ignored: "批注与修订没有读取",
-  comments_ignored: "批注没有读取",
+  comments_revisions_ignored: "文件里的批注与修订没有读取，请自行查看",
+  comments_ignored: "文件里的批注没有读取，请自行查看",
   tracked_changes_listed: "修订痕迹已逐处列在正文之后",
   xlsx_values_only: "只读了表格里的值，公式没有计算",
   xlsx_truncated: "表格太大，只读了前一部分",
@@ -383,6 +383,10 @@ export function reocrResultText(filename: string, r: { quality_flags: readonly s
   const flags = parseFlagsText(r.quality_flags);
   return `《${filename}》已重新识别${r.pages_with_issues > 0 ? `：${flags || `${r.pages_with_issues} 页需核对原件`}` : "，未见识别不清的页"}。之后发起的任务用新识别的文字；已完成的任务不受影响。`;
 }
+
+/** 使用统计报了什么：数据去向页与任务的数据去向共用这一段（事实见 kernel services/activity-outbox.ts、控制面 activity.ts）。 */
+export const ACTIVITY_STATS_TEXT =
+  "每次任务开始、结束和成果签发、导出的时刻（只到分钟）与次数，任务做成没有、交出几份成果，按成员和电脑记，发给中软的平台运营，用于服务跟进与产品改进，保存 13 个月；不含事项名称、文件和对话内容";
 
 export function parseFlagsText(flags: readonly string[]): string {
   const notes: string[] = [];

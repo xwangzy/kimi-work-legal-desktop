@@ -55,12 +55,12 @@ test("复核 R2B-27：运行里在材料中核到的离线案号与成果里的�
 });
 
 test("签发页（Astra M-2）：没通过的系统检查项可直接去处理；有材料缺口须勾选“已向客户说明”才能签发；显示复核人或签发人", () => {
-  const src = readFileSync(fileURLToPath(new URL("../src/pages/Review.tsx", import.meta.url)), "utf8");
+  const src = ["pages/Review.tsx", "components/SignChecks.tsx"].map((f) => readFileSync(fileURLToPath(new URL(`../src/${f}`, import.meta.url)), "utf8")).join("\n");
   assert.match(src, /去看材料/);
   assert.match(src, /去核对/);
   assert.match(src, /看最新版本/);
   assert.match(src, /gaps_disclosed: gapsAck/);
-  assert.match(src, /\(gaps > 0 && !gapsAck\)/, "缺口没确认时签发按钮不可用");
+  assert.match(src, /: gaps > 0 && !gapsAck\s*\? "有没读到的材料，要先确认知悉"/, "缺口没确认时签发按钮不可用");
   assert.match(src, /复核人：/);
   assert.match(src, /签发人：/);
   assert.match(src, /退回人：/, "已退回的显示退回人（复核 RB16B-09）");
@@ -114,6 +114,20 @@ test("预览角标（C-03）：Markdown 与隔离框架都按“第几次出现�
   assert.ok(sp.includes('sup.className = `kwl-cite kwl-cite-${c.tone}`') && sp.includes("sup.title = c.title") && sp.includes("scanMarks("));
   const rv = readFileSync(new URL("../src/pages/RunView.tsx", import.meta.url), "utf8");
   assert.ok(rv.includes("<CitationClaims") && rv.includes("cites: previewMarks"));
-  const review = readFileSync(new URL("../src/pages/Review.tsx", import.meta.url), "utf8");
+  const review = ["pages/Review.tsx", "components/SignChecks.tsx"].map((f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8")).join("\n");
   assert.ok(review.includes("<CitationClaims") && review.includes("{ cites }"));
+});
+
+test("V55：只有逐字复述条文的引用才能一起确认；带了论断、改了数、引两条以上的都要逐条看", async () => {
+  const { verbatimCitation } = await import("../src/lib/citation-review.ts");
+  const at = "当事人应当按照约定全面履行自己的义务。当事人应当遵循诚信原则，根据合同的性质、目的和交易习惯履行通知、协助、保密等义务。";
+  const v = (claim: string, o = {}) => verbatimCitation({ raw: "x", kind: "ok", reason: null, claim, article_text: at, ...o });
+  assert.equal(v("《中华人民共和国民法典》第五百零九条第一款规定，当事人应当按照约定全面履行自己的义务。"), true);
+  for (const c of [
+    "《中华人民共和国民法典》第五百零九条第一款规定，当事人应当按照约定履行自己的义务，逾期三十日的可以解除。",
+    "被告迟延付款，违反《中华人民共和国民法典》第五百零九条规定，当事人应当按照约定全面履行自己的义务。",
+    "《中华人民共和国民法典》第五百零九条第一款规定，当事人应当按照约定全面履行自己的义务，故被告应付清货款。",
+    "违反《中华人民共和国民法典》第五百零九条的要求。",
+  ]) assert.equal(v(c), false, c);
+  assert.equal(v("《中华人民共和国民法典》第五百零九条第一款规定，当事人应当按照约定全面履行自己的义务。", { timing: "事件时点要核" }), false);
 });
