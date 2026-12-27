@@ -151,11 +151,13 @@ export function narrowIndex(allFonts: string, records: readonly FontRecord[]): {
   const files = literal<string[]>(block(text, "__fonts_files").body);
   const infos = literal<FontInfo[]>(block(text, "__fonts_infos").body);
   const kept = applyStandIns(records);
-  const paths = new Set(kept.map((r) => r.path));
+  // Windows 上两份清单写同一个文件可能一处用反斜杠、一处用斜杠
+  const same = (p: string): string => p.replace(/\\+/g, "/");
+  const paths = new Set(kept.map((r) => same(r.path)));
   const map = new Map<number, number>();
   const outFiles: string[] = [];
   files.forEach((f, i) => {
-    if (!paths.has(f)) return;
+    if (!paths.has(same(f))) return;
     map.set(i, outFiles.length);
     outFiles.push(f);
   });
@@ -225,8 +227,6 @@ export interface FontCatalog {
   fresh: boolean;
 }
 
-const xml = (s: string): string => s.replace(/[<>&'"]/g, (c) => `&#${c.charCodeAt(0)};`);
-
 /**
  * 备好字体索引：字体文件夹没变就沿用上次的；变了（装了新字体、升级了引擎）重新扫描，约一秒。
  * 索引写在 outDir（应用数据目录）；引擎文件夹在安装目录里，是只读的。
@@ -245,16 +245,13 @@ export async function prepareFonts(engineHome: string, outDir: string, o: { fold
   await mkdir(outDir, { recursive: true });
   const work = await mkdtemp(join(outDir, "scan-"));
   try {
-    const sdk = join(engineHome, "sdkjs");
     const raw = join(work, "raw");
     await mkdir(raw);
-    await writeFile(
-      join(work, "DoctRenderer.config"),
-      `<Settings><file>${xml(join(sdk, "common/Native/native.js"))}</file><file>${xml(join(sdk, "common/Native/jquery_native.js"))}</file><allfonts>${xml(join(raw, "AllFonts.js"))}</allfonts><file>${xml(join(sdk, "vendor/xregexp/xregexp-all-min.js"))}</file><sdkjs>${xml(sdk)}</sdkjs><dictionaries>${xml(join(engineHome, "dictionaries"))}</dictionaries></Settings>`,
-    );
     const job = join(work, "scan.docbuilder");
     await writeFile(job, 'builder.CreateFile("docx");\nbuilder.CloseFile();\n');
-    await run(join(engineHome, process.platform === "win32" ? "docbuilder.exe" : "docbuilder"), ["--fonts-system=false", ...folders.map((d) => `--fonts-dir=${d}`), `--work-directory=${work}`, job], work);
+    // 清单写到哪只用参数说：Windows 版引擎不认当前目录里的配置，只认它自己文件夹里那份，会把清单写进安装目录（D-1339）。
+    // 末尾的“/”不能少，少了会写到上一层
+    await run(join(engineHome, process.platform === "win32" ? "docbuilder.exe" : "docbuilder"), ["--fonts-system=false", ...folders.map((d) => `--fonts-dir=${d}`), `--work-directory=${work}`, `--all-fonts-path=${raw}/`, job], work);
     const keep = o.keep ?? ((p: string) => keepFont(p));
     const [all, sel] = [await readFile(join(raw, "AllFonts.js"), "utf8"), await readFile(join(raw, "font_selection.bin"))];
     const made = narrowIndex(all, readSelection(sel).filter((r) => keep(r.path)));

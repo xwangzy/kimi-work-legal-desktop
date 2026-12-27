@@ -4,7 +4,7 @@
   "api": "kwl-cp/2",
   "monorepo": {
     "path": "platform/",
-    "commit": "0acb63ba23cec8b5df4c3938426cb8afa404d306",
+    "commit": "1f98051d6e7b529a0e5e9f3ada6bfb42998f9e6c",
     "dirty": false
   },
   "shared_contract_packages": [
@@ -220,7 +220,7 @@
   },
   "files": {
     ".gitattributes": "1309c620e43001ac690b3edf1aceca1ff5b43bed2d83e53aa4ceed573d830652",
-    ".github/workflows/desktop-ci.yml": "b0edbf4a257b2e20455a4d84661b0616547f6b02eb0961250a63e35c1c70430d",
+    ".github/workflows/desktop-ci.yml": "6b8d33dd4818f6c46d0f877b5fff85101cbfe7f4ef53d96f3bf82d3a2b9cebf7",
     ".github/workflows/windows-e2e.yml": "3a7eb1f71359e9f4c1e71e5f15125f73fe40aa5281a43538be8fc40197120e4e",
     ".gitignore": "4243ef378738e7246dfcea5e904d31272d7a11adc3a7605fd6fccff7b2acc306",
     ".nvmrc": "50b8995029fdebc8ca439031c6945518d38ab6ad38a3985c9ba386bfafebcb35",
@@ -2349,12 +2349,12 @@
     "packages/office/src/coauth/room.ts": "08bbe2a801612ae0f60c63d0b5ee1b94ad30a9d1cfb9c28adeabd8beb2344d54",
     "packages/office/src/convert.ts": "2f1861d65167aed6caa580f90d4bf3f903f69d0e6fc54a5c9c2f7a233f0fa01c",
     "packages/office/src/editor-host.ts": "261b41cd47adeb525153561ac5f61d6602f00dd9afe755ea50f526fd1fb7118a",
-    "packages/office/src/font-catalog.ts": "1e97c623f18dc13a0d3c8ffd1a352c675b48530c76ac16c948630c063d6f0bc9",
+    "packages/office/src/font-catalog.ts": "a016440c9bac8789c9d6af3b92079e77d61d92cf015e7384a0c97954d250dcff",
     "packages/office/src/fonts.ts": "a1cbd9dea877c2a1d6d9020fbb09759048366f1d615f8c7df026a1119f4b8316",
     "packages/office/src/formats.ts": "a0ecfa0d4b778ad316d713645cde5e2cf4e205273ef9be26e8d41051332caf10",
     "packages/office/src/index.ts": "49545e1b1807a77e1d7b62e6c99314972d1688ea68ebf98ffb226e60fa97dead",
     "packages/office/src/sandbox.ts": "f7a61a5c05b43f0141e861005c533e7e938a5988d0cf61378a595bf0f045c0aa",
-    "packages/office/test/engine.test.ts": "019ee4046483ae29f2289782a09930763d9c9dc0abe8fc201111039d5b82e62b",
+    "packages/office/test/engine.test.ts": "51f8b712d636b87aea896b7eb589109a1e887e532b3c5b37db62ad73d0907216",
     "packages/office/test/fixtures/pdf-note-changes.json": "92dfec597a8e8a032a091c2defacb4ea62d5bd82f2d6aed4e79e9b2c62cf7bc0",
     "packages/office/test/fixtures/slides.pptx": "faf31866f775714a239804f2f98c5f3997eeb66f17a39c4f1b608ccfc2801cc5",
     "packages/office/test/host.test.ts": "cd945872dc066aa4cdb3167e9779e25b7b19686942d74f8a2fe2e2a5f67e59cf",

@@ -20,12 +20,16 @@ on:
         type: choice
         options: [windows, macos, both]
         default: windows
+      tests:
+        description: "只跑这些用例文件（排错用；空格分隔，留空跑整套并打包）"
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: desktop-ci-${{ github.ref }}
+  group: desktop-ci-${{ github.ref }}${{ inputs.tests && '-partial' || '' }}
   cancel-in-progress: true
 
 defaults:
@@ -74,8 +78,11 @@ jobs:
       # 与 monorepo 的 Windows 关键用例同一思路，只列本仓库里有的文件（kap-a1、kap-gate 要起本机云端栈，留在 monorepo 跑；见 SOURCE.json）
       - name: 关键用例（Windows）
         timeout-minutes: 75
+        env:
+          TESTS: ${{ inputs.tests }}
         run: |
           mkdir -p /c/kwl-tmp && export TEMP='C:\kwl-tmp' TMP='C:\kwl-tmp'
+          if [ -n "$TESTS" ]; then node scripts/run-tests-watchdog.mjs --file-timeout-min=10 --test-timeout-ms=300000 $TESTS; exit; fi
           node scripts/run-tests-watchdog.mjs --file-timeout-min=10 --test-timeout-ms=300000 \
             packages/exec-wasm/test/*.test.ts packages/file-broker/test/*.test.ts packages/at-rest/test/*.test.ts \
             packages/kap-host/test/*.test.ts packages/egress-gate/test/*.test.ts packages/office/test/*.test.ts packages/parse-ocr/test/*.test.ts \
@@ -87,7 +94,7 @@ jobs:
             apps/desktop/test/*.test.ts
 
   windows-package:
-    if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'macos'
+    if: github.event_name != 'workflow_dispatch' || (inputs.platforms != 'macos' && !inputs.tests)
     runs-on: windows-latest
     timeout-minutes: 90
     steps:

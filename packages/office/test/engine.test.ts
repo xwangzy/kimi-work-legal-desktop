@@ -1,7 +1,7 @@
 /** 真实转换引擎（vendor-office 在时才跑）：往返保真、改动合成、PDF、沙箱挡得住、有密码与坏文件说得清。 */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -16,6 +16,8 @@ const exe = join(home, process.platform === "win32" ? "x2t.exe" : "x2t");
 describe("转换引擎", { skip: existsSync(exe) ? false : "没有取引擎（node scripts/fetch-office-engine.mjs）" }, () => {
   const dir = mkdtempSync(join(tmpdir(), "kwl-x2t-"));
   let c: OfficeConverter;
+  const listing = (): string[] => readdirSync(home, { recursive: true, encoding: "utf8" }).map((n) => `${n} ${statSync(join(home, n)).size}`).sort();
+  const shipped = listing();
   const doc = createDocx("答辩状", [{ heading: "一、关于付款条件", paragraphs: ["合同第5.2条约定，买方在验收合格后三十日内付款。", "原告主张已交付全部货物，显然与事实不符。"] }]);
   before(async () => {
     const cat = await prepareFonts(home, join(dir, "fonts"));
@@ -47,7 +49,6 @@ describe("转换引擎", { skip: existsSync(exe) ? false : "没有取引擎（no
   test("docx → PDF：是 PDF，转完不留临时文件", async () => {
     const pdf = await c.convert({ from: doc, fromExt: "docx", to: "pdf" });
     assert.equal(pdf.bytes.subarray(0, 5).toString(), "%PDF-");
-    const { readdirSync } = await import("node:fs");
     assert.deepEqual(readdirSync(join(dir, "work")), []);
   });
 
@@ -70,6 +71,11 @@ describe("转换引擎", { skip: existsSync(exe) ? false : "没有取引擎（no
     }
     const plain = Buffer.from("x");
     assert.equal(vendorFixed("/sdkjs/cell/sdk-all.js", plain), plain);
+  });
+
+  // 随包文件多一个、少一个、大小变了，主程序下次启动都会判“组件被改动”而拒绝运行（D-1339）
+  test("扫描字体、来回转换之后，引擎文件夹里的文件一个不多一个不少", () => {
+    assert.deepEqual(listing(), shipped);
   });
 
   test("坏文件给出律师看得懂的话，不带引擎的报错", async () => {
