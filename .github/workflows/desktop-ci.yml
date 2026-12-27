@@ -78,10 +78,12 @@ jobs:
           mkdir -p /c/kwl-tmp && export TEMP='C:\kwl-tmp' TMP='C:\kwl-tmp'
           node scripts/run-tests-watchdog.mjs --file-timeout-min=10 --test-timeout-ms=300000 \
             packages/exec-wasm/test/*.test.ts packages/file-broker/test/*.test.ts packages/at-rest/test/*.test.ts \
-            packages/kap-host/test/*.test.ts packages/egress-gate/test/*.test.ts packages/office/test/*.test.ts \
+            packages/kap-host/test/*.test.ts packages/egress-gate/test/*.test.ts packages/office/test/*.test.ts packages/parse-ocr/test/*.test.ts \
             packages/kernel/test/kap-cancel.test.ts packages/kernel/test/parse-ocr.test.ts \
             packages/kernel/test/secret-files.test.ts packages/kernel/test/matter-lifecycle.test.ts \
             packages/kernel/test/b50-no-fork-in-app.test.ts packages/kernel/test/b52-child-selftest.test.ts \
+            packages/kernel/test/b48-matter-folder.test.ts packages/kernel/test/b78-office-jobs.test.ts packages/kernel/test/export-file.test.ts \
+            packages/kernel/test/office-refs.test.ts packages/kernel/test/v57-pdf-export.test.ts packages/kernel/test/v57-pdf-notes.test.ts \
             apps/desktop/test/*.test.ts
 
   windows-package:

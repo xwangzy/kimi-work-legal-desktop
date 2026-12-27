@@ -1,6 +1,7 @@
 /** V57 编辑器专用协议：静态文件只出随包目录；其余交内核；编辑器来源不能当主窗口，也去不了别处。 */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { resolve } from "node:path";
 import { test } from "node:test";
 
 const req = createRequire(import.meta.url);
@@ -13,7 +14,7 @@ test("地址：只认本协议，去掉版本号前缀，非法字符不收", ()
 });
 
 test("静态文件：不出目录；字体清单、中文用词、连接脚本、网页交内核", () => {
-  assert.equal(staticFile("/pkg/web", "/sdkjs/word/sdk-all.js"), "/pkg/web/sdkjs/word/sdk-all.js");
+  assert.equal(staticFile("/pkg/web", "/sdkjs/word/sdk-all.js"), resolve("/pkg/web/sdkjs/word/sdk-all.js"));
   for (const p of ["/web-apps/../../x.js", "/kwl/host.js", "/host.html", "/doc-files/s/Editor.bin", "/web-apps/apps/documenteditor/main/index.html", "/sdkjs/common/AllFonts.js", "/web-apps/apps/documenteditor/main/locale/zh.json", "/web-apps/vendor/socketio/socket.io.min.js"]) assert.equal(staticFile("/pkg/web", p), null, p);
   assert.equal(staticFile(null, "/sdkjs/word/sdk-all.js"), null, "没有随包引擎时不读盘");
 });

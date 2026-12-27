@@ -4,7 +4,7 @@
   "api": "kwl-cp/2",
   "monorepo": {
     "path": "platform/",
-    "commit": "dd2fdafb0df05078a7d7823f9cbe207ab913cf84",
+    "commit": "0acb63ba23cec8b5df4c3938426cb8afa404d306",
     "dirty": false
   },
   "shared_contract_packages": [
@@ -220,7 +220,7 @@
   },
   "files": {
     ".gitattributes": "1309c620e43001ac690b3edf1aceca1ff5b43bed2d83e53aa4ceed573d830652",
-    ".github/workflows/desktop-ci.yml": "37d70e25cbfd2fd0cd00cc03191bc576365571667a0ac5d49d7344ac1169f3fe",
+    ".github/workflows/desktop-ci.yml": "b0edbf4a257b2e20455a4d84661b0616547f6b02eb0961250a63e35c1c70430d",
     ".github/workflows/windows-e2e.yml": "3a7eb1f71359e9f4c1e71e5f15125f73fe40aa5281a43538be8fc40197120e4e",
     ".gitignore": "4243ef378738e7246dfcea5e904d31272d7a11adc3a7605fd6fccff7b2acc306",
     ".nvmrc": "50b8995029fdebc8ca439031c6945518d38ab6ad38a3985c9ba386bfafebcb35",
@@ -877,7 +877,7 @@
     "apps/desktop/test/v57-learning-ui.test.ts": "5c9112edd3c1519b944d73748cbe23e95e77f90db264cedd5eb68b0fae6562d2",
     "apps/desktop/test/v57-names-line.test.ts": "8cfd3306ae43beab0333de01a2f7887fb0aaa90dee3f7ff3f7a98c4380358406",
     "apps/desktop/test/v57-ocr-unclear.test.ts": "28c90f9d5f238bb5a4c3b6b38be922801f04b4ede70fa8809df9226d6bb5bc06",
-    "apps/desktop/test/v57-office-protocol.test.ts": "505abafd4d70f093c5ffd55acaaef842cc990da809fa7a40a74c7a0e43cbeb6b",
+    "apps/desktop/test/v57-office-protocol.test.ts": "57c3a42927708fcbbfeef3b254f61b3981c01d172460daef5045f7518bcc63fa",
     "apps/desktop/test/v57-office-view.test.ts": "a43092e806271940da89a3295435595bcb32af7ab1b1c6c02af198eb1d9b7f3f",
     "apps/desktop/test/v57-pdf-notes-line.test.ts": "9b021e132a717ba5c10807f661549a96cc16f649ed935b547162cc93f7db1cf7",
     "apps/desktop/test/v57-pm-1.test.ts": "99d67be7a07e51d70f83590b438983e9424b06e409c03796439144cf345de249",
@@ -2380,7 +2380,7 @@
     "packages/parse-ocr/src/parse-serve.ts": "d982743828b19df6ae09e701abfc2b86251bcf22f8bc1cfed02efc011c800cde",
     "packages/parse-ocr/src/parse-worker.ts": "262cc7994126b5bbcc1f3eeb33bcd57015ddebe3bd74ceda980cd5c53207ac5a",
     "packages/parse-ocr/src/pdf-render.ts": "0cd1d5aedfaf3d03c3f64324b0acae17a9439a112cfcc57b381c77ff00720ba7",
-    "packages/parse-ocr/src/pdf-text.ts": "f7b0798dd2da7312f2759631cb40ecd2dc6714fdce6cc35772ac9c43525d0ad7",
+    "packages/parse-ocr/src/pdf-text.ts": "62cb32066d4cb4f0b5315928a6a87478e682d313449600caa18e0d31efcd1f75",
     "packages/parse-ocr/src/quality.ts": "4421fbb6a3e0106f3ab972e7f4a3eba6010af42d85443b2be4fc4165aecd9e7b",
     "packages/parse-ocr/src/rotate.ts": "6911c6a9ef9a128d4c138f9d795083c943664c32f4ba7d1f96a5f6643a4ba0b6",
     "packages/parse-ocr/src/ruled-table.ts": "cbf5040d5b40c6ad1666dc1d00ab589a63cc54a621b75614523c9b5606591e06",
@@ -2531,7 +2531,7 @@
     "scripts/build-kimi-ui.mjs": "e90914050363ee94df2ae218c74a0b18de031d1652a5e59518e4a47f02d91497",
     "scripts/build-runtime.mjs": "3522ae9fe2cd6a1fc96554a159d8785cf91b48f002cd8990ad6b1a7b30136bd8",
     "scripts/ci/check-smoke.mjs": "4bd241e6228ebeaf4025b8b94b33ae445c0c675e1f25c94ac68ac628cbd114ee",
-    "scripts/ci/check-vcrt.mjs": "2027e2cfa46f7d322606dd2f0b75698a9699968195d63340e354aabcb5a8f8d6",
+    "scripts/ci/check-vcrt.mjs": "c48a497afba00d933c86fc1592e3d0f4d3c75c6992000b336050dd19478464d5",
     "scripts/dev-codesign.mjs": "aff23d641212cf87a6054e1fbdc1ded77d0ec5fa4c964184c9ebf5113b47ac3b",
     "scripts/e2e/cards/contract-review-D2.json": "93cb8a656e1dcf9378553eac8d248e13af40cb90f4aaf34b479f1efbfc5c8753",
     "scripts/e2e/cards/dd-findings-DD1.json": "18e7c69255a446d488e76fe37594b5c4574d0492a1d1e5dc61aeb56ab943edc4",

@@ -4,7 +4,7 @@
  * 防护（如实注释）：页数 > 500 或单页尺寸异常（> 10000pt 任一边，防畸形/炸弹 PDF
  * 拖垮渲染与内存）→ DomainError('parse_unsafe')，不硬撑解析。
  */
-import { dirname, join, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { DomainError } from "@zr-legal/domain";
@@ -73,10 +73,12 @@ function joinSplitNumbers(items: readonly unknown[]): TextRun[] {
  * V57 在 240 份真实 PDF 上比对，14 份、325 页因此少字（多为页眉页码与电子签章的文字，个别是正文）。
  */
 const pdfjsDir = dirname(typeof __filename !== "undefined" ? require.resolve("pdfjs-dist/package.json") : fileURLToPath(import.meta.resolve("pdfjs-dist/package.json")));
+/** 末尾必须是“/”，Windows 上也一样：用系统分隔符结尾 pdfjs 直接报错，每一份 PDF 都读不了（D-1338）。 */
+const pdfjsFolder = (name: string): string => `${join(pdfjsDir, name)}/`;
 
 export async function extractPdfText(buf: Buffer): Promise<PdfTextOutcome> {
   const data = new Uint8Array(buf);
-  const loadingTask = getDocument({ data, useSystemFonts: false, cMapUrl: join(pdfjsDir, "cmaps") + sep, cMapPacked: true, standardFontDataUrl: join(pdfjsDir, "standard_fonts") + sep });
+  const loadingTask = getDocument({ data, useSystemFonts: false, cMapUrl: pdfjsFolder("cmaps"), cMapPacked: true, standardFontDataUrl: pdfjsFolder("standard_fonts") });
   const doc = await loadingTask.promise.catch((e: unknown) => {
     // 原来把底层库的英文原样报给律师（“No password given”）
     const name = (e as Error)?.name;

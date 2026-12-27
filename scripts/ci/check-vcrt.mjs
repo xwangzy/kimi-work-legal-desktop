@@ -18,7 +18,8 @@ if (missing.length) {
 }
 const binding = join(runtime, "parse/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime_binding.node");
 const code = `require(${JSON.stringify(binding)}); console.log(JSON.stringify(process.report.getReport().sharedObjects))`;
-const loaded = JSON.parse(execFileSync(join(runtime, "node/kwl-parse.exe"), ["-e", code], { encoding: "utf8" })).filter((f) => /[\\/](msvcp|vcruntime)140[^\\/]*\.dll$/i.test(f));
+// Windows 报的路径可能带 \\?\ 前缀
+const loaded = JSON.parse(execFileSync(join(runtime, "node/kwl-parse.exe"), ["-e", code], { encoding: "utf8" })).map((f) => f.replace(/^\\\\\?\\/, "")).filter((f) => /[\\/](msvcp|vcruntime)140[^\\/]*\.dll$/i.test(f));
 for (const f of loaded) console.log(`装载：${f}`);
 if (!loaded.length || loaded.some((f) => !f.toLowerCase().startsWith(runtime.toLowerCase()))) {
   console.error("✗ OCR 推理库装载的不是随包的 VC++ 运行库");
