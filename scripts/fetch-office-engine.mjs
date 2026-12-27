@@ -72,12 +72,21 @@ async function fetchOne(s) {
   return dest;
 }
 
-/** 解包：macOS 自带的 tar 认得 deb、xz、zip；Windows 构建机用 7-Zip。 */
-function unpack(file, dir) {
+/**
+ * 解包：macOS 与 Windows 自带的 tar 都是 bsdtar，认得 deb、xz、zip。Windows 上写全路径，免得用到 Git 带的 GNU tar（不认 zip，还把 C: 当主机名）。
+ * only：只解这几样。
+ */
+const TAR = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
+function unpack(file, dir, only = []) {
   mkdirSync(dir, { recursive: true });
-  if (process.platform === "win32") execFileSync("7z", ["x", "-y", "-bso0", "-bsp0", `-o${dir}`, file], { stdio: "inherit" });
-  else execFileSync("tar", ["-xf", file, "-C", dir], { stdio: "inherit" });
+  execFileSync(TAR, ["-xf", file, "-C", dir, ...only.map((p) => `./${p}`)], { stdio: "inherit" });
 }
+
+/**
+ * 官方安装包里只取这几样。etc/ 下的服务配置是指向别处的符号链接，用不到，在 Windows 上也解不出来（0.22.0 首次在 Windows 上构建时撞上，D-1336）。
+ */
+const DS = "var/www/onlyoffice/documentserver";
+const DS_KEEP = ["web-apps", "sdkjs", "license", "LICENSE.txt", "3rd-Party.txt"].map((n) => `${DS}/${n}`);
 
 const WEB_DROP = [
   /^web-apps\/apps\/visioeditor\//,
@@ -138,10 +147,8 @@ try {
   const data = readdirSync(deb).find((n) => /^data\.tar/.test(n));
   if (!data) throw new Error("官方安装包里没有 data.tar");
   const raw = join(tmp, "raw");
-  unpack(join(deb, data), raw);
-  const inner = join(raw, "data.tar"); // 7-Zip 解 .xz 只去一层
-  if (existsSync(inner)) unpack(inner, raw);
-  const ds = join(raw, "var", "www", "onlyoffice", "documentserver");
+  unpack(join(deb, data), raw, DS_KEEP);
+  const ds = join(raw, ...DS.split("/"));
   const webOut = join(outRoot, "web");
   rmSync(webOut, { recursive: true, force: true });
   copyTree(join(ds, "web-apps"), join(webOut, "web-apps"), (r) => keepWeb(`web-apps/${r}`));

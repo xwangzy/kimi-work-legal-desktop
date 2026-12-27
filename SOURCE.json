@@ -4,7 +4,7 @@
   "api": "kwl-cp/2",
   "monorepo": {
     "path": "platform/",
-    "commit": "d639166c086a9d3fc48cbf5177d008fd35e5b441",
+    "commit": "a053701aab4345d122cbf7fe981d1a7cb528c841",
     "dirty": false
   },
   "shared_contract_packages": [
@@ -2559,7 +2559,7 @@
     "scripts/escrow-tool.mjs": "ba866b58e40f0c69a4865ddb1c50db2c6220444c04f5f30213ddc1fe11aa295c",
     "scripts/fetch-mac-runtime.mjs": "f5863308e41205faa17b1913967521b80cb1928676bf261c9f1d232d6dbe14ec",
     "scripts/fetch-ocr-models.mjs": "b66e3e5328e30a2aedbee34b07d77313a0bf79bed5dfb43f0501a603314f5f40",
-    "scripts/fetch-office-engine.mjs": "a024f47173e511ae0ef1c20b7a2e976c5252f0170053379475dc489193d9109e",
+    "scripts/fetch-office-engine.mjs": "48a57afdf4de9a24d0d6a4a7defbe4f52a4b127594a704e02fb05b8f8cd5380d",
     "scripts/fetch-win-runtime.mjs": "9f184d255be0ea14765d83ccac9cd539c58ca74dd93a6f255c3f4c97c53cf533",
     "scripts/lib/bundled-components.mjs": "405e7789e70111cb1cd6ec1463c47649603e8077bf2ca4052b2f8d87890b785a",
     "scripts/lib/dev-content-keys.mjs": "af44239f16bde1fb8161a404a1f429d0b7889ab686549fa9c2cb0b00beb8d69b",
