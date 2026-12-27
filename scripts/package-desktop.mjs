@@ -223,7 +223,7 @@ cpSync(join(root, "packages/design-tokens/src/tokens.css"), join(stage, "electro
   const noticesDir = join(desktop, ".stage/notices");
   rmSync(noticesDir, { recursive: true, force: true });
   mkdirSync(noticesDir, { recursive: true });
-  writeFileSync(join(noticesDir, "THIRD_PARTY_NOTICES.txt"), `${mainNotice.text}\n${kernelNotice.text}\n${kapNotice.text}\n${bundledNotice(root)}`);
+  writeFileSync(join(noticesDir, "THIRD_PARTY_NOTICES.txt"), `${mainNotice.text}\n${kernelNotice.text}\n${kapNotice.text}\n${bundledNotice(root, platform)}`);
   const ui = join(desktop, "dist/third-party-licenses.md");
   if (!existsSync(ui)) throw new Error("缺少渲染进程许可清单 dist/third-party-licenses.md（vite build.license）");
   cpSync(ui, join(noticesDir, "THIRD_PARTY_NOTICES-界面.md"));
@@ -417,4 +417,13 @@ if (sign === "dev") {
 // 平台开关与 --dir；试用安装包另起文件名（与正式安装包、更新源上的文件区分）。见 scripts/lib/package-targets.mjs
 const builderArgs = electronBuilderArgs({ target, sign, trial: !!trial, dirOnly });
 run("npx", builderArgs, { cwd: desktop, env });
+// 打包之后再按主进程的规则核一遍随包运行时：打包工具重签或漏拷任何一个文件，装好的程序都会拒绝启动——在这里停下，不出这样的安装包（D-1337）
+{
+  const { resolveBundledRuntime, verifyRuntimeDigests } = createRequire(import.meta.url)("../apps/desktop/electron/runtime-paths.cjs");
+  const res = join(desktop, "release", platform === "win32" ? "win-unpacked/resources" : `mac-${target.split("-")[1]}/KimiWorkLegal.app/Contents/Resources`);
+  const rt = resolveBundledRuntime(join(res, "runtime"), { trustedManifestFile: join(stage, "electron/runtime-manifest.json"), unpackedRoot: join(res, "app.asar.unpacked") });
+  const bad = rt.ok ? await verifyRuntimeDigests(join(res, "runtime"), rt.manifest) : rt.problems;
+  if (bad.length) throw new Error(`打包后的随包运行时与清单不符，装好的程序会拒绝启动：${bad.join("；")}`);
+  log(`打包后核对随包运行时：${rt.manifest.all.length} 个文件与清单一致`);
+}
 log(`完成 → ${join(desktop, "release")}`);

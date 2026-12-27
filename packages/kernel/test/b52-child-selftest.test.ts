@@ -1,15 +1,15 @@
 /**
  * 随包子进程自检（第 52 批；偏离 D-215 的验证缺口）：安装冒烟以前只看 kernel.status 的“闸门对象存在”，闸门进程从未拉起也报 true，
- * 抓不到“安装包里子进程全部拉不起来”。kernel.childSelftest 经产品同一代码路径真拉起闸门、解析进程、Agent 宿主与 W 执行域：
+ * 抓不到“安装包里子进程全部拉不起来”。kernel.childSelftest 经产品同一代码路径真拉起闸门、解析进程、Agent 宿主、W 执行域与文档转换引擎：
  *
- * - 开发形态下四项都是 ok，而且进程真在运行（闸门 running、宿主有进程号）；
+ * - 开发形态下各项都是 ok，而且进程真在运行（闸门 running、宿主有进程号）；
  * - 任一子进程拉不起来（随包 Node 路径失效、摘要不符）都报对应的原因码，内核本身不崩；
  * - 结果只有结果码（不含路径与报错原文）；
  * - 只经主进程专用消息调用：不在内核方法表里，界面调不到。
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -20,9 +20,11 @@ import { kernelApiSource } from "./api-source.ts";
 
 const CODE = /^[a-z][a-z0-9_]{0,39}$/;
 const BAD_NODE = join(tmpdir(), "kwl-no-such-dir", process.platform === "win32" ? "node.exe" : "node");
-const ALL_OK = { gate: "ok", parse: "ok", kap: "ok", w: "ok" };
+/** 开发机没取转换引擎（node scripts/fetch-office-engine.mjs）时，自检如实报 office_engine。 */
+const OFFICE = existsSync(fileURLToPath(new URL(`../../../vendor-office/engine-${process.platform}-${process.arch}`, import.meta.url))) ? "ok" : "office_engine";
+const ALL_OK = { gate: "ok", parse: "ok", kap: "ok", w: "ok", office: OFFICE };
 
-test("开发形态：四个随包子进程经产品路径真拉起，结果全是 ok；闸门与宿主确在运行", { timeout: 240_000 }, async () => {
+test("开发形态：随包子进程逐个经产品路径真拉起，结果全是 ok；闸门与宿主确在运行", { timeout: 240_000 }, async () => {
   const k = await makeKernel({}, "b52-selftest-ok");
   try {
     assert.equal(k.kernel.gate.running, false, "闸门按需拉起：自检前不在运行（这正是旧冒烟 egress_gate: true 证明不了的）");
@@ -37,7 +39,7 @@ test("开发形态：四个随包子进程经产品路径真拉起，结果全�
   }
 });
 
-test("全新安装（待激活、落盘加密 required，与 CI 冒烟时的安装包同一形态）：四项同样真拉起、全是 ok", { timeout: 240_000 }, async () => {
+test("全新安装（待激活、落盘加密 required，与 CI 冒烟时的安装包同一形态）：各项同样真拉起、全是 ok", { timeout: 240_000 }, async () => {
   const { createKernel } = await import("../src/index.ts");
   const dir = mkdtempSync(join(tmpdir(), "kwl-b52-onboarding-"));
   const env: Record<string, string | undefined> = { ...process.env, ZR_MODEL_PROVIDER: "mock", ZR_LAWDB_FILE: process.env.ZR_LAWDB_FILE ?? LAWDB_FIXTURE, ZR_LAWDB_ALLOW_TEST_FIXTURE: "1", ZR_KERNEL_TCP: "off", ZR_ONBOARDING: "1", ZR_AT_REST: "required", ZR_CONTROL_PLANE_SYNC_MS: "off" };
@@ -56,7 +58,7 @@ test("闸门与解析进程的运行时路径失效：gate=runtime_missing、宿
   const k = await makeKernel({ KWL_GATE_NODE: BAD_NODE, KWL_PARSE_NODE: BAD_NODE }, "b52-selftest-bad-gate");
   try {
     const r = await k.kernel.childSelftest();
-    assert.deepEqual(r, { gate: "runtime_missing", parse: "spawn_failed", kap: "gate_unavailable", w: "host_unavailable" });
+    assert.deepEqual(r, { gate: "runtime_missing", parse: "spawn_failed", kap: "gate_unavailable", w: "host_unavailable", office: OFFICE });
     for (const v of Object.values(r)) assert.match(v, CODE);
     assert.equal(k.kernel.agentClient.hostPid(), null);
   } finally {
@@ -68,7 +70,7 @@ test("Agent 宿主的运行时路径失效：kap=runtime_missing（拉起失败�
   const k = await makeKernel({ KWL_AGENT_HOST_NODE: BAD_NODE }, "b52-selftest-bad-kap");
   try {
     const r = await k.kernel.childSelftest();
-    assert.deepEqual(r, { gate: "ok", parse: "ok", kap: "runtime_missing", w: "host_unavailable" });
+    assert.deepEqual(r, { gate: "ok", parse: "ok", kap: "runtime_missing", w: "host_unavailable", office: OFFICE });
     // 内核仍可用
     assert.equal(((await k.inv("kernel.status")) as { version: string }).version.startsWith("v"), true);
   } finally {
@@ -80,7 +82,7 @@ test("W 执行域的随包 Node 摘要不符：宿主握手通过、w=node_diges
   const k = await makeKernel({ KWL_RUNTIME_NODE_SHA256: "0".repeat(64) }, "b52-selftest-bad-w");
   try {
     const r = await k.kernel.childSelftest();
-    assert.deepEqual(r, { gate: "ok", parse: "ok", kap: "ok", w: "node_digest" });
+    assert.deepEqual(r, { gate: "ok", parse: "ok", kap: "ok", w: "node_digest", office: OFFICE });
   } finally {
     await k.kernel.close();
   }
@@ -92,16 +94,18 @@ test("自检编排：超时与异常都落成结果码；解析读不回约定�
     gate: { ensure: () => never, running: false },
     parse: async () => ({ text: "别的文字" }),
     kap: { selftest: async () => ({ kap: "ok", w: "C:\\Users\\某律师\\秘密" }) },
+    toPdf: async () => Buffer.from("PK"),
     timeouts: { gate: 50, parse: 1_000, kap: 6_000 },
   });
-  assert.deepEqual(r1, { gate: "timeout", parse: "wrong_output", kap: "ok", w: "other" });
+  assert.deepEqual(r1, { gate: "timeout", parse: "wrong_output", kap: "ok", w: "other", office: "wrong_output" });
   const r2 = await runChildSelftest({
     gate: { ensure: async () => Promise.reject(Object.assign(new Error("spawn /x/node ENOENT"), { code: "ENOENT" })), running: false },
     parse: async () => Promise.reject(new Error("解析进程单页超时（30s 无产出），已终止")),
     kap: { selftest: () => never },
+    toPdf: async () => Promise.reject(Object.assign(new Error("spawn C:\\x2t.exe ENOENT"), { code: "office_engine" })),
     timeouts: { gate: 1_000, parse: 1_000, kap: 5_100 },
   });
-  assert.deepEqual(r2, { gate: "runtime_missing", parse: "timeout", kap: "timeout", w: "timeout" });
+  assert.deepEqual(r2, { gate: "runtime_missing", parse: "timeout", kap: "timeout", w: "timeout", office: "office_engine" });
   assert.equal(parseSelftestFailure(new Error("解析进程连续异常（重建 1 次仍失败）：解析进程启动失败：spawn x ENOENT")), "spawn_failed");
   assert.equal(parseSelftestFailure(new Error("解析进程连续异常（重建 1 次仍失败）：解析进程异常退出（code=1 signal=null）")), "exited_early");
   assert.equal(kapStartFailure(new Error("kap-host 初始化超时")), "init_timeout");

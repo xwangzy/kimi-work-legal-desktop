@@ -279,6 +279,16 @@ for (const name of Object.values(ROLE_NODES)) {
   }
 }
 
+// ── VC++ 运行库（只有 Windows）──────────────────────────────────────────────
+// 转换引擎与 OCR 推理库都要它，Windows 不自带；补在用它的程序旁边，还有缺的就停下（D-1337）
+if (isWin) {
+  const { addVcRuntime, checkMicrosoftSigned, vcRuntimeDir } = await import("./lib/win-dlls.mjs");
+  const vcDir = vcRuntimeDir();
+  const added = addVcRuntime(out, vcDir);
+  if (process.platform === "win32") checkMicrosoftSigned(added);
+  log(`VC++ 运行库：补了 ${added.length} 个文件（取自 ${vcDir}${process.platform === "win32" ? "，微软签名有效" : "；这台电脑核不了微软签名"}）`);
+}
+
 // ── 清单 ───────────────────────────────────────────────────────────────
 const entry = (abs) => ({ path: relative(out, abs).split("\\").join("/"), sha256: sha256(abs), size: statSync(abs).size });
 const manifest = {

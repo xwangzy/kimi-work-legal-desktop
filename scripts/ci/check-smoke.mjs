@@ -4,13 +4,13 @@
  *
  *   node scripts/ci/check-smoke.mjs <smoke.json>
  *
- * 通过条件：ok === true，且 checks.children 的四项（gate 出站闸门、kap Agent 宿主、w W 执行域、parse 隔离解析进程）全部为 "ok"。
+ * 通过条件：ok === true，且 checks.children 的五项（gate 出站闸门、kap Agent 宿主、w W 执行域、parse 隔离解析进程、office 文档转换引擎）全部为 "ok"。
  * 第 52 批起冒烟逐个真拉起随包子进程（偏离 D-215：安装包里 fork 被拒、子进程全部拉不起来，旧冒烟只看闸门对象存在而照样通过）；
  * 没有 checks.children 的结果（旧版本安装包）一律判失败。结果文件只含结果码，打印出来不泄露路径或内容。
  */
 import { readFileSync } from "node:fs";
 
-const CHILDREN = ["gate", "kap", "w", "parse"];
+const CHILDREN = ["gate", "kap", "w", "parse", "office"];
 const file = process.argv[2];
 if (!file) {
   console.error("用法：node scripts/ci/check-smoke.mjs <smoke.json>");
@@ -34,4 +34,4 @@ if (problems.length) {
   for (const p of problems) console.error(`✗ ${p}`);
   process.exit(1);
 }
-console.log("✓ 冒烟通过，四个随包子进程都在安装包里真拉起来了");
+console.log("✓ 冒烟通过，五个随包子进程都在安装包里真拉起来了");

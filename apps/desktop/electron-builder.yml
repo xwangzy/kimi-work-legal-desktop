@@ -56,8 +56,9 @@ win:
   # 应用图标（第 49 批）：Kimi 官方 Logomark 多尺寸 ico（16～256，scripts/build-icons.mjs 从 build/brand 下的源 SVG 生成）
   icon: build/icon.ico
   requestedExecutionLevel: asInvoker
-  # 随包 node.exe 保留 OpenJS 基金会的原签名、不重签（其摘要锁定在 asar 内的运行时清单里，重签会改变摘要）
-  signExts: ["!node.exe", "!kwl-egress.exe", "!kwl-host.exe", "!kwl-parse.exe", "!x2t.exe"]
+  # 随包运行时里的程序都不重签：摘要锁定在 asar 内的清单里，重签会让主进程判“运行时损坏”而拒绝启动（node.exe 另要保留 OpenJS 基金会的原签名）。
+  # 新增随包 .exe 时在这里补一项；漏了，package-desktop.mjs 打包后核对会停下（D-1337）
+  signExts: ["!node.exe", "!kwl-egress.exe", "!kwl-host.exe", "!kwl-parse.exe", "!x2t.exe", "!docbuilder.exe"]
   # 签名：由 package-desktop.mjs 按 --sign 注入 CSC_LINK / CSC_KEY_PASSWORD（dev 为自签名测试证书；正式发布用中软 EV/OV 证书）
   signtoolOptions:
     signingHashAlgorithms: [sha256]

@@ -1157,6 +1157,7 @@ export async function createKernel(opts: KernelOptions = {}): Promise<Kernel> {
       runChildSelftest({
         gate,
         kap: kapAgentClient,
+        toPdf: async (docx) => (await documentEngine.convert({ from: docx, fromExt: "docx", to: "pdf" })).bytes,
         // 与材料导入同一入口与同一解析进程配置（KWL_PARSE_NODE / KWL_PARSE_WORKER_ENTRY：安装包为随包运行时）
         parse: (pdf, filename) =>
           parseWithPipeline(pdf, filename, "application/pdf", {

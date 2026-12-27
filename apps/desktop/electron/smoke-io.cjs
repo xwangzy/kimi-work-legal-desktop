@@ -26,14 +26,15 @@ const ERROR_CODES = new Set([
   "child_kap_failed",
   "child_w_failed",
   "child_parse_failed",
+  "child_office_failed",
   "internal",
 ]);
 
 /** 随包子进程自检的各项（顺序即失败时报哪一项：闸门起不来，宿主与执行域必然跟着失败，报闸门）。 */
-const CHILD_CHECKS = ["gate", "kap", "w", "parse"];
+const CHILD_CHECKS = ["gate", "kap", "w", "parse", "office"];
 const CHILD_CODE = /^[a-z][a-z0-9_]{0,39}$/;
 
-/** 内核自检结果 → 冒烟结果里的 checks.children：只留四项，值只认 "ok" 或形如原因码的字符串，缺项记 missing。 */
+/** 内核自检结果 → 冒烟结果里的 checks.children：只留登记的几项，值只认 "ok" 或形如原因码的字符串，缺项记 missing。 */
 function sanitizeChildren(raw) {
   const out = {};
   for (const k of CHILD_CHECKS) {

@@ -6,12 +6,14 @@
  * - gate：KernelGate.ensure()（与模型、检索、控制面请求同一入口）→ 闸门进程在运行；
  * - parse：parseWithPipeline 解析一份内存里生成的单页文本 PDF（与材料导入同一入口；文本层不触发 OCR）→ 读回约定文字；
  * - kap：Agent 宿主客户端拉起（或复用）宿主并完成 init/ready 握手（闸门先就绪，与任务同一入口）；
+ * - office：文档转换引擎把一份内存里生成的 Word 转成 PDF（与导出 PDF、打开编辑器同一入口；含首次扫描本机字体）；
  * - w：宿主按本机执行域配置拉起一次 W 监督进程，跑完它自带的启动自检（权限模型、DNS 不可用、一次真实 worker 往返 echo + python3）后关闭。
  *
  * 不发任何网络请求、不调用模型、不读写事项数据；结果只含结果码（"ok" 或封闭枚举的原因码），不含路径、报错原文与任何内容。
  * 只由主进程的安装冒烟经专用消息调用（electron-entry.ts 的 kernel.child_selftest），不在界面可调的内核方法表里。
  */
 import { gateStartFailure } from "../egress/kernel-gate.ts";
+import { createDocx } from "@zr-legal/docx-engine";
 import { slog } from "@zr-legal/safe-log";
 
 export interface ChildSelftestResult {
@@ -19,6 +21,7 @@ export interface ChildSelftestResult {
   parse: string;
   kap: string;
   w: string;
+  office: string;
 }
 
 export interface ChildSelftestDeps {
@@ -26,8 +29,10 @@ export interface ChildSelftestDeps {
   /** 解析一份 PDF（产品的材料解析入口），返回逐页文本。 */
   parse: (pdf: Buffer, filename: string) => Promise<{ text: string }>;
   kap: { selftest(timeoutMs?: number): Promise<{ kap: string; w: string }> };
-  /** 各项的上限（毫秒）：闸门 30 秒、解析 60 秒、宿主 + 执行域 150 秒。 */
-  timeouts?: Partial<Record<"gate" | "parse" | "kap", number>>;
+  /** Word 转 PDF（产品的转换入口）。 */
+  toPdf: (docx: Buffer) => Promise<Buffer>;
+  /** 各项的上限（毫秒）：闸门 30 秒、解析 60 秒、宿主 + 执行域 150 秒、文档转换 150 秒。 */
+  timeouts?: Partial<Record<"gate" | "parse" | "kap" | "office", number>>;
 }
 
 /** 解析自检读回的约定文字（ASCII，Type1 Helvetica 文本层）。 */
@@ -114,11 +119,22 @@ async function checkKap(d: ChildSelftestDeps): Promise<{ kap: string; w: string 
   }
 }
 
-/** 逐个真拉起随包子进程。闸门先行（宿主依赖闸门），随后解析进程与宿主（含执行域）并行。 */
+/** 失败时报内核给转换失败定的代码（office_engine 起不来、office_convert 转不成、office_timeout 太慢）。 */
+async function checkOffice(d: ChildSelftestDeps): Promise<string> {
+  try {
+    const r = await within(d.toPdf(createDocx("自检", [{ heading: "一、文档转换", paragraphs: ["这一段用来核对转换引擎能不能用。"] }])), d.timeouts?.office ?? 150_000);
+    if (r === TIMEOUT) return "timeout";
+    return r.subarray(0, 5).toString("latin1") === "%PDF-" ? "ok" : "wrong_output";
+  } catch (e) {
+    return safeCode((e as { code?: unknown })?.code);
+  }
+}
+
+/** 逐个真拉起随包子进程。闸门先行（宿主依赖闸门），随后解析进程、宿主（含执行域）与文档转换并行。 */
 export async function runChildSelftest(d: ChildSelftestDeps): Promise<ChildSelftestResult> {
   const gate = await checkGate(d);
-  const [parse, kw] = await Promise.all([checkParse(d, selftestPdf()), checkKap(d)]);
-  const result = { gate: safeCode(gate), parse: safeCode(parse), kap: kw.kap, w: kw.w };
+  const [parse, kw, office] = await Promise.all([checkParse(d, selftestPdf()), checkKap(d), checkOffice(d)]);
+  const result = { gate: safeCode(gate), parse: safeCode(parse), kap: kw.kap, w: kw.w, office };
   slog.event("KERNEL_CHILD_SELFTEST", result);
   return result;
 }

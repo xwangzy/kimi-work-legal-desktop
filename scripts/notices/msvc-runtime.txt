@@ -1,0 +1,6 @@
+Microsoft Visual C++ 运行库（msvcp140*.dll、vcruntime140*.dll 等）
+© Microsoft Corporation。保留所有权利。
+
+这些文件是 Visual Studio 的可再发行代码，取自 Visual Studio 安装目录的 VC\Redist，未作任何修改，保留微软的数字签名；
+随本应用一起安装，供文档转换引擎与文字识别组件使用，不得单独再分发。
+适用条款见 Visual Studio 许可条款：https://visualstudio.microsoft.com/license-terms/

@@ -191,7 +191,7 @@ export const EVENTS = {
   KERNEL_GATE_HASH: { level: "info", fields: { ms: "ms", how: ["early", "early_stale", "hashed"], ok: "bool" } },
   KERNEL_GATE_START_FAILED: { level: "error", fields: { reason: ["closed", "runtime_digest", "runtime_missing", "spawn_denied", "start_timeout", "exited_early", "listen_failed", "tls_relaxed", "other"], ...ERR } },
   // 第 52 批：随包子进程自检（安装冒烟逐个真拉起闸门、解析进程、Agent 宿主、W 执行域；值为 ok 或原因码）
-  KERNEL_CHILD_SELFTEST: { level: "info", fields: { gate: "ident", parse: "ident", kap: "ident", w: "ident" } },
+  KERNEL_CHILD_SELFTEST: { level: "info", fields: { gate: "ident", parse: "ident", kap: "ident", w: "ident", office: "ident" } },
   GATE_TOKEN_WRITE_FAILED: { level: "error", fields: { ...ERR } },
   METER_INSERT_FAILED: { level: "error", fields: { ...ERR } },
 

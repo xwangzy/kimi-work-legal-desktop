@@ -222,6 +222,29 @@ jobs:
           "KWL_APP=$app" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "KWL_SETUP=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "KWL_SETUP_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      # 正式安装包本身也要冒烟（D-1337）：desktop-ci 冒烟的是另打的测试包。数据放单独的空目录，不影响后面的首次启动核对
+      - name: 冒烟（install-only：正式安装包逐个真拉起随包子进程；VC++ 运行库用的是随包那份）
+        if: inputs.entry == 'install-only'
+        timeout-minutes: 12
+        shell: pwsh
+        env:
+          KWL_SMOKE: "1"
+        run: |
+          $dir = Split-Path $env:KWL_APP
+          node scripts/ci/check-vcrt.mjs $dir
+          if ($LASTEXITCODE -ne 0) { throw "VC++ 运行库核对未通过" }
+          $out = Join-Path $env:KWL_E2E_OUT "smoke.json"
+          $data = Join-Path $env:RUNNER_TEMP "kwl-smoke-data"
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          # Windows 上数据目录固定取 LOCALAPPDATA，--user-data-dir 不生效
+          $env:LOCALAPPDATA = $data
+          $r = Start-Process $env:KWL_APP -ArgumentList "--kwl-smoke=$out" -PassThru
+          if (-not $r.WaitForExit(600000)) { $r.Kill(); throw "冒烟超时（10 分钟）" }
+          node scripts/ci/check-smoke.mjs $out
+          $checked = $LASTEXITCODE
+          if ($checked -ne 0 -and (Test-Path "$out.kernel.log")) { Get-Content "$out.kernel.log" -Tail 60 -Encoding utf8 }
+          if ($checked -ne 0) { throw "冒烟判定未通过" }
+          if ($r.ExitCode -ne 0) { throw "冒烟退出码不是 0：$($r.ExitCode)" }
       - name: 驱动工具（playwright-core，只连本机调试端口，不下载浏览器）
         run: npm install --prefix "$PW_CORE" --no-save --no-audit --no-fund playwright-core@1.63.0
       # 第 72 批（D-300）：先把运行器桌面设成常见的 1920×1080（尽力而为，驱动不支持时保持原样并记下实际分辨率），
