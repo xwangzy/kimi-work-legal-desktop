@@ -1,13 +1,13 @@
 /** 真实转换引擎（vendor-office 在时才跑）：往返保真、改动合成、PDF、沙箱挡得住、有密码与坏文件说得清。 */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createDocx, projectDocx } from "@zr-legal/docx-engine";
-import { OfficeConverter, prepareFonts, sandboxedLaunch } from "../src/index.ts";
+import { narrowIndex, OfficeConverter, prepareFonts, sandboxedLaunch } from "../src/index.ts";
 import { VENDOR_FIXES, vendorFixed } from "../src/editor-host.ts";
 
 const home = fileURLToPath(new URL(`../../../vendor-office/engine-${process.platform}-${process.arch}`, import.meta.url));
@@ -78,6 +78,17 @@ describe("转换引擎", { skip: existsSync(exe) ? false : "没有取引擎（no
     assert.deepEqual(listing(), shipped);
   });
 
+  // 律师电脑的用户名常是中文：安装目录、数据目录都会带中文和空格
+  test("装在中文、带空格的文件夹里：字体扫得出，Word 转得成 PDF", async () => {
+    const box = join(dir, "王 律师");
+    const there = join(box, "引擎");
+    cpSync(home, there, { recursive: true });
+    const cat = await prepareFonts(there, join(box, "字体"));
+    assert.ok(cat.files.length > 0);
+    const pdf = await new OfficeConverter({ home: there, fontIndex: cat.index, fontFiles: cat.files, tempRoot: join(box, "临时") }).convert({ from: doc, fromExt: "docx", to: "pdf" });
+    assert.equal(pdf.bytes.subarray(0, 5).toString(), "%PDF-");
+  });
+
   test("坏文件给出律师看得懂的话，不带引擎的报错", async () => {
     await assert.rejects(c.convert({ from: Buffer.from("不是 Word"), fromExt: "docx", to: "pdf" }), (e: any) => /没能转换/.test(e.message) && e.code === "office_convert");
   });
@@ -111,4 +122,17 @@ describe("转换引擎", { skip: existsSync(exe) ? false : "没有取引擎（no
     assert.match(tryRun("/usr/bin/nc", ["-z", "-w", "2", "127.0.0.1", "22"]), /^拒绝/);
     assert.match(tryRun("/bin/sh", ["-c", "/bin/cat " + join(box, "ok.txt")]), /^拒绝/);
   });
+});
+
+test("字体清单与选择表的斜杠方向不同（Windows 就是这样）：照样对得上，字体不会一个不剩", () => {
+  const all = [
+    'window["__all_fonts_js_version__"] = 2;',
+    'window["__fonts_files"] = [\n"C:/Windows/Fonts/simsun.ttc",\n"C:/Windows/Fonts/webdings.ttf"\n];',
+    'window["__fonts_infos"] = [\n["SimSun",0,0,-1,-1,-1,-1,-1,-1],\n["Webdings",1,0,-1,-1,-1,-1,-1,-1]\n];',
+    'window["__fonts_ranges"] = [19968,40959,0];',
+  ].join("\n\n");
+  const made = narrowIndex(all, [{ name: "SimSun", names: ["宋体"], path: "C:\\Windows\\Fonts\\simsun.ttc", tail: Buffer.alloc(0) }]);
+  assert.deepEqual(made.files, ["C:/Windows/Fonts/simsun.ttc"]);
+  assert.match(made.script, /\["SimSun",0,/);
+  assert.doesNotMatch(made.script, /Webdings/);
 });

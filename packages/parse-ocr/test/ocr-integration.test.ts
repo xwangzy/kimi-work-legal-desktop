@@ -21,6 +21,8 @@ const FONT_CANDIDATES = [
   "/System/Library/Fonts/Hiragino Sans GB.ttc",
   "/System/Library/Fonts/STHeiti Medium.ttc",
   "/System/Library/Fonts/Supplemental/Songti.ttc",
+  "C:\\Windows\\Fonts\\msyh.ttc",
+  "C:\\Windows\\Fonts\\simsun.ttc",
 ];
 
 /** 期望文本的字符命中率（宽松阈值：合成渲染与真实扫描有差异，避免字体环境造成假失败）。 */
@@ -32,7 +34,9 @@ function hitRate(expected: string, actual: string): number {
 
 function renderTextPng(lines: string[]): Buffer {
   const fontPath = FONT_CANDIDATES.find((p) => existsSync(p));
-  if (fontPath) GlobalFonts.registerFromPath(fontPath, "OcrTest");
+  // 没有中文字体时画出来是空白，会被误当成“识别不出来”
+  assert.ok(fontPath, "这台机器没有可用的中文字体，画不出测试图片");
+  GlobalFonts.registerFromPath(fontPath, "OcrTest");
   const c = createCanvas(1600, 120 * lines.length + 80);
   const ctx = c.getContext("2d");
   ctx.fillStyle = "#fff";
