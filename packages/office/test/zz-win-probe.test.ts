@@ -37,15 +37,13 @@ test("探查", { timeout: 280_000 }, async () => {
     for (const p of [join(w, "raw"), w, join(e, "sdkjs", "common")]) if (!good && existsSync(join(p, "AllFonts.js")) && existsSync(join(p, "font_selection.bin"))) good = p;
   };
   const F = ["--fonts-system=false", `--fonts-dir=${fonts}`];
-  go("now", (w) => ({ args: [...F, `--work-directory=${w}`, `--all-fonts-path=${join(w, "raw")}/`] }));
-  go("back", (w) => ({ args: [...F, `--work-directory=${w}`, `--all-fonts-path=${join(w, "raw")}\\`] }));
-  go("file", (w) => ({ args: [...F, `--work-directory=${w}`, `--all-fonts-path=${join(w, "raw", "AllFonts.js")}`] }));
-  go("plain", () => ({ args: F }));
-  go("plain-cwd-engine", (_w, e) => ({ args: F, cwd: e }));
-  go("check", (w) => ({ args: [...F, "--check-fonts", `--work-directory=${w}`, `--all-fonts-path=${join(w, "raw")}/`] }));
-  go("fullenv", (w) => ({ args: [...F, `--work-directory=${w}`, `--all-fonts-path=${join(w, "raw")}/`], env: { ...process.env } }));
+  go("slash", (w) => ({ args: [...F, `--all-fonts-path=${join(w, "raw")}/`] }));
+  go("back", (w) => ({ args: [...F, `--all-fonts-path=${join(w, "raw")}\\`] }));
+  go("allfwd", (w) => ({ args: [...F, `--all-fonts-path=${join(w, "raw").replace(/\\/g, "/")}/`] }));
+  go("file", (w) => ({ args: [...F, `--all-fonts-path=${join(w, "raw", "AllFonts.js")}`] }));
+  go("workdir-sub", (w) => ({ args: [...F, `--work-directory=${join(w, "raw").replace(/\\/g, "/")}`, `--all-fonts-path=${join(w, "raw").replace(/\\/g, "/")}/`] }));
   go("config-abs", (w, e) => ({
-    args: [...F, `--work-directory=${w}`],
+    args: F,
     before: () => writeFileSync(join(e, "DoctRenderer.config"), readFileSync(join(e, "DoctRenderer.config"), "utf8").replace(/<allfonts>[^<]*/, `<allfonts>${join(w, "raw", "AllFonts.js")}`)),
   }));
   console.log("\n可用的清单在：", good);

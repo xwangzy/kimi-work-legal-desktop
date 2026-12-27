@@ -4,7 +4,7 @@
   "api": "kwl-cp/2",
   "monorepo": {
     "path": "platform/",
-    "commit": "99fcb03b026418f45503bf7bbd13f036343a9290",
+    "commit": "f47d09920e92b32ea26055cf963f96c3f2d8e35f",
     "dirty": false
   },
   "shared_contract_packages": [
@@ -2359,7 +2359,7 @@
     "packages/office/test/fixtures/slides.pptx": "faf31866f775714a239804f2f98c5f3997eeb66f17a39c4f1b608ccfc2801cc5",
     "packages/office/test/host.test.ts": "cd945872dc066aa4cdb3167e9779e25b7b19686942d74f8a2fe2e2a5f67e59cf",
     "packages/office/test/room.test.ts": "7aa1c92011ae3588a3c487c9716744f3dc7575016bbcd12b382e36710cc05ad2",
-    "packages/office/test/zz-win-probe.test.ts": "6fa2bcd94fabc43d14b1cdcb45760b249c2abeb4458066fce25e12831521d730",
+    "packages/office/test/zz-win-probe.test.ts": "1a06841a7e64e599a6b2dabca161d3265f40d1680559fbe9aee1c197d41a805b",
     "packages/office/web/chrome.js": "61c45863b8574ce23b9249b69b32d0b148dd3dd359deaadb210d9f53d81bdd3d",
     "packages/office/web/doc-tools.js": "a8f4f1ba2683d3b614de6a655b4e6323c037ddae12673ee18aecdd482d3bae7a",
     "packages/office/web/editor.css": "5a849c29f5b7cfbbc40b0cce9b8c65498827c7f5c562e0a0b971867d3705c990",
