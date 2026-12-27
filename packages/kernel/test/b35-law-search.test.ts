@@ -28,8 +28,9 @@ test("按关键词检索条文：竞业限制、严重违反规章制度、违�
   assert.equal(byName.articles.length, 0);
   // V32：《数据出境安全评估办法》已入库，原先的“查不到”样例换成库里确实没有的说法
   const none = lawSearch(db, { query: "碳排放配额质押" });
-  assert.equal(none.results.length + none.articles.length, 0);
-  assert.match(none.note, /换更短的关键词/);
+  // V57 D-783：词都对不上时按意思找几条，写明可能不相干、不对题的写“法规库未收录”
+  assert.equal(none.results.length, 0);
+  assert.match(none.note, /可能不相干.*法规库未收录/);
   assert.ok(lawSearch(db, { query: "竞业限制" }).articles.every((a) => a.snippet.length <= 104 && a.effectiveness === "valid"));
 });
 

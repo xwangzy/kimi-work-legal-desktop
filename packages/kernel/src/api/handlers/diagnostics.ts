@@ -6,7 +6,7 @@ import { MatterTokenizer } from "@zr-legal/tokenizer";
 import { SUPPORT_MAX_UPLOAD_BYTES } from "@zr-legal/egress-gate";
 import { adjudicate, compareAnnotations, normalizeDocs, openEvalBytes, openEvalFile, parseDecisions, reportFileText, runRecallEval, workFileText } from "../../services/recall-eval.ts";
 import { calcDeadline } from "../../tools/tools/deadline.ts";
-import { nowIso } from "../../db.ts";
+import { nowIso, safeJson } from "../../db.ts";
 import { parseReminderInput } from "../../services/reminders.ts";
 import { probeEnvironment } from "../../services/env-probe.ts";
 import { randomBytes } from "node:crypto";
@@ -91,12 +91,12 @@ export const diagnosticsHandlers = (cx: ApiContext): Record<string, Handler> => 
     }
     const tk = await cx.gate.support({ step: "ticket", credential });
     if (!tk.ok) return fail("failed", tk.reason);
-    const tj = cx.safeJsonText(tk.body);
+    const tj = safeJson(tk.body);
     if (tk.status !== 200 || typeof tj.ticket !== "string" || typeof tj.upload_token !== "string") return fail("failed", String(tj.error ?? `http_${tk.status}`).slice(0, 60));
     ticket = String(tj.ticket).slice(0, 20);
     const up = await cx.gate.support({ step: "upload", credential, ticket, upload_token: String(tj.upload_token), content_sha256: sha, body_b64: pending.data_base64 });
     if (!up.ok) return fail(UNCERTAIN.has(up.reason) ? "unknown" : "failed", up.reason);
-    const uj = cx.safeJsonText(up.body);
+    const uj = safeJson(up.body);
     if (up.status !== 200 || uj.ok !== true) return fail(up.status >= 500 ? "unknown" : "failed", String(uj.error ?? `http_${up.status}`).slice(0, 60));
     finish("sent", null);
     return { ticket, expires_at: typeof uj.expires_at === "string" ? uj.expires_at : null, retention_days: 7 };

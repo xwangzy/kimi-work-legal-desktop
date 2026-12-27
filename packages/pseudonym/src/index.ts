@@ -85,7 +85,7 @@ export function scanDirectIdentifiers(text: string): {
     if (findings.some((f) => f.type === "id_card" && f.start === m.index)) continue;
     findings.push({ type: "uscc", start: m.index!, end: m.index! + 18, masked: mask(m[0], 2, 4), valid: true });
   }
-  for (const m of text.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) {
+  for (const m of text.matchAll(/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) {
     findings.push({ type: "email", start: m.index!, end: m.index! + m[0].length, masked: mask(m[0], 2, 0) + "***", valid: true });
   }
   for (const m of text.matchAll(/[京沪津渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领][A-HJ-NP-Z][A-HJ-NP-Z0-9]{4,5}[A-HJ-NP-Z0-9挂学警港澳]/g)) {

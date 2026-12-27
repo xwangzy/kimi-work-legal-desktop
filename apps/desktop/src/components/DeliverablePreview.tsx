@@ -4,75 +4,73 @@
  * - 第一行：文件图形 + 完整名称 | 一个主操作（按状态：草稿“提交复核”、待复核 / 退回“去复核签发”、已签发“下载”）+ 下载图标 + 更多；
  * - 第二行：状态（色点 + 文字，含义在悬停提示）· 版本切换（第 N 版 ▾）· 给谁 · 时间 · 几处【待填】· 事项 › 任务（可点）。
  * 改前头部四行：状态、归属、一句长说明、三个同样重的按钮，再加一排版本页签；说明收进状态的悬停提示，“打开复核页”“看这次任务”“打开事项”进“更多”。
- * 预览与复核页同一条路：Office 成果由内核渲染白名单 HTML、文本取令牌形态原文，代号只在本机界面还原（SafePreview 隔离框架）。
+ * 预览与复核页、任务页同一条路：办公文件按真实版面看（OfficeView），文本取令牌形态原文、代号只在本机界面还原（TextPreview）。
  */
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api.ts";
-import { docHref, signHref } from "../lib/doc-page.ts";
+import { docHref, editHref, signHref } from "../lib/doc-page.ts";
 import { exportPath } from "../lib/signoff-page.ts";
 import { nav } from "../App.tsx";
 import { factMarksText, previewMarksOf, type ArtifactMarks } from "../lib/preview-marks.ts";
 import { onDataChanged } from "../lib/events.ts";
 import { ARTIFACT_STATUS_LABELS, AUDIENCE_LABELS, fmtTime, fmtWhen } from "../lib/labels.ts";
-import { isEarlierRun, pendingFillCount, PROCESS_KINDS, whenText } from "../lib/deliverables.ts";
-import { restoredPlain, restoreTokens } from "../lib/tokens.ts";
+import { isEarlierRun, PROCESS_KINDS, whenText } from "../lib/deliverables.ts";
+import { restoredPlain, restoreTokens, hasTokens } from "../lib/tokens.ts";
 import { DownloadButton, FileGlyph, MenuButton, StatusText, type ListRow, type MenuItem } from "./ArtifactRow.tsx";
 import { Icon } from "./Icons.tsx";
 import { BusyLabel, KimiPulse } from "./Loading.tsx";
-import { PreviewError, SafePreview } from "./SafePreview.tsx";
+import { OfficeView } from "./OfficeView.tsx";
+import { isOfficeFile } from "../lib/office-view.ts";
+import { PreviewError, TextPreview } from "./TextPreview.tsx";
+import { saveToKb } from "./KbSave.tsx";
 
 export interface PreviewRow extends ListRow {
   matter_id: string;
   matter_title?: string;
   run_id?: string | null;
   save_name?: string;
+  run_about?: string | null;
 }
 
-export function DeliverablePreview({ row, versions, taskLabel, onDownload, onSubmit, busy, downloading }: {
+export function DeliverablePreview({ row, versions, taskLabel, onDownload, downloading }: {
   row: PreviewRow;
   /** 同一份文件的各版本（新的在前），用于切换。 */
   versions: PreviewRow[];
   taskLabel?: string | null;
   onDownload: (r: PreviewRow) => void;
-  onSubmit: (r: PreviewRow) => void;
-  busy: boolean;
   downloading: boolean;
   /** 第 66 批的关闭按钮（第 67 批起预览是常驻的一栏，不再关闭；保留参数以兼容）。 */
   onClose?: () => void;
 }) {
   const [cur, setCur] = useState<PreviewRow>(row);
   useEffect(() => setCur(row), [row.artifact_version_id]);
-  const [preview, setPreview] = useState<{ id: string; text: string; office: boolean; error?: string } | null>(null);
+  const office = isOfficeFile(cur.filename);
+  const [preview, setPreview] = useState<{ id: string; text: string; error?: string } | null>(null);
   const [tokenMap, setTokenMap] = useState<Map<string, string | null>>(new Map());
   const [nonce, setNonce] = useState(0);
   useEffect(() => {
     let live = true;
     setPreview(null);
     const id = cur.artifact_version_id;
-    const office = /\.(docx|xlsx)$/i.test(cur.filename);
-    const text = /\.(md|txt|markdown|csv|json)$/i.test(cur.filename);
-    const load = office
-      ? api.artifactHtml(id).then((r) => r.html)
-      : text
-        ? api.artifactText(id).then((r) => new TextDecoder().decode(Uint8Array.from(atob(r.data_base64), (c) => c.charCodeAt(0))))
-        : Promise.resolve("");
+    if (office) return;
+    const load = /\.(md|txt|markdown|csv|json)$/i.test(cur.filename) ? api.artifactText(id).then((r) => new TextDecoder().decode(Uint8Array.from(atob(r.data_base64), (c) => c.charCodeAt(0)))) : Promise.resolve("");
     load
       .then(async (t) => {
         if (!live) return;
-        setPreview({ id, text: t, office });
-        if (t.includes("〔")) {
+        setPreview({ id, text: t });
+        if (hasTokens(t)) {
           const m = await restoreTokens(cur.matter_id, t).catch(() => new Map<string, string | null>());
           if (live) setTokenMap(m);
         }
       })
-      .catch((e) => live && setPreview({ id, text: "", office, error: String((e as Error)?.message ?? "") || "没有给出具体原因" }));
+      .catch((e) => live && setPreview({ id, text: "", error: String((e as Error)?.message ?? "") || "没有给出具体原因" }));
     return () => {
       live = false;
     };
   }, [cur.artifact_version_id, cur.filename, cur.matter_id, nonce]);
   // 第 75 批（V49 评审 §4 第 3 条）：成果页预览也带引用角标与事实段落角标——与任务页、复核页同一来源（artifacts.citations）、同一口径（previewMarksOf）；
   // 事实确认 / 驳回、同事的确认同步过来后（界面数据变更通知）重新取，状态只来自确认记录
-  const [marks, setMarks] = useState<ArtifactMarks | null>(null);
+  const [marks, setMarks] = useState<(ArtifactMarks & { blanks?: number }) | null>(null);
   const [factTokens, setFactTokens] = useState<{ id: string; m: Map<string, string | null> } | null>(null);
   const [marksNonce, setMarksNonce] = useState(0);
   useEffect(() => onDataChanged(() => setMarksNonce((n) => n + 1)), []);
@@ -83,10 +81,10 @@ export function DeliverablePreview({ row, versions, taskLabel, onDownload, onSub
       .artifactCitations(id)
       .then(async (r) => {
         if (!live) return;
-        setMarks({ id, c: r.citations, ...(r.facts ? { facts: r.facts } : {}) });
+        setMarks({ id, c: r.citations, blanks: r.blanks, ...(r.facts ? { facts: r.facts } : {}) });
         // 事实原句与出处引文里的代号也在本机还原（悬停文字）
         const t = factMarksText(r.facts);
-        if (t.includes("〔")) {
+        if (hasTokens(t)) {
           const more = await restoreTokens(cur.matter_id, t).catch(() => new Map<string, string | null>());
           if (live) setFactTokens({ id, m: more });
         }
@@ -104,8 +102,10 @@ export function DeliverablePreview({ row, versions, taskLabel, onDownload, onSub
   const latest = versions[0] ?? cur;
   const isLatest = versions.length === 0 || latest.artifact_version_id === cur.artifact_version_id;
   const st = cur.status;
-  // Word 稿签发后下载的仍是内部稿；要发出去的到导出页出对外版（V55 06 §5.6）
+  // Word 稿签发后下载的仍是内部稿；要发出去的到导出页导出对外版（V55 06 §5.6）
   const docx = /\.docx$/i.test(cur.filename);
+  /** 能导出对外版的：文书与表格（D-530） */
+  const outward = /\.(docx|xlsx)$/i.test(cur.filename);
   const toReview = () => nav(signHref(cur.artifact_version_id, cur.filename));
   // Word 稿的主页面是成果页：看修改、改字、提意见、送签发都在那里
   const toDoc = () => nav(docHref(cur.artifact_version_id, cur.filename));
@@ -116,16 +116,15 @@ export function DeliverablePreview({ row, versions, taskLabel, onDownload, onSub
     <button className="btn-ghost btn-sm" onClick={() => setCur(latest)}>
       回到第 {latest.version} 版（最新）
     </button>
-  ) : record ? null : docx && (st === "draft" || st === "rejected") ? (
-    <button className="btn-primary btn-sm" onClick={toDoc}>打开修改</button>
-  ) : st === "draft" ? (
-    <button className="btn-primary btn-sm" disabled={busy} aria-busy={busy} title={STATUS_NEXT.draft} onClick={() => onSubmit(cur)}>
-      <BusyLabel busy={busy} busyText="正在提交…">提交复核</BusyLabel>
-    </button>
-  ) : st === "pending_review" || st === "rejected" ? (
-    <button className="btn-primary btn-sm" onClick={toReview}>去复核</button>
+  ) : record ? null : cur.writing ? (
+    <span className="muted">可能再出一版，做完再改</span>
+  ) : st === "draft" || st === "rejected" ? (
+    // Word、Excel、PPT 一个叫法：先打开改，送签发在打开后的那一页（V57 界面评审第一轮第 7 条）
+    <button className="btn-primary btn-sm" onClick={() => nav(editHref(cur.artifact_version_id, cur.filename))}>打开修改</button>
+  ) : st === "pending_review" ? (
+    <button className="btn-primary btn-sm" onClick={toReview}>去签发</button>
   ) : st === "approved" ? (
-    docx ? (
+    outward ? (
       <button className="btn-primary btn-sm" onClick={() => nav(exportPath(cur.artifact_version_id))}>导出对外版</button>
     ) : (
     <button className="btn-primary btn-sm" disabled={downloading} aria-busy={downloading} onClick={() => onDownload(cur)}>
@@ -134,32 +133,33 @@ export function DeliverablePreview({ row, versions, taskLabel, onDownload, onSub
     )
   ) : null;
   // 复核页入口不藏进“更多”（第三轮，独立评审 #5）：待复核 / 退回时主按钮就是“去复核”；草稿在主按钮旁露一个文字按钮“复核页”，已签发露“签发记录”
-  const reviewText = isLatest && !record && ((st === "draft" && !docx) || st === "approved") ? (
-    <button className="dlp-text-btn" title={st === "approved" ? "看签发前检查与签发记录" : "核对引用与事实，再签发"} onClick={toReview}>
-      {st === "approved" ? "签发记录" : "复核页"}
-    </button>
+  const reviewText = isLatest && !record && st === "approved" ? (
+    <button className="dlp-text-btn" title="看签发前检查与签发记录" onClick={toReview}>签发记录</button>
   ) : null;
   const reviewShown = isLatest && !record && st !== "superseded";
   const more: MenuItem[] = [
-    ...(docx ? (isLatest && !record && (st === "draft" || st === "rejected") ? [] : [{ label: "打开稿子", hint: "看修改、改字、提意见", onSelect: toDoc }]) : reviewShown ? [] : [{ label: "打开复核页", hint: "核对引用与事实", onSelect: toReview }]),
+    ...(docx ? (isLatest && !record && (st === "draft" || st === "rejected") ? [] : [{ label: "打开稿子", hint: "看修改、改字、提意见", onSelect: toDoc }]) : reviewShown ? [] : [{ label: "打开签发页", hint: "核对引用与事实", onSelect: toReview }]),
     ...(cur.run_id ? [{ label: "看这次任务", hint: taskName(taskLabel), onSelect: () => nav(`/run/${cur.run_id}/${cur.matter_id}`) }] : []),
-    ...(docx && !record ? [{ label: st === "approved" ? "导出对外版" : "对外版…", hint: "给对方、客户或法院", onSelect: () => nav(exportPath(cur.artifact_version_id)) }] : []),
+    ...(outward && !record ? [{ label: st === "approved" ? "导出对外版" : "导出对外版", hint: "给对方、客户或法院", onSelect: () => nav(exportPath(cur.artifact_version_id)) }] : []),
+    ...(/\.(docx|md|markdown|txt)$/i.test(cur.filename) ? [{ label: "存进知识库…", hint: "删改后留着以后用", onSelect: () => saveToKb({ source: { artifact_version_id: cur.artifact_version_id } }) }] : []),
     { label: "打开事项", hint: cur.matter_title, onSelect: () => nav(`/matter/${cur.matter_id}`) },
   ];
-  const fills = preview && !preview.error ? pendingFillCount(preview.text) : 0;
+  const fills = curMarks?.blanks ?? 0;
   const task = taskName(taskLabel);
+  // 同一件事做过几回的，写明是哪一笔（V57 第八轮界面评审）；文件名里已经带着的不重复
+  const about = cur.run_about && !cur.display.includes(cur.run_about) ? cur.run_about : "";
 
   return (
     <aside className="dlp" aria-label={`预览：${cur.display}`}>
       <header className="dlp-head">
         <div className="dlp-title-row">
           <FileGlyph filename={cur.filename} size="lg" />
-          <h2 className="dlp-title" title={cur.display}>{cur.display}</h2>
+          <h2 className="dlp-title" title={about ? `${cur.display} · ${about}` : cur.display}>{cur.display}{about && <span className="dlp-about"> · {about}</span>}</h2>
           <div className="dlp-actions">
             {primary}
             {reviewText}
             {/* 已签发时主操作就是下载，不再重复下载图标 */}
-            {!(isLatest && st === "approved" && !docx) && <DownloadButton r={cur} onDownload={(r) => onDownload(r as PreviewRow)} busy={downloading} />}
+            {!(isLatest && st === "approved" && !outward) && <DownloadButton r={cur} onDownload={(r) => onDownload(r as PreviewRow)} busy={downloading} />}
             <MenuButton label="更多操作" title="更多" className="icon-btn dl-more" items={more}>
               {Icon.more()}
             </MenuButton>
@@ -167,7 +167,7 @@ export function DeliverablePreview({ row, versions, taskLabel, onDownload, onSub
         </div>
         <div className="dlp-meta">
           <span className="dlp-meta-part">
-            <StatusText status={st} />
+            <StatusText status={st} writing={cur.writing} />
           </span>
           {versions.length > 1 ? (
             <span className="dlp-meta-part">
@@ -193,7 +193,7 @@ export function DeliverablePreview({ row, versions, taskLabel, onDownload, onSub
           {cur.audience && cur.audience !== "internal" && <span className="dlp-meta-part">给{AUDIENCE_LABELS[cur.audience] ?? cur.audience}</span>}
           <span className="dlp-meta-part" title={fmtTime(cur.created_at)}>{whenText(fmtWhen(cur.created_at))}</span>
           {fills > 0 && (
-            <span className="dlp-meta-part dlp-fills" title={`文中有 ${fills} 处“【待填】”，签发前要补上`}>
+            <span className="dlp-meta-part dlp-fills" title={`文中还有 ${fills} 处没补完的空，签发前要补上`}>
               {fills} 处待填
             </span>
           )}
@@ -215,7 +215,9 @@ export function DeliverablePreview({ row, versions, taskLabel, onDownload, onSub
         </div>
       </header>
       <div className="dlp-body">
-        {preview === null ? (
+        {office ? (
+          <OfficeView source={{ artifact_version_id: cur.artifact_version_id }} title={cur.save_name ?? cur.filename} marks={cites} tokenMap={shownTokens} settle={200} />
+        ) : preview === null ? (
           <div className="dlp-loading" role="status">
             <KimiPulse />
             <span>正在生成预览…</span>
@@ -223,7 +225,7 @@ export function DeliverablePreview({ row, versions, taskLabel, onDownload, onSub
         ) : preview.error ? (
           <PreviewError message={preview.error} onRetry={() => setNonce((n) => n + 1)} />
         ) : preview.text ? (
-          <SafePreview filename={cur.filename} text={preview.text} tokenMap={shownTokens} office={preview.office} compactNote {...(cites ? { cites } : {})} />
+          <TextPreview filename={cur.filename} text={preview.text} tokenMap={shownTokens} {...(cites ? { cites } : {})} />
         ) : (
           <div className="dlp-empty">这类文件不能在这里预览，可以下载后打开。</div>
         )}
@@ -241,10 +243,6 @@ export function DeliverablePreviewEmpty({ text }: { text: string }) {
     </aside>
   );
 }
-
-const STATUS_NEXT: Record<string, string> = {
-  draft: "提交后在复核页核对引用与事实，再签发",
-};
 
 /** taskGroupLabel 形如“审合同 · 33 分钟前”：预览头只要任务名。 */
 function taskName(label: string | null | undefined): string {

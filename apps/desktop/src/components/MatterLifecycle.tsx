@@ -3,6 +3,7 @@
  * 动作均由事项负责人执行，内核再核对一次；删除不可恢复，出具本机签名的删除回执。
  */
 import { LearnedFromMatter } from "./LearnedFromMatter.tsx";
+import { KbFromMatter } from "./KbOfMatter.tsx";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { useEffect, useRef, useState } from "react";
 import { api, type DeletionReceiptView, type Matter, type MatterLifecycle } from "../api.ts";
@@ -194,6 +195,7 @@ export function MatterLifecyclePanel({ matter, onChanged, deletedTitle = null }:
             已发给模型或检索服务的内容（均为代号化后的文字）无法撤回；团队事项在其他成员电脑上的副本须等对方上线后处理，删除证明会如实写明。
           </p>
           <LearnedFromMatter matterId={matter.matter_id} />
+          <KbFromMatter matterId={matter.matter_id} />
           {beforeRetention && (
             <>
               <label className="lifecycle-check">

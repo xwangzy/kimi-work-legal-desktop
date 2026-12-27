@@ -51,6 +51,12 @@ export const FaultCode = {
   placeholdersOpen: "placeholders_open",
   /** V55 签发页：还有没处理、没确认的项（detail.blockers 逐类列出）。 */
   signoffIncomplete: "signoff_incomplete",
+  // 办公文件转换与编辑（V57，ONLYOFFICE）
+  officeEngine: "office_engine",
+  officeConvert: "office_convert",
+  officeTimeout: "office_timeout",
+  officePassword: "office_password",
+  officeDrm: "office_drm",
   // 控制面与许可（v9 阶段 6；第 02 篇 §10 退出模式）
   exitMode: "exit_mode",
   /** 第 13 批：本机尚未用开通码 / 邀请码激活（待激活模式只开放开通相关方法）。 */
@@ -94,6 +100,9 @@ export const FaultCode = {
   officeUnavailable: "office_unavailable",
   /** 第 78 批：要求或附件涉及本人事项的当事人（detail.matters）或个人、案件标识（detail.kinds）——请在事项里处理。 */
   officeBlocked: "office_blocked",
+  /** V56（D-500）：问答附件是案件材料（detail.matters）；或类型、大小、可读性不符合（detail.reason）。 */
+  qaBlocked: "qa_blocked",
+  qaAttachment: "qa_attachment",
   /** V55 G0②：通用办公没给这位开通；个人第一次用还没确认告知。 */
   officeClosed: "office_closed",
   officeNotice: "office_notice",

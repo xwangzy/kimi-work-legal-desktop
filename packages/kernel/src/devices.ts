@@ -327,10 +327,6 @@ export function stageDeviceRecovery(keysDir: string, staged: StagedRecovery): vo
   writeSecret0600(join(keysDir, STAGED_RECOVERY), staged);
 }
 
-export function hasStagedRecovery(keysDir: string): boolean {
-  return existsSync(join(keysDir, STAGED_RECOVERY));
-}
-
 export interface AppliedRecovery {
   applied: boolean;
   rewrapped: number;
@@ -584,8 +580,4 @@ export function ensureNodeDevice(db: KernelDb, keysDir: string, identity: Identi
     ...keys,
   });
   return { deviceId, memberId: "node_service", cert, ...splitKeys(keys) };
-}
-
-export function getNodeDeviceKeys(keysDir: string): DeviceKeys {
-  return readSecretFile<DeviceKeys>(join(keysDir, "node-device.json"));
 }

@@ -6,7 +6,8 @@
 import { basename } from "node:path";
 import { egressDigest, type ApprovalPurpose } from "@zr-legal/egress-gate";
 import { describeProdbQuery, PKULAW_POINTS, PRODB_SOURCES, prodbTexts, validateProdbQuery } from "@zr-legal/research-contract/prodb";
-import { describeRequest, KHA_PRICES, requestFromToolArgs, SOURCE_LABELS, sourcesOf, validateResearchRequest, type ResearchRequestV1 } from "@zr-legal/research-contract";
+import { articleLookupOnly, buildFetchPlan, KHA_PRICES, lawList, planCalls, requestFromToolArgs, SOURCE_LABELS, sourcesOf, titleOf, validateResearchRequest, type ResearchRequestV1 } from "@zr-legal/research-contract";
+import { SEARCH_OFF } from "./route-context.ts";
 
 /** kap-host 的 run.approval_requested 载荷（内核侧保存的待决项）。 */
 export interface PendingApproval {
@@ -21,11 +22,8 @@ export interface PendingApproval {
   reason: string;
   cross_boundary: string | null;
   scope_options: ("once" | "task")[];
-  agent_id?: string;
   /** Agent 在这一步的说明（模型自述，令牌形态）。 */
   agent_note?: string | null;
-  /** 超预算询问（复核 B4-B06）：本次要派出的子任务数与询问时的余额（宿主策略记下）。 */
-  budget?: { members?: unknown; tool_calls_left?: unknown; subagents_left?: unknown } | null;
 }
 
 export interface ApprovalCardView {
@@ -39,7 +37,7 @@ export interface ApprovalCardView {
   why_detail?: string;
   destination: string;
   cost: string | null;
-  preview: { send_original?: string; send_generalized?: string; url?: string; host?: string; plan?: string; detail?: string };
+  preview: { send_original?: string; send_generalized?: string; url?: string; host?: string; plan?: string; unchecked?: string[]; outline_next?: boolean; detail?: string };
   scope_options: ("once" | "task")[];
   variants?: ("original" | "generalized")[];
   /** “本任务内允许”放行的变体（检索只能是改写后——第 02 篇 §8.3）。 */
@@ -68,7 +66,9 @@ export interface CardContext {
   /** 事项的模型端点（确认卡写明数据实际去向——复核 S5-A06）。 */
   modelEndpoint?: string;
   /** 本任务预算（超预算卡写明上限）。 */
-  budget?: { maxToolCalls: number; maxSubagents: number };
+  budget?: { maxToolCalls: number };
+  /** 这个事项现在不能查外部数据库的原因（客户授权没列到它们）；能查为空。 */
+  lookupBlock?: string | null | undefined;
   /** 检索筛查（与闸门同一份代码）：给定变体时返回将实际发出的查询；不给变体时返回是否须确认。 */
   screenSearch(query: string, variant?: "original" | "generalized"): { decision: "pass" | "generalized" | "deny"; reason?: string; sent?: string };
   /** 令牌还原（只用于卡片显示：律师要看清查的是哪家企业）；不给时按令牌形态显示。 */
@@ -84,8 +84,6 @@ const TOOL_LABELS: Record<string, string> = {
   Bash: "在这台电脑上做计算（不能联网）",
   WebSearch: "联网检索",
   FetchURL: "抓取网页",
-  Agent: "启动子任务",
-  AgentSwarm: "启动子任务集群",
   ReadMediaFile: "读取图像",
   TaskStop: "停止后台任务",
 };
@@ -114,9 +112,27 @@ const SUBJECT_WHY: Record<string, string> = {
 function sentText(r: ResearchRequestV1): string {
   const parts: string[] = [];
   if (r.subjects.length) parts.push(`企业名称：${r.subjects.map((s) => s.name ?? s.credit_code).join("、")}；检查项 ${r.checks.length} 个`);
+  if (r.articles?.length) parts.push(`法条：${lawList(r.articles)}`);
+  if (r.case_numbers?.length) parts.push(`案号：${r.case_numbers.join("、")}（查公开案例库；本案自己的案号不要放进来）`);
   if (r.law_queries.length) parts.push(`法规检索词：${r.law_queries.map((q) => `“${q}”`).join("、")}`);
   if (r.case_queries.length) parts.push(`类案检索词：${r.case_queries.map((q) => `“${q}”`).join("、")}`);
   return `发出的只有：${parts.join("；")}`;
+}
+
+/** 一次检索至多花多少：次数按检索计划算（查到几页、几件案例要查了才知道，所以写“至多”），确认卡与“数据库”页共用。 */
+export function researchCost(r: ResearchRequestV1): string {
+  const n = planCalls(buildFetchPlan(r, sourcesOf(r)));
+  const price = { tianyancha: KHA_PRICES.tianyancha_call_micro / 1e6, yuandian_law: KHA_PRICES.yuandian_law_call_micro / 1e6 };
+  const parts = (["tianyancha", "yuandian_law"] as const).filter((s) => n[s] > 0).map((s) => `${SOURCE_LABELS[s]}至多 ${n[s]} 次（每次 ¥${price[s]}）`);
+  return `${parts.join("，")}，调用失败的不计`;
+}
+
+/** 查不了外部数据库时退给助手的话。 */
+const LOOKUP_REFUSED = "这个事项现在查不了外部数据库，查询没有发出；这是系统退回的，律师没有看到这次请求，不要写成律师不同意。不要再发起，按本机法规库和案卷材料接着做；没核到的列为律师待办，并写明是因为没查。";
+
+/** 发了也一定会被闸门拒的查询：直接退回，不为一个没有选择的确认停下任务（V57：律师走开后任务空等了十六分钟）。 */
+export function lookupRefused(tool: string, block: string | null | undefined): { feedback: string; why: string } | null {
+  return block && (tool === "mcp__legal__research_start" || tool === "mcp__legal__prodb_query") ? { feedback: LOOKUP_REFUSED, why: block } : null;
 }
 
 export function buildApprovalCard(p: PendingApproval, ctx: CardContext): { card: ApprovalCardView; credential: CredentialSpec | null } {
@@ -140,7 +156,7 @@ export function buildApprovalCard(p: PendingApproval, ctx: CardContext): { card:
         ...base,
         kind: "plan",
         title: "确认执行计划",
-        why: "已开启“先出计划”：计划经你确认后才执行。",
+        why: reason === "plan_strayed" ? "按你定的改计划时，改动超出了你定的那几处，请再看一遍。" : "已开启“先出计划”：计划经你确认后才执行。",
         destination: "—",
         cost: null,
         preview: { plan: str(display.plan) ?? "" },
@@ -212,6 +228,24 @@ export function buildApprovalCard(p: PendingApproval, ctx: CardContext): { card:
     };
   }
 
+  // 客户授权没列到这些数据库：闸门一定会拒，不请律师白点一次同意（正常情况下系统已经直接退回，见 `lookupRefused`；这里兜底）
+  if (lookupRefused(p.tool, ctx.lookupBlock)) {
+    return {
+      card: {
+        ...base,
+        kind: "connector",
+        title: ctx.lookupBlock === SEARCH_OFF ? "查专业数据库：这个事项关掉了外部检索" : "查专业数据库：先补记客户授权",
+        why: ctx.lookupBlock === SEARCH_OFF ? `${SEARCH_OFF}。这次先不查，任务接着做。` : `${ctx.lookupBlock}。到这个事项的“客户授权”里重新记录一次，下次任务就能查。这次先不查，任务接着做。`,
+        reject_only: { label: "这次先不查", feedback: LOOKUP_REFUSED },
+        destination: "不会发出",
+        cost: null,
+        preview: {},
+        scope_options: ["once"],
+      },
+      credential: null,
+    };
+  }
+
   // 专业数据库检索（第 77 批 D-374/D-375）：卡片按请求重算查谁、查什么、发到哪里、怎么计费——不采信 Agent 的说明
   if (p.tool === "mcp__legal__research_start") {
     let parsed: unknown = null;
@@ -241,24 +275,25 @@ export function buildApprovalCard(p: PendingApproval, ctx: CardContext): { card:
     }
     const r = v.request;
     const sources = sourcesOf(r);
-    const tyc = r.subjects.length * (1 + r.checks.length);
-    const law = (r.law_queries.length + r.case_queries.length) * 2;
-    const calls = [tyc && sources.includes("tianyancha") ? `天眼查约 ${tyc} 次（每次 ¥${KHA_PRICES.tianyancha_call_micro / 1e6}）` : "", law && sources.includes("yuandian_law") ? `华宇元典约 ${law} 次（每次 ¥${KHA_PRICES.yuandian_law_call_micro / 1e6}）` : ""].filter(Boolean);
+    const cost = researchCost(r);
+    const lookup = articleLookupOnly(r);
     return {
       card: {
         ...base,
         kind: "connector",
-        title: `专业数据库检索：${show(describeRequest(r)).slice(0, 300)}`,
+        title: `查专业数据库：${show(titleOf(r)).slice(0, 200)}`,
         why: r.subjects.length
           ? `要查的企业名称会发给专业数据库（${SUBJECT_WHY[r.purpose] ?? "这是这次要核对的对象"}）：每次发起都须你确认。自然人不会作为查询主体。`
-          : "法规、案例检索词会发给专业数据库：每次发起都须你确认。",
+          : lookup
+            ? "只取法条原文：发出的只有法规名称和条号，没有案情。"
+            : "法规、案例检索词会发给专业数据库：每次发起都须你确认。",
         why_detail:
-          "查询经中软检索服务转给月之暗面托管智能体，由它调用官方数据库插件（不带事项编号、不带案卷文件）。结果只存在这台电脑上的本事项里，作为“待核实的外部记录”，不会自动成为已确认事实；“未检出”只说明该库在该接口下没有记录，不等于没有风险。",
-        destination: `中软检索服务 → 月之暗面托管智能体 → ${sources.map((s) => SOURCE_LABELS[s]).join("、") || "专业数据库"}（不带是哪个事项；查询文字会发给数据库）`,
-        cost: `按实际用量计入本所用量：AI 用量 + 数据库按次计费${calls.length ? `（${calls.join("，")}）` : ""}`,
+          "查询经中软检索服务转到月之暗面托管环境，在那里运行官方数据库插件（不带事项编号、不带案卷文件）。结果只存在这台电脑上的本事项里，作为“待核实的外部记录”，不会自动成为已确认事实；“未检出”只说明该库在该接口下没有记录，不等于没有风险。",
+        destination: `中软检索服务 → 月之暗面托管环境 → ${sources.map((s) => SOURCE_LABELS[s]).join("、") || "专业数据库"}（不带是哪个事项；查询文字会发给数据库）`,
+        cost: `计入本所用量：${cost}`,
         // “发什么”只列实际发出的文字（企业名称、检索词原文）与检查项个数——检查项名称已在“会做什么”里，不再重复一遍
         preview: { detail: show(sentText(r)) },
-        scope_options: ["once"],
+        scope_options: lookup ? p.scope_options : ["once"],
       },
       credential: null,
     };
@@ -329,15 +364,8 @@ export function buildApprovalCard(p: PendingApproval, ctx: CardContext): { card:
     reason === "over_budget" ? "budget" : reason === "schedule_requires_confirmation" ? "schedule" : reason === "stop_task_requires_confirmation" ? "stop" : reason === "manual_mode" ? "manual" : p.tool.startsWith("mcp__") ? "connector" : "other";
   const label = TOOL_LABELS[p.tool] ?? (p.tool.startsWith("mcp__") ? `调用连接器 ${p.tool.slice(5)}` : p.tool);
   const detail = str(input.command) ?? str(input.path) ?? str(input.file_path) ?? str(display.description) ?? undefined;
-  // 超预算卡写明本次要派出的子任务数与余额（复核 B4-B06；Y3 §3.1“这一步要同时派出 {n} 个子任务”）
-  const count = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.min(Math.floor(v), 100_000) : null);
-  const members = kind === "budget" ? count(p.budget?.members) : null;
-  const subLeft = count(p.budget?.subagents_left);
   const why: Record<string, string> = {
-    budget:
-      members !== null && members > 0
-        ? `本任务的子任务额度${subLeft !== null ? `还剩 ${subLeft} 个` : "已用完"}${ctx.budget ? `（上限 ${ctx.budget.maxSubagents} 个）` : ""}，这一步要派出 ${members} 个：继续执行须你确认。批准后按实际派出数计入额度，之后再超出仍会逐次问你。`
-        : `本任务的工具调用已达预算上限${ctx.budget ? `（工具调用 ${ctx.budget.maxToolCalls} 次${ctx.budget.maxSubagents > 0 ? `、子任务 ${ctx.budget.maxSubagents} 个` : ""}）` : ""}：继续执行须你确认。`,
+    budget: `本任务的工具调用已达预算上限${ctx.budget ? `（工具调用 ${ctx.budget.maxToolCalls} 次）` : ""}：继续执行须你确认。`,
     schedule: "创建定时任务须你确认（定时任务按“定时”渠道权限运行，遇确认即暂停）。",
     stop: "停止后台任务须你确认。",
     manual: "手动档：每一步都先问你。",
@@ -348,7 +376,7 @@ export function buildApprovalCard(p: PendingApproval, ctx: CardContext): { card:
     card: {
       ...base,
       kind,
-      title: members !== null && members > 0 ? `这一步要同时派出 ${members} 个子任务` : label,
+      title: label,
       why: why[kind] ?? why.other!,
       destination: p.tool.startsWith("mcp__") ? "律所批准的连接器" : "这台电脑（不联网）",
       cost: kind === "budget" ? "继续做会按实际用量计入本所用量（AI 按用量、检索按次）" : null,

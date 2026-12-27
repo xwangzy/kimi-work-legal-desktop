@@ -7,8 +7,10 @@
  * 内核 matters.create 一次完成建事项与加人；这台电脑还没经团队确认、或“客户要求不上云”时置灰并说原因。个人空间一处不变。
  * 弹窗内容区滚动、底部“取消 / 创建事项”吊底（Windows 100% 展开更多设置时已接近满高）。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { dateWrong } from "../lib/date-input.ts";
 import { api, type Matter, type MatterBasis, type MatterTemplate } from "../api.ts";
+import { DateField } from "./DateField.tsx";
 import { loadTemplates } from "./MatterSetup.tsx";
 import { LINE_LABELS } from "../lib/scenarios.ts";
 import { clientHint, clientPlaceholder, ENDPOINT_LABELS } from "../lib/labels.ts";
@@ -30,7 +32,7 @@ export const STANCE_GROUPS: [string, string[]][] = [
   ["交易与合同", ["买方", "卖方", "受让方", "转让方", "出租人", "承租人", "出借人", "借款人", "保证人", "委托方", "服务方", "发包人", "承包人", "投资方", "目标公司", "创始股东"]],
   ["顾问", ["常年顾问", "其他"]],
 ];
-export const STANCE_OPTIONS = STANCE_GROUPS.flatMap(([hint, list]) => list.map((s) => ({ value: s, label: s, hint })));
+export const STANCE_OPTIONS = STANCE_GROUPS.flatMap(([group, list]) => list.map((s) => ({ value: s, label: s, group })));
 // 怎么处理（第 51 批）：一般 / 敏感 / 客户要求不上云（L3b，只在本机）——放在表单主体里，一处设定，不再拆到“客户授权”与“更多设置”两处
 export const LEVELS = [
   { v: "normal", label: "一般", hint: "委托事项中的合同、函件、案卷、意见书。第一次用 AI 时记录客户授权依据" },
@@ -91,7 +93,7 @@ export function useMatterScope(level: string, initial?: { scope?: CollabScope; m
 }
 
 export function NewMatterDialog({ onClose, onCreated, initial }: { onClose: () => void; onCreated: (m: Matter) => void; /** 第 72 批：从首页“放进哪个事项”的“更多设置”进来时带上已填的三项（第 73 批：连同“谁能看到”与选的同事；第 74 批：连同共享依据）。 */ initial?: { title?: string; stance?: string; confidentiality?: string; scope?: CollabScope; members?: string[]; basis?: ShareBasisDraft } }) {
-  const [f, setF] = useState({ title: initial?.title ?? "", client_name: "", counterparty: "", stance: initial?.stance || "原告", jurisdiction: "中国大陆", confidentiality: initial?.confidentiality ?? "normal", model_endpoint: "standard", analysis_as_of: "", stage: "", event_date: "", region: "" });
+  const [f, setF] = useState({ title: initial?.title ?? "", client_name: "", counterparty: "", stance: initial?.stance ?? "", jurisdiction: "中国大陆", confidentiality: initial?.confidentiality ?? "normal", model_endpoint: "standard", analysis_as_of: "", stage: "", event_date: "", region: "" });
   const sc = useMatterScope(f.confidentiality, initial);
   const [more, setMore] = useState(false);
   // 事项类型（v9.4 第 22 批，C1 #20）：选了就预置阶段、待办与常用方法；要起算日的（如收到起诉状之日）推出届满日
@@ -107,16 +109,36 @@ export function NewMatterDialog({ onClose, onCreated, initial }: { onClose: () =
     setTplStart("");
     const t = templates.find((x) => x.id === id);
     // 立场与阶段跟着类型走（律师仍可改；阶段下拉框显示的就是创建后的阶段）
-    if (t) setF((cur) => ({ ...cur, stance: t.stances.includes(cur.stance) || (t.stance_aliases ?? []).includes(cur.stance) ? cur.stance : t.stances[0]!, stage: t.stage ?? cur.stage }));
+    if (t) setF((cur) => ({ ...cur, stance: t.stances.includes(cur.stance) || (t.stance_aliases ?? []).includes(cur.stance) ? cur.stance : t.stances.length === 1 ? t.stances[0]! : "", stage: t.stage ?? cur.stage }));
   };
   const [err, setErr] = useState("");
+  /** 哪一栏没填：描红并把焦点送过去 */
+  const [missing, setMissing] = useState<"title" | "stance" | "event_date" | "">("");
+  const form = useRef<HTMLDivElement>(null);
+  const need = (k: "title" | "stance" | "event_date", why: string): void => {
+    setErr(why);
+    setMissing(k);
+    if (k === "event_date") setMore(true);
+    setTimeout(() => {
+      const el = form.current?.querySelector<HTMLElement>(`[data-k="${k}"] input, [data-k="${k}"] .select-trigger`);
+      el?.focus();
+      el?.scrollIntoView({ block: "center" });
+    }, 0);
+  };
   const [escrowBlocked, setEscrowBlocked] = useState(false);
   const [busy, setBusy] = useState(false);
-  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => {
+    setF({ ...f, [k]: e.target.value });
+    if (k === missing) {
+      setMissing("");
+      setErr("");
+    }
+  };
   const submit = async () => {
-    if (!f.title.trim()) return setErr("请填写事项名称");
+    if (!f.title.trim()) return need("title", "请填写事项名称");
+    if (!f.stance) return need("stance", "请选择我方立场：稿子站在哪一方写，全看这一项");
     const ep = eventDateProblem(f.event_date);
-    if (ep) return setErr(`事件时点：${ep}`);
+    if (ep) return need("event_date", `事件时点：${ep}`);
     if (sc.basisNeed) return setErr(sc.basisNeed);
     setBusy(true);
     setErr("");
@@ -155,28 +177,29 @@ export function NewMatterDialog({ onClose, onCreated, initial }: { onClose: () =
   };
   return (
     <Modal title="新建事项" onClose={onClose} wide>
+      <div ref={form}>
       <div className="form-grid">
         <label className="field field-wide">
-          <span>事项类型（可空）</span>
+          <span>事项类型（可选）</span>
           <Select
             aria-label="事项类型"
             value={tplId}
             placeholder="不选"
             onChange={pickTemplate}
-            options={[{ value: "", label: "不选" }, ...templates.map((t) => ({ value: t.id, label: t.title, hint: LINE_LABELS[t.line] }))]}
+            options={[{ value: "", label: "不选" }, ...(Object.keys(LINE_LABELS) as (keyof typeof LINE_LABELS)[]).flatMap((l) => templates.filter((t) => t.line === l).map((t) => ({ value: t.id, label: t.title, group: LINE_LABELS[l] })))]}
           />
-          {tpl && <small className="muted">{tpl.hint}。会预置阶段、{tpl.todos.length + (tpl.start_fact && tplStart ? 1 : 0)} 条待办和常用方法，之后都可以改。</small>}
+          {tpl && <small className="muted">{tpl.hint}。会预置阶段、{tpl.todos.length + (tpl.start_fact && tplStart ? 1 : 0)} 条待办和常用技能，之后都可以改。</small>}
         </label>
         {tpl?.start_fact && (
-          <label className="field field-wide">
-            <span>{tpl.start_fact.label}（可空）</span>
-            <input type="date" value={tplStart} onChange={(e) => setTplStart(e.target.value)} aria-label={tpl.start_fact.label} />
+          <div className="field field-wide">
+            <span>{tpl.start_fact.label}（可选）</span>
+            <DateField label={tpl.start_fact.label} value={tplStart} onChange={setTplStart} />
             <small className="muted">填了就按法定期间推出“{tpl.start_fact.deadline_key}”，写进关键日期和待办（不会自动设提醒）。{tpl.start_fact.basis}</small>
-          </label>
+          </div>
         )}
-        <label className="field field-wide">
-          <span>事项名称</span>
-          <input autoFocus value={f.title} onChange={set("title")} placeholder="例如：甲公司股权转让（受让方）" />
+        <label className="field field-wide" data-k="title">
+          <span>事项名称<span className="ss-req" aria-label="必填">*</span></span>
+          <input autoFocus className={missing === "title" ? "is-invalid" : undefined} aria-invalid={missing === "title" || undefined} aria-required value={f.title} onChange={set("title")} placeholder="例如：甲公司股权转让（受让方）" />
         </label>
         <label className="field">
           <span>客户</span>
@@ -189,16 +212,16 @@ export function NewMatterDialog({ onClose, onCreated, initial }: { onClose: () =
           <span>相对方</span>
           <input value={f.counterparty} onChange={set("counterparty")} placeholder="多个以顿号分隔" />
         </label>
-        <label className="field">
-          <span>我方立场</span>
-          <Select aria-label="我方立场" value={f.stance} onChange={(v) => set("stance")({ target: { value: v } })} options={STANCE_OPTIONS} />
+        <label className="field" data-k="stance">
+          <span>我方立场<span className="ss-req" aria-label="必填">*</span></span>
+          <Select aria-label="我方立场（必填）" invalid={missing === "stance"} value={f.stance} placeholder="选择我方立场" onChange={(v) => set("stance")({ target: { value: v } })} options={STANCE_OPTIONS} />
           {/* 立场与事项类型对不上（复核 Q4 建议 3）：期限按模板的一方推算，填了起算日的内核拒绝创建 */}
-          {tpl && !tpl.stances.includes(f.stance) && !(tpl.stance_aliases ?? []).includes(f.stance) && (
+          {tpl && f.stance && !tpl.stances.includes(f.stance) && !(tpl.stance_aliases ?? []).includes(f.stance) && (
             <small className="field-warn">“{tpl.title}”通常是{tpl.stances.join("、")}一方{tpl.start_fact ? "，期限也按这一方推算：立场不改的话请不要填起算日期" : ""}</small>
           )}
         </label>
         <label className="field">
-          <span>当前阶段（可空）</span>
+          <span>当前阶段（可选）</span>
           <Select aria-label="当前阶段" value={f.stage} placeholder="不填" onChange={(v) => set("stage")({ target: { value: v } })} options={[{ value: "", label: "不填" }, ...stagesFor(f.stance, f.stage).map((s) => ({ value: s, label: STAGE_LABELS[s] }))]} />
         </label>
       </div>
@@ -217,16 +240,16 @@ export function NewMatterDialog({ onClose, onCreated, initial }: { onClose: () =
       </div>
       {/* 谁能看到（第 73 批）：保密边界，与“怎么处理”同级，放在“更多设置”之前、不折叠；个人空间不出现 */}
       <ScopeField variant="modal" scope={sc.scope} onScope={sc.setScope} picked={sc.picked} onPicked={sc.setPicked} avail={sc.avail} relay={sc.relay} basis={sc.basis} onBasis={sc.setBasis} />
-      <button type="button" className="btn-link nm-more-toggle" onClick={() => setMore((v) => !v)}>{more ? "收起更多设置" : "更多设置（事件时点、地域、使用哪种 AI、分析截止日）"}</button>
+      <button type="button" className="btn-link nm-more-toggle" onClick={() => setMore((v) => !v)}>{more ? "收起更多设置" : "更多设置（事件时点、地域、使用哪种 AI、按哪天的法律）"}</button>
       {more && (
         <div className="form-grid">
-        <label className="field">
-          <span>事件时点（可空）</span>
-          <input value={f.event_date} onChange={set("event_date")} placeholder="如 2023-05 或 2023-05-06" />
+        <label className="field" data-k="event_date">
+          <span>事件时点（可选）</span>
+          <input className={missing === "event_date" ? "is-invalid" : undefined} aria-invalid={missing === "event_date" || undefined} value={f.event_date} onChange={set("event_date")} placeholder="如 2023-05 或 2023-05-06" />
           <small className="muted">{eventDateProblem(f.event_date) ?? "纠纷或交易的主要事实发生的时间；签发前按当时的版本核对引用"}</small>
         </label>
         <label className="field">
-          <span>地域（可空）</span>
+          <span>地域（可选）</span>
           <input value={f.region} onChange={set("region")} placeholder="如 上海市" maxLength={20} />
         </label>
         <label className="field">
@@ -237,19 +260,21 @@ export function NewMatterDialog({ onClose, onCreated, initial }: { onClose: () =
           <span>使用哪种 AI</span>
           <Select aria-label="使用哪种 AI" value={f.model_endpoint} onChange={(v) => set("model_endpoint")({ target: { value: v } })} options={Object.entries(ENDPOINT_LABELS).map(([v, l]) => ({ value: v, label: l }))} />
         </label>
-        <label className="field">
-          <span>分析截止日（可选）</span>
-          <input type="date" value={f.analysis_as_of} onChange={set("analysis_as_of")} />
-        </label>
+        <div className="field">
+          <span>按哪天的法律（可选，不填按今天）</span>
+          <DateField label="按哪天的法律" value={f.analysis_as_of} onChange={(analysis_as_of) => setF({ ...f, analysis_as_of })} />
+        </div>
         </div>
       )}
+      </div>
       {/* 第 73 批：底部按钮吊底（与开始面板、发起前确认同一修法），出错的一句写在按钮旁 */}
       <div className="modal-actions modal-actions-sticky nm-actions">
         {err && <div className="banner banner-red" role="alert">{err}{escrowBlocked && <EscrowGo onGo={onClose} />}</div>}
         {/* 第 74 批（D-324）：团队共享还没选共享依据时，按钮旁说一句 */}
         {!err && sc.basisNeed && <span className="authz-wait-note">{sc.basisNeed}</span>}
+        {!err && !sc.basisNeed && (!f.title.trim() || !f.stance) && <span className="authz-wait-note">还差：{[f.title.trim() ? "" : "事项名称", f.stance ? "" : "我方立场"].filter(Boolean).join("、")}</span>}
         <button className="btn-ghost" onClick={onClose}>取消</button>
-        <button className="btn-primary" disabled={busy || !!sc.basisNeed} onClick={() => void submit()}>创建事项</button>
+        <button className="btn-primary" disabled={busy || !f.title.trim() || !f.stance || !!sc.basisNeed || !!dateWrong(tplStart) || !!dateWrong(f.analysis_as_of)} onClick={() => void submit()}>创建事项</button>
       </div>
     </Modal>
   );

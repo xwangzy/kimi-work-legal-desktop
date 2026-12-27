@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { canonicalJson, signSyncWith, unwrapMatterKey, verifyBytes, type DeviceCertificate } from "@zr-legal/keys";
 import { checkSealed, keyRowsSigned, openSegmentBody, parseSegment, scanSegments, sealSegment, writeSegment, writeShareBlob, type KeyRow, type SegmentFile, type SyncRow } from "@zr-legal/sync";
-import type { KernelDb } from "./db.ts";
+import { nowIso, type KernelDb } from "./db.ts";
 import { blobHeaderOf, type BlobStore } from "./blobs.ts";
 import { assertIncomingEventAcceptable, appendAuditEvent, deviceTombstoned, verifyCertSignature } from "./ledger-signer.ts";
 import type { KernelKeyContext } from "./devices.ts";
@@ -46,7 +46,7 @@ import {
 } from "./member-log.ts";
 import { importTokenRows, markTokensExported, resetTokenExport, TOKEN_ALWAYS_TABLES, TOKEN_KEY_TABLE, TOKEN_ROW_TABLE, PARTY_TABLE, tokenExportRows } from "./egress/matter-token-sync.ts";
 import { importShareBasisRows, SHARE_BASIS_TABLE, shareBasisExportRows } from "./services/share-basis.ts";
-import { REVIEW_SYNC_TABLES, applyReviewRow, collectReviewRows, reconcileArtifactStatus } from "./services/review-flow.ts";
+import { REVIEW_SYNC_TABLES, applyHeldRows, applyReviewRow, collectReviewRows, reconcileArtifactStatus } from "./services/review-flow.ts";
 import { WORK_RECORD_TABLE, applyWorkRecord, collectWorkRecords } from "./services/work-records.ts";
 import { FACT_TABLE, factExportRows, factsBackfilled, importFactRows, markFactsBackfilled, resetFactBackfill } from "./services/fact-sync.ts";
 import {
@@ -60,6 +60,7 @@ import {
   materialRemovalExportRows,
   type QuarantinedStorage,
 } from "./services/material-removal.ts";
+import { GONE_NOTES, notedDocument } from "./services/pdf-notes.ts";
 import { isDirectoryStamp } from "@zr-legal/firm-trust";
 import { certInDirectory, directoryGated, directoryNewerThan, noteDirectoryStamp, noteUnlistedDevice, ownStamp, wrappableDevices } from "./device-directory.ts";
 import { AUTH_COLUMNS, AUTH_RECORD_TABLE, applyCurrentAuthorization, authorizationExportRows, authorizationGoverned, importAuthorizationRows } from "./services/authorization-sync.ts";
@@ -169,10 +170,6 @@ const TABLE_PK: Record<string, string> = {
   key_epochs: "epoch_key", // 合成 scope|scope_id|epoch
 };
 
-function nowIso(): string {
-  return new Date().toISOString();
-}
-
 /** 当前事项密钥纪元：本机持有面向自己包裹的最高纪元（第 11 批复核 S11A-02：没有本机包裹的纪元不改变本机的加密密钥）。 */
 function currentMatterEpoch(db: KernelDb, matterId: string, deviceId: string): number {
   const r = db.get<{ e: number | null }>(`SELECT MAX(epoch) AS e FROM matter_keys WHERE matter_id = ? AND wrapped_for = ?`, [matterId, deviceId]);
@@ -187,6 +184,26 @@ function resolveMatterKey(db: KernelDb, matterId: string, epoch: number, deviceI
   } catch {
     return null;
   }
+}
+
+/** 一起编辑时封、开条目用的事项密钥：封用当前一代；别人用更新的一代封、本机还没同步到时 of 返回 null。 */
+export function liveKeysOf(d: Pick<SyncDeps, "db" | "keyctx">, matterId: string): { now(): { epoch: number; key: Uint8Array }; of(epoch: number): Uint8Array | null } {
+  const { deviceId, keys } = d.keyctx.device;
+  const cache = new Map<number, Uint8Array>();
+  const of = (epoch: number): Uint8Array | null => {
+    const had = cache.get(epoch) ?? resolveMatterKey(d.db, matterId, epoch, deviceId, keys.encPrivateKeyPem);
+    if (had) cache.set(epoch, had);
+    return had;
+  };
+  return {
+    of,
+    now: () => {
+      const epoch = currentMatterEpoch(d.db, matterId, deviceId);
+      const key = of(epoch);
+      if (!key) throw new Error("本机没有这个事项的密钥");
+      return { epoch, key };
+    },
+  };
 }
 
 /** 可同步行收集（watermark：created_at > since；since 为空则全量）。 */
@@ -238,7 +255,8 @@ function collectRows(deps: SyncDeps, matterId: string, deviceId: string, lamport
   )) {
     push("run_events", String((r as any).event_id), r as Record<string, unknown>);
   }
-  for (const r of db.all(`SELECT * FROM artifact_versions WHERE matter_id = ? AND created_at > ? AND artifact_version_id NOT IN (SELECT artifact_version_id FROM held_artifacts)`, [matterId, w])) push("artifact_versions", (r as any).artifact_version_id, r as Record<string, unknown>);
+  // 材料移除时一并收掉的批注稿不带出去：有的人只从自己这台电脑移除，对方该不该收掉，只看移除记录（架构第十六轮 L2）
+  for (const r of db.all(`SELECT * FROM artifact_versions WHERE matter_id = ? AND created_at > ? AND NOT ${GONE_NOTES} AND artifact_version_id NOT IN (SELECT artifact_version_id FROM held_artifacts)`, [matterId, w])) push("artifact_versions", (r as any).artifact_version_id, r as Record<string, unknown>);
   for (const r of db.all(
     `SELECT a.* FROM approvals a JOIN artifact_versions av ON av.artifact_version_id = a.artifact_version_id WHERE av.matter_id = ? AND a.created_at > ?`,
     [matterId, w],
@@ -920,7 +938,8 @@ function applyArtifact(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportR
   const row = r.row as any;
   const existing = db.get(`SELECT artifact_version_id FROM artifact_versions WHERE artifact_version_id = ?`, [row.artifact_version_id]);
   if (existing) return false; // 成果不可变
-  const holder = db.get<{ artifact_version_id: string }>(`SELECT artifact_version_id FROM artifact_versions WHERE matter_id = ? AND kind = ? AND audience = ? AND version = ?`, [
+  if (materialGone(db, notedDocument(row))) return false; // 材料在本机已移除：它的批注稿带着材料全文，不再收
+  const holder = db.get<{ artifact_version_id: string; lineage: string | null }>(`SELECT artifact_version_id, lineage FROM artifact_versions WHERE matter_id = ? AND kind = ? AND audience = ? AND version = ?`, [
     row.matter_id,
     row.kind,
     row.audience,
@@ -942,6 +961,8 @@ function applyArtifact(deps: SyncDeps, r: SyncRow, ctx: { conflicts: SyncImportR
   stampOrigin(db, "artifact_versions", String(row.artifact_version_id), r.src_device, r.src_lamport);
   markRunSourcesQuarantined(db, row.run_id);
   alignArtifactOrder(db, row);
+  // 两个人批注的是两份不同的 PDF：只是版本号撞上了，不是同一份的并发修改
+  if (notedDocument(row) && row.lineage !== holder.lineage) return true;
   const conflictId = `conf_${randomUUID()}`;
   const detail = JSON.stringify({ artifact_version_id: row.artifact_version_id, concurrent_with: holder.artifact_version_id, kind: row.kind, audience: row.audience, kept_version: maxV + 1 });
   db.run(`INSERT INTO sync_conflicts (conflict_id, matter_id, kind, detail) VALUES (?,?,?,?)`, [conflictId, ctx.matterId, "concurrent_artifact_versions", detail]);
@@ -1228,7 +1249,6 @@ export function syncImport(deps: SyncDeps, args: { shareDir: string; bootstrapCo
     warnings: { tmpFiles: [], conflictCopies: [] },
     dispositions: [],
   };
-  const rootPub = keyctx.firm.rootPublicKeyPem;
   const { candidates, warnings } = scanSegments(args.shareDir, tenantId);
   result.warnings = warnings;
 
@@ -1522,6 +1542,7 @@ export function syncImport(deps: SyncDeps, args: { shareDir: string; bootstrapCo
         // 只为本机已隔离（律师移除或国家秘密标志）的材料存在的块不复制（第 76 批 R4-02：同事尚未收到移除时发出的段不能把它写回来）。
         // 只有材料登记行要看（入段行可能还没带隔离标记，按本机判断）；成果行的块不会是
         if (r.t === "document_versions" && materialGone(db, (r.row as { document_version_id?: unknown }).document_version_id) && blobOnlyForGoneMaterial(db, uri)) continue;
+        if (r.t === "artifact_versions" && materialGone(db, notedDocument(r.row as Record<string, unknown>))) continue;
         const src = join(args.shareDir, tenantId, "blobs", ...rel.split("/"));
         if (!existsSync(src)) continue;
         const dst = join(deps.blobs.dir, ...rel.split("/"));
@@ -1584,6 +1605,7 @@ export function syncImport(deps: SyncDeps, args: { shareDir: string; bootstrapCo
       out("deferred");
     }
   }
+  result.rowsApplied += applyHeldRows(deps);
   // 第 74 批（D-327）：成果状态在本机按复核事件、签发与已发出推算（成果行本身不变；状态只在本机）
   for (const mid of touchedReview) {
     try {
@@ -1720,15 +1742,17 @@ export function syncStatus(deps: SyncDeps, args: { shareDir?: string }): Record<
 /**
  * 任务记录随团队事项同步时去掉发起人的写作偏好（v9.4 第 22 批，复核 Q4-07）：偏好是律师个人的格式设置（落款里有本人姓名），
  * 不属于事项；同事的设备只需要知道这个任务做了什么。本事项的审查要点快照照常同步（它是事项内容，工作台要用它显示要点原文）。
+ * V57：带进任务的知识条目（knowledge）也不出本机：那是本人的笔记，同事要看走知识库的批准。
  * V55：本人的写法、要点、方法（learned）同样不出本机——同事能看到哪几条由 learned.used 记录决定（04 §6.5 第 5 条）。
  */
 export function withoutWritingPrefs(row: Record<string, unknown>): Record<string, unknown> {
-  if (typeof row.input_snapshot !== "string" || !/"(?:writing_prefs|learned)"/.test(row.input_snapshot)) return row;
+  if (typeof row.input_snapshot !== "string" || !/"(?:writing_prefs|learned|knowledge)"/.test(row.input_snapshot)) return row;
   try {
     const snap = JSON.parse(row.input_snapshot) as Record<string, unknown>;
-    if (!("writing_prefs" in snap) && !("learned" in snap)) return row;
+    if (!("writing_prefs" in snap) && !("learned" in snap) && !("knowledge" in snap)) return row;
     delete snap.writing_prefs;
     delete snap.learned;
+    delete snap.knowledge;
     return { ...row, input_snapshot: JSON.stringify(snap) };
   } catch {
     return row;

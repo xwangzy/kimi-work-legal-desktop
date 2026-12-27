@@ -142,7 +142,7 @@ async function main(): Promise<ExecResult> {
   setLimitObserver({ onLimit: recordLimit, isOwnAbort: () => controller.signal.aborted });
   const overlays: { spec: (typeof req.mounts)[number]; fs: OverlayInternals }[] = [];
   const codecs: { wipe(): void }[] = [];
-  const mounts = req.mounts.map((m) => {
+  const mounts = req.mounts.flatMap((m) => {
     const fs = new jb.OverlayFs({
       root: m.root,
       mountPoint: "/",
@@ -157,7 +157,7 @@ async function main(): Promise<ExecResult> {
     if (process.platform === "win32") makeDirsTraversable(fs as unknown as Parameters<typeof makeDirsTraversable>[0]);
     interceptFsLimits(fs, m.readOnly ? "readonly" : "overlay", ["readFileBuffer", "assertMemoryCapacity"]);
     overlays.push({ spec: m, fs });
-    return { mountPoint: m.mountPoint, filesystem: fs };
+    return [m.mountPoint, ...(m.alias ? [m.alias] : [])].map((mountPoint) => ({ mountPoint, filesystem: fs }));
   });
   // 内存层：/tmp、/home/user 等（不落盘；随 worker 结束丢弃）
   const base = new jb.InMemoryFs(undefined, { maxTotalBytes: req.limits.maxFileSystemBytes }) as { mkdir(p: string, o: { recursive: boolean }): Promise<void> };
@@ -217,8 +217,11 @@ async function main(): Promise<ExecResult> {
   } catch (e) {
     const msg = (e as Error)?.message ?? String(e);
     // 抛出异常：宿主中止 → aborted；计时到期 → timeout；触及资源上限 → error（退出码 126）；其余 → 执行域内部错误（退出码 1）
-    reason = controller.signal.aborted ? "aborted" : deadlineReached() ? "timeout" : "error";
-    out = { stdout: "", stderr: `${msg}\n`, exitCode: reason === "aborted" ? 143 : reason === "timeout" ? 124 : limitOtherThanDeadline() ? 126 : 1 };
+    // 往只读的材料区写：命令就停在这一句，退出码 1，前面已经写好的文件照常留下，不算执行域出错（V57：真实任务里写错一个路径，整条命令的成果全丢）
+    const readonlyWrite = /EROFS/.test(msg) && !limitOtherThanDeadline();
+    reason = controller.signal.aborted ? "aborted" : deadlineReached() ? "timeout" : readonlyWrite ? "completed" : "error";
+    if (readonlyWrite && reason === "completed") out = { stdout: "", stderr: `${msg}\n材料区只读：命令停在这一句，后面的没有执行。请把文件写到工作区。\n`, exitCode: 1 };
+    else out = { stdout: "", stderr: `${msg}\n`, exitCode: reason === "aborted" ? 143 : reason === "timeout" ? 124 : limitOtherThanDeadline() ? 126 : 1 };
   }
   // 导出可写挂载的改动（只读挂载不会有内存层写入）
   const changes: ChangeSet[] = [];

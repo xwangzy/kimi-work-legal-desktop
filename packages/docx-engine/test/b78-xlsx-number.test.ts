@@ -1,7 +1,7 @@
 /** 第 78 批盲评 T2：xlsx 数值按 Excel 显示精度（15 位有效数字）读出，二进制尾差不进材料文字。 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { excelNumberText } from "../src/render-html.ts";
+import { excelNumberText } from "../src/xlsx-text.ts";
 
 test("数值单元格：去掉 15 位有效数字之后的尾差；整数、普通小数、金额原样", () => {
   assert.equal(excelNumberText("202312345678.39999"), "202312345678.4");

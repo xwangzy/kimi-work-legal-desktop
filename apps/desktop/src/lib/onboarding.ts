@@ -43,9 +43,9 @@ export interface OnboardStep {
 const STEPS: readonly { key: OnboardStepKey; title: string; body: string; cta: string }[] = [
   { key: "matter", title: "建一个事项", body: "一个案件或项目一个事项，写明我方立场；写好任务按发送时也能就地建", cta: "去建" },
   { key: "material", title: "加材料", body: "点输入框左下“+”导入合同、起诉状、证据等", cta: "去导入" },
-  { key: "method", title: "选法律方法", body: "审合同、整理案卷、起草文书……每种方法写明会得到什么", cta: "去选" },
+  { key: "method", title: "选法律技能", body: "审合同、整理案卷、起草文书……每种技能写明会得到什么", cta: "去选" },
   { key: "task", title: "发起任务", body: "写清要做的事，先看计划再开始", cta: "去发起" },
-  { key: "deliver", title: "复核并交付成果", body: "AI 写的是草稿：复核后签发，或下载 Word、导出 PDF 交出去，都算完成这一步", cta: "去复核" },
+  { key: "deliver", title: "核对并交付成果", body: "AI 写的是草稿：核对后签发，或下载 Word、导出 PDF 交出去，都算完成这一步", cta: "去签发" },
 ];
 
 /** 第 2 步的说法按空间：个人空间只存本机；团队空间里团队共享事项的材料会同步给同事（第 73 批 D-310）。 */
@@ -113,11 +113,11 @@ export function onboardAction(key: OnboardStepKey, p: OnboardProgress, doneElsew
 export const HINT_TEXT: Readonly<Record<string, string>> = {
   composer: "在这里写要做的事，按发送；还没选事项时会请你就地建一个",
   "composer-add": "点“+”导入材料，导入后在这个事项里都能用",
-  scenarios: "按业务线挑一个方法，点开会先说明会得到什么",
-  "nav-deliverables": "成果都在这里：打开一份复核后签发，或下载 Word、导出 PDF",
+  scenarios: "按业务线挑一个技能，点开会先说明会得到什么",
+  "nav-deliverables": "成果都在这里：打开一份核对后签发，或下载 Word、导出 PDF",
   // 锚点同“composer”，说法另写（“锚点#说法”）
   "composer#deliver-elsewhere": "这台电脑还没有成果：到做过任务的电脑上交付，或在这里发起一件",
-  "composer#deliver-first": "还没有成果：先在这里发起一件任务，出了成果再复核交付",
+  "composer#deliver-first": "还没有成果：先在这里发起一件任务，出了成果再核对交付",
 };
 
 // ─── 显示规则 ───
@@ -274,9 +274,9 @@ export function guideTourSteps(role: OnboardRole): GuideStep[] {
       anchors: ["nav-matters"],
     },
     { key: "material", title: "加材料", body: `${materialBody(role)}。`, anchors: ["composer-add"] },
-    { key: "method", title: "选法律方法", body: "诉讼仲裁、非诉、企业法务……每种方法写明会得到什么，点开即可开始。", anchors: ["scenarios"] },
+    { key: "method", title: "选法律技能", body: "审合同、诉讼仲裁、检索、尽调、合规、起草……每种技能写明会得到什么，点开即可开始。", anchors: ["scenarios"] },
     { key: "task", title: "发起任务", body: "在输入框写要做的事，按发送。开始前会先给你看计划，确认后再开始。", anchors: ["composer"] },
-    { key: "review", title: "复核成果，再交付", body: "AI 写的都是草稿：在“成果”里复核后签发，或下载 Word、导出 PDF 交出去。“期限”盯答辩期、上诉期。", anchors: ["nav-deliverables", "nav-reminders"] },
+    { key: "review", title: "核对成果，再交付", body: "AI 写的都是草稿：在“成果”里核对后签发，或下载 Word、导出 PDF 交出去。“期限”盯答辩期、上诉期。", anchors: ["nav-deliverables", "nav-reminders"] },
   ];
   if (role === "team_admin")
     steps.push({ key: "keep", title: "团队：邀请同事、分配名额", body: "左下头像 → 设置 · 团队：邀请同事、分配 AI 使用名额、设本所范本。也可以先自己用起来。", anchors: ["settings"] });

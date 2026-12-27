@@ -11,7 +11,7 @@
  * 本工具是只读计算；要成表的，把同一组参数交给 xlsx.render_table 的 computed，由内核按同一算法写成带公式的表。
  */
 import { DomainError } from "@zr-legal/domain";
-import type { SheetSpec } from "@zr-legal/docx-engine";
+import { colName, type SheetSpec } from "@zr-legal/docx-engine";
 import { roundHalfUpCents as round2 } from "./court-fee.ts";
 
 export interface OvertimeMonth {
@@ -159,6 +159,9 @@ export function calcOvertime(p: CalcOvertimeParams): CalcOvertimeResult {
   const paid = cents(months.map((m) => m.paid_yuan));
   const diff = cents(months.map((m) => m.diff_yuan));
   if (months.some((m) => m.overpaid_yuan > 0)) warnings.push("有的月份已付超过应付：那几个月差额按 0 计，多付部分没有抵其他月份；能否跨月抵扣由律师判断");
+  // 逐月取整再相加，和把几个月的小时合成一个算式，会差一两分（V57 律师评审：申请书写成“24 小时”的一个算式，自己算出来差 1 分）
+  const merged = round2(months.reduce((n, m) => n + CATS.reduce((k, c) => k + m[`${c.key}_hours`] * m.hourly_yuan * multiples[c.key], 0), 0));
+  if (months.length > 1 && !anyPaid && Math.abs(merged - due) >= 0.005) warnings.push(`应付是逐月取整后相加的（${months.map((m) => fmt(m.due_yuan)).join("＋")}＝${fmt(due)}）；把几个月合成一个算式会得 ${fmt(merged)}，差 ${fmt(round2(Math.abs(merged - due)))} 元——文书里逐月写算式，或者用合成的数并把合计一起改`);
   if (!anyPaid) warnings.push("没有录入已付加班费：差额等于应付全额；已经发过加班费的，录入各月已付后重算");
   warnings.push("加班费计算基数的口径（是否含奖金、津贴，约定基数是否有效，是否低于当地最低工资）各地不一，请律师核对");
   const nondefault = CATS.filter((c) => multiples[c.key] !== c.def);
@@ -189,12 +192,6 @@ export function calcOvertime(p: CalcOvertimeParams): CalcOvertimeResult {
     warnings,
   };
 }
-
-const colName = (i: number): string => {
-  let s = "";
-  for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
-  return s;
-};
 
 /** 加班费计算表：小时工资、各类加班费、应付、差额与合计都带公式；只出用到的类别；末尾附计算口径。 */
 export function overtimeSheet(name: string, r: CalcOvertimeResult): SheetSpec {

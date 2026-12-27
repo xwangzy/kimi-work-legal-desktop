@@ -11,7 +11,7 @@
 
 /** AI 次处理者清单：随版本号一起告知客户；清单内容或角色变化时须换新版本号。团队共享事项与只有我的事项是同一份（第 74 批 D-323）。 */
 export const AI_SUBPROCESSORS = {
-  version: "sp-2026-12b",
+  version: "sp-2026-12c",
   items: [
     // 12-16 合规评审：两段服务分开写——法律网关不存正文是产品自己做到的；MaaS 平台的留存口径还没有书面确认，不能一起写成“不保存”
     { name: "中软国际（法律网关）", role: "转发 AI 请求，不保存正文；保存账号、用量与调用记录" },
@@ -20,7 +20,8 @@ export const AI_SUBPROCESSORS = {
     // 第 78 批（用户 12-08 指令：次处理者清单列入 KHA、天眼查、华宇元典）：只在律师逐次确认的专业数据库检索、通用办公任务里用到
     { name: "月之暗面（托管智能体 KHA）", role: "专业数据库检索与通用办公任务的托管执行环境；任务结束即删除会话与上传的文件" },
     { name: "天眼查", role: "企业工商、司法与经营风险数据；只收到律师确认的企业名称或统一社会信用代码" },
-    { name: "华宇元典", role: "法规与案例检索；只收到一般性法律问题（不含当事人名称、姓名）" },
+    // 12-24（V57）：能按法名条号取原文、按案号核一件案子之后，把这两样写明
+    { name: "华宇元典", role: "法规与案例检索；收到一般性法律问题、法规名称与条号，以及你要核对的案号（凭案号能查到公开的当事人），不收到你写的当事人名称、姓名" },
     { name: "北大法宝、威科先行（本所自有订阅）", role: "法规、案例检索与引用核验；律师本人授权，由律师电脑直接连接，只收到一般性法律问题与法规名称" },
   ],
 } as const;
@@ -32,10 +33,16 @@ export const AI_SUBPROCESSORS = {
 export const PREVIOUS_NOTICE_VERSION = "sp-2026-11";
 /** 12-16 以前的当前清单：服务方一个不少，只是把 MaaS 平台并在“中软国际”一项里、没写留存待确认。按它记的授权继续有效；新记的按现在这份。 */
 export const MERGED_NOTICE_VERSION = "sp-2026-12";
+/** 12-24（V57）以前的当前清单：没写明华宇元典会收到案号。按它记的授权照常能查企业、法条、类案；按案号查之前要按现在这份补记。 */
+export const NO_CASE_NUMBER_NOTICE_VERSION = "sp-2026-12b";
 
 /** 专业数据库检索、通用办公（托管智能体与数据库服务方）要求的清单版本：只有当前清单告知了这些次处理者。纯函数。 */
 export function externalNoticeCovered(version: string | null | undefined): boolean {
-  return version === AI_SUBPROCESSORS.version || version === MERGED_NOTICE_VERSION;
+  return version === AI_SUBPROCESSORS.version || version === NO_CASE_NUMBER_NOTICE_VERSION || version === MERGED_NOTICE_VERSION;
+}
+/** 按案号去外面查：客户得知道案号会发出去。纯函数。 */
+export function caseNumberNoticeCovered(version: string | null | undefined): boolean {
+  return version === AI_SUBPROCESSORS.version;
 }
 
 /**
@@ -47,8 +54,15 @@ export function externalNoticeCovered(version: string | null | undefined): boole
  */
 export const LEGACY_TEAM_NOTICE_VERSION = "sp-2026-11-team";
 
+/**
+ * V56 产品评审 P1-8（D-513）：这台电脑没接入专业数据库、托管智能体时，客户授权只列真会收到内容的三家（模型推理一路），
+ * 不让客户为“本机版未接入”“未连接”的服务签字。按这份记的授权覆盖模型推理（noticeCovered），不覆盖专业数据库与办公
+ * （externalNoticeCovered 为假）：以后接入了，发起检索时照旧要求按完整清单补记一次。
+ */
+export const CORE_SUBPROCESSORS = { version: "sp-2026-12b-core", items: AI_SUBPROCESSORS.items.slice(0, 3) } as const;
+
 /** 当前清单覆盖得了的已记录版本（当前版本本身，以及范围比它宽的旧版本）。 */
-const COVERED_NOTICE_VERSIONS: ReadonlySet<string> = new Set([AI_SUBPROCESSORS.version, MERGED_NOTICE_VERSION, PREVIOUS_NOTICE_VERSION, LEGACY_TEAM_NOTICE_VERSION]);
+const COVERED_NOTICE_VERSIONS: ReadonlySet<string> = new Set([AI_SUBPROCESSORS.version, CORE_SUBPROCESSORS.version, NO_CASE_NUMBER_NOTICE_VERSION, MERGED_NOTICE_VERSION, PREVIOUS_NOTICE_VERSION, LEGACY_TEAM_NOTICE_VERSION]);
 
 /** 记录时的次处理者清单版本是否被当前清单覆盖（不必重新确认）。为空（未记版本）不算覆盖。纯函数。 */
 export function noticeCovered(version: string | null | undefined): boolean {
@@ -63,14 +77,21 @@ export const SHARE_SYNC_SERVICE = { name: "中软国际", role: "同事之间同
 
 export type CollabScopeLike = string | null | undefined;
 
-/** 事项范围对应的 AI 次处理者清单：第 74 批（D-323）起团队共享与只有我相同（参数保留，调用方不必改）。 */
-export function subprocessorsFor(_scope: CollabScopeLike): { version: string; items: readonly { name: string; role: string }[] } {
-  return AI_SUBPROCESSORS;
+/** 这台电脑现在够得着的外部服务：专业数据库（经云端或本所订阅）、通用办公（托管智能体）。不给按“够得着”算（保守，列完整清单）。 */
+export interface ExternalReach {
+  research: boolean;
+  prodb: boolean;
+  office: boolean;
 }
 
-/** 事项范围对应的“当前”次处理者清单版本（新记录按它记；已记录的按 noticeCovered 判断是否须重新确认）。 */
-export function noticeVersionFor(scope: CollabScopeLike): string {
-  return subprocessorsFor(scope).version;
+/** 事项对应的 AI 次处理者清单：第 74 批（D-323）起团队共享与只有我相同；V56（D-513）按这台电脑够得着的服务取完整清单或核心清单。 */
+export function subprocessorsFor(_scope: CollabScopeLike, reach?: ExternalReach): { version: string; items: readonly { name: string; role: string }[] } {
+  return reach && !reach.research && !reach.prodb && !reach.office ? CORE_SUBPROCESSORS : AI_SUBPROCESSORS;
+}
+
+/** 新记录要记的次处理者清单版本（与授权卡上列给律师看的同一份；已记录的按 noticeCovered 判断是否须重新确认）。 */
+export function noticeVersionFor(scope: CollabScopeLike, reach?: ExternalReach): string {
+  return subprocessorsFor(scope, reach).version;
 }
 
 /** 数据去向的一条（开始前确认的授权卡、授权记录、估价的完整说明共用）。 */
@@ -228,12 +249,6 @@ export function authorizationHistory(db: { all<T>(sql: string, params?: unknown[
   }
   // 两处来源合并后按记录时刻排（新的在前）；同一时刻保持原顺序
   return out.map((e, i) => ({ e, i, t: Date.parse(e.recorded_at) || 0 })).sort((a, b) => b.t - a.t || a.i - b.i).map((x) => x.e);
-}
-
-/** 事项的授权记录是否按旧的次处理者清单（版本非空且当前清单覆盖不了；第 74 批 D-323：旧团队清单视为已覆盖）。版本为空（此前的事项、未记来源）不算。 */
-export function basisNoticeStale(m: { basis_notice_version?: string | null; collab_scope?: CollabScopeLike }): boolean {
-  const v = m.basis_notice_version;
-  return typeof v === "string" && v !== "" && !noticeCovered(v);
 }
 
 /** 出处文字规整：去首尾空白，空串为 null；非字符串、超长返回错误说明（调用方抛 validation）。 */

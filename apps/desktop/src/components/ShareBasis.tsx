@@ -33,7 +33,7 @@ export function ShareBasisField({ value, onChange, compact = false, boundary = t
   return (
     <div className={`share-basis${compact ? " share-basis-compact" : ""}`} role="group" aria-label="共享依据">
       <div className="share-basis-k">
-        共享依据<span className="share-basis-req">必选 · 为什么可以让同事看到</span>
+        共享依据<span className="ss-req" aria-label="必填">*</span><span className="share-basis-req">为什么可以让同事看到</span>
       </div>
       <div className="authz-kinds" role="radiogroup" aria-label="共享依据">
         {SHARE_BASIS_OPTIONS.map((o) => (

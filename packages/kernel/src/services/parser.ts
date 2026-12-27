@@ -4,8 +4,7 @@
  * 中文合同保真度以 G0 同台评测为准。v0 解析结果一律打 quality_flags，如实降级。
  */
 import { DomainError } from "@zr-legal/domain";
-import { acceptedNumberingXml, documentXmlWithListLabels, mapParagraphs, paragraphListLabels, trackedChanges, xlsxToText } from "@zr-legal/docx-engine";
-import { listEntries, readEntry, readEntryText } from "./zip.ts";
+import { acceptedNumberingXml, documentXmlWithListLabels, mapParagraphs, paragraphListLabels, trackedChanges, xlsxToText, listZipEntries, readZipEntry, readZipText } from "@zr-legal/docx-engine";
 
 export interface ParseOutcome {
   text: string;
@@ -24,8 +23,8 @@ export interface ParseOutcome {
 const PARSER_VERSION = "v0.1.6-crude";
 
 /**
- * 旧版 Office 与 WPS 格式（B-11；评审 Z1“.doc/.wps 不支持”）：本机不带格式转换程序，按扩展名或文件头（OLE 复合文档 D0CF11E0、RTF）认出来，
- * 请律师在 Word / WPS / Excel 里另存为新格式后再导入——说清楚怎么做，而不是只报“不支持的文件类型”。
+ * 旧版 Office 与 WPS 格式：导入时先由 modernize.ts 转成新格式（V57 D-698），走不到这里。走到这里的是转不了的两种情形——
+ * 只引用、不复制的文件（原件不能动、也不存副本），或这台电脑没有装好文档组件：说清楚怎么办，而不是只报“不支持的文件类型”。
  */
 const LEGACY_FORMATS: { ext: RegExp; kind: string; to: string }[] = [
   { ext: /\.(doc|dot|wps|wpt)$/, kind: "旧版 Word 或 WPS 文字", to: "Word 文档（.docx）" },
@@ -34,11 +33,14 @@ const LEGACY_FORMATS: { ext: RegExp; kind: string; to: string }[] = [
   { ext: /\.rtf$/, kind: "RTF 文档", to: "Word 文档（.docx）" },
 ];
 
-const isOle = (buf: Buffer) => buf.length >= 8 && buf.readUInt32BE(0) === 0xd0cf11e0 && buf.readUInt32BE(4) === 0xa1b11ae1;
+export const isOle = (buf: Buffer) => buf.length >= 8 && buf.readUInt32BE(0) === 0xd0cf11e0 && buf.readUInt32BE(4) === 0xa1b11ae1;
 /** 复合文档目录项名是 UTF-16LE：设了打开密码的 .docx / .xlsx（及权限保护的文件）外层也是复合文档，里面是这两项（复核 R15A-17、R15B-18）。 */
 const OLE_ENCRYPTED = [Buffer.from("EncryptedPackage", "utf16le"), Buffer.from("EncryptionInfo", "utf16le")];
 /** Outlook 邮件（.msg）的属性流名都以“__substg1.0_”开头。 */
 const OLE_MSG = Buffer.from("__substg1.0_", "utf16le");
+
+/** 设了打开密码（或权限保护）的、Outlook 邮件：不能当旧格式去转。 */
+export const isPasswordedOrMail = (filename: string, buf: Buffer): boolean => /\.msg$/i.test(filename) || (isOle(buf) && (OLE_ENCRYPTED.some((m) => buf.includes(m)) || buf.includes(OLE_MSG)));
 
 type Unreadable = { kind: string; to: string } | { message: string; detail: Record<string, unknown> };
 
@@ -59,7 +61,7 @@ function legacyFormat(lower: string, buf: Buffer): Unreadable | null {
   return null;
 }
 
-const legacyText = (f: { kind: string; to: string }): string => `这是${f.kind}格式，本机读不了：请用 Word、WPS 或 Excel 打开它，“另存为”${f.to}后再导入`;
+const legacyText = (f: { kind: string; to: string }): string => `这是${f.kind}格式，“只引用、不复制”时读不了：请改用“选择文件”导入（会自动转换，原文件不动），或另存为 ${f.to}`;
 
 /**
  * 按扩展名认出的旧版格式与 Outlook 邮件（第 48 批案卷文件夹）：同步时不读文件就能给出与导入时同一句说明；不是这些格式返回 null。
@@ -110,7 +112,7 @@ export function parseDocument(filename: string, mime: string, buf: Buffer): Pars
     lower.endsWith(".docx") ||
     mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
   ) {
-    const xml = readEntryText(buf, "word/document.xml");
+    const xml = readZipText(buf, "word/document.xml");
     if (xml === null) throw new DomainError("unsupported_file", "DOCX 缺少 word/document.xml", 422);
     const labels = docxParagraphLabels(xml, buf);
     const body = docxXmlToText(labels.some(Boolean) ? documentXmlWithListLabels(xml, labels) : xml);
@@ -125,7 +127,8 @@ export function parseDocument(filename: string, mime: string, buf: Buffer): Pars
         ...(/<w:tbl\b/.test(xml) ? ["tables_as_rows"] : []),
         ...(labels.some(Boolean) ? ["list_numbers_rendered"] : []),
         ...(changes ? ["tracked_changes_listed"] : []),
-        "comments_ignored",
+        // 文件里真有批注才提示（V56）：原先每份 Word 都写“批注没有读取”，十份材料十条，真有批注的那份反而看不出来
+        ...(/<w:comment\b/.test(readZipText(buf, "word/comments.xml") ?? "") ? ["comments_ignored"] : []),
       ],
       parser: "docx-crude",
       parserVersion: PARSER_VERSION,
@@ -153,6 +156,7 @@ export function parseDocument(filename: string, mime: string, buf: Buffer): Pars
       supported: ["docx", "txt", "md"],
     });
   }
+  if (/^(?:audio|video)\//.test(mime) || /\.(?:mp3|m4a|wav|amr|aac|flac|ogg|mp4|mov|avi|mkv)$/.test(lower)) throw new DomainError("unsupported_file", "录音、录像读不了：先转成文字，存成 Word 或 TXT 再放进来", 422);
   throw new DomainError("unsupported_file", `不支持的文件类型 ${mime}（支持 DOCX、XLSX、PDF、图片、TXT、MD、CSV）`, 422);
 }
 
@@ -211,10 +215,10 @@ function trackedChangesAppendix(xml: string, labels: readonly (string | null)[])
  */
 function docxParagraphLabels(xml: string, buf: Buffer): (string | null)[] {
   try {
-    const numbering = readEntryText(buf, "word/numbering.xml");
+    const numbering = readZipText(buf, "word/numbering.xml");
     if (!numbering) return [];
     // 文字视图取可见文字，编号也按接受修订后的口径：整段留痕删除的段落不占号（V14 第 39 批：否则助手看到“（二）……（四）”以为编号断档）
-    const labels = paragraphListLabels(acceptedNumberingXml(xml), numbering, readEntryText(buf, "word/styles.xml"));
+    const labels = paragraphListLabels(acceptedNumberingXml(xml), numbering, readZipText(buf, "word/styles.xml"));
     const visible = mapParagraphs(xml).map((p) => p.text.trim() !== "");
     return labels.map((l, i) => (visible[i] ? l : null));
   } catch {
@@ -231,10 +235,10 @@ export function docxHeaderFooterTexts(filename: string, mime: string, buf: Buffe
   if (!lower.endsWith(".docx") && mime !== "application/vnd.openxmlformats-officedocument.wordprocessingml.document") return [];
   try {
     // 正文（含修订删除内容）一定在内；页眉页脚最多 12 个（复核 C-B10：不让页眉页脚的数量把正文挤出去）
-    const entries = listEntries(buf);
+    const entries = listZipEntries(buf);
     const body = entries.filter((e) => e.name === "word/document.xml");
     const hf = entries.filter((e) => /^word\/(?:header|footer)\d*\.xml$/.test(e.name)).slice(0, 12);
-    return [...body, ...hf].map((e) => docxXmlToText(readEntry(e).toString("utf8"), { keepDeleted: true }));
+    return [...body, ...hf].map((e) => docxXmlToText(readZipEntry(e).toString("utf8"), { keepDeleted: true }));
   } catch {
     return [];
   }

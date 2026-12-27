@@ -40,12 +40,12 @@ test("B-11 DOCX 表格按行：表头与每行一行，单元格多段连成一�
   assert.ok(!parseDocument("无表.docx", "", docx(p("甲"))).qualityFlags.includes("tables_as_rows"));
 });
 
-test("B-11 旧格式：按扩展名与文件头认出，提示另存为新格式（不只说“不支持”）", () => {
+test("旧格式走到解析（只引用不复制、或没有文档组件）：认得出是什么，并说清楚怎么办", () => {
   const ole = Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(504)]);
   const cases: [string, Buffer, RegExp][] = [
-    ["起诉状.doc", ole, /旧版 Word 或 WPS 文字.*另存为”Word 文档（\.docx）/],
+    ["起诉状.doc", ole, /旧版 Word 或 WPS 文字.*选择文件.*另存为 Word 文档（\.docx）/],
     ["合同.wps", ole, /旧版 Word 或 WPS 文字/],
-    ["流水.xls", ole, /旧版 Excel 或 WPS 表格.*Excel 工作簿（\.xlsx）/],
+    ["流水.xls", ole, /旧版 Excel 或 WPS 表格.*另存为 Excel 工作簿（\.xlsx）/],
     ["流水.et", ole, /旧版 Excel 或 WPS 表格/],
     ["改了名的旧文件.docx", ole, /旧版 Word 或 WPS 文字/],
     ["改了名的旧表格.xlsx", ole, /旧版 Excel 或 WPS 表格/],
@@ -85,11 +85,11 @@ test("复核 R15B-19：表格一遍解析——几百张表很快读完、全部
   assert.equal(docxXmlToText(doc(p("甲") + "<w:tbl><w:tr><w:tc>" + p("格") + p("乙"))), "甲\n格\n乙");
 });
 
-test("B-11 事项导入：旧格式给出另存提示；带表格的 DOCX 导入后可读到按行的表格", async () => {
+test("B-11 事项导入：转不了的旧格式说明原因；带表格的 DOCX 导入后可读到按行的表格", async () => {
   tk = await makeKernel();
   const m = (await tk.inv("matters.create", { title: "表格导入", stance: "买方", consent_status: "not_required" })).matter.matter_id as string;
   const ole = Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(504)]);
-  await assert.rejects(importBytes(tk.inv, m, "起诉状.doc", ole, "application/msword"), /另存为/);
+  await assert.rejects(importBytes(tk.inv, m, "起诉状.doc", ole, "application/msword"), /没能转换|另存为/);
   const r = await importBytes(tk.inv, m, "付款表.docx", docx(tbl(tr(tc("期次"), tc("金额")), tr(tc("第一期"), tc("30 万元")))), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
   const row = tk.kernel.db.get<{ content: string }>(
     `SELECT pt.content FROM parse_texts pt JOIN parse_versions pv ON pv.parse_version_id = pt.parse_version_id WHERE pv.document_version_id = ?`,

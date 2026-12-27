@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { api, type CpAuditRow } from "../api.ts";
 import { fmtTime } from "../lib/labels.ts";
 import { auditDetailLabel, auditFetchErrorText, auditFilter, auditResultShort, auditRunText, auditSentence, auditTime, mergeAuditRuns, type AuditFilter } from "../lib/firm-usage.ts";
+import { FilterChips } from "../components/FilterChips.tsx";
 import { BusyLabel, ListSkeleton } from "../components/Loading.tsx";
 
 export function CpAuditPanel() {
@@ -51,19 +52,7 @@ export function CpAuditPanel() {
       {withheld && <div className="banner banner-red">中软那边的记录可能没给全，请联系中软核对。</div>}
       {msg && <div className="banner">{msg}</div>}
       <div className="audit-bar">
-        <div className="seg" role="tablist" aria-label="筛选操作记录">
-          {(
-            [
-              ["important", "重要改动"],
-              ["all", "全部"],
-            ] as const
-          ).map(([k, label]) => (
-            <button key={k} role="tab" aria-selected={filter === k} className={`seg-btn${filter === k ? " on" : ""}`} onClick={() => setFilter(k)}>
-              {label}
-              {view && <span className="audit-n">{view.counts[k]}</span>}
-            </button>
-          ))}
-        </div>
+        <FilterChips label="筛选操作记录" items={[{ key: "important", label: "重要改动", ...(view ? { n: view.counts.important } : {}) }, { key: "all", label: "全部", ...(view ? { n: view.counts.all } : {}) }]} value={filter} onChange={setFilter} />
         <div className="audit-bar-actions">
           <button className="btn-ghost btn-sm" disabled={busy} aria-busy={busy} onClick={load}>
             <BusyLabel busy={busy} busyText="正在取回…">取回最新</BusyLabel>

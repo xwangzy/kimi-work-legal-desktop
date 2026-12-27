@@ -475,6 +475,7 @@ const ROLE_SETS: { cards: readonly string[]; all: string[]; by?: Partial<Record<
   { cards: ["preservation"], all: ["申请人", "被申请人", "第三人"], by: { ours: ["申请人"], theirs: ["被申请人"] }, prefill: { ours: "申请人", theirs: "被申请人" } },
   { cards: ["enforcement"], all: ["申请执行人", "被执行人", "第三人"], by: { ours: ["申请执行人"], theirs: ["被执行人"] }, prefill: { ours: "申请执行人", theirs: "被执行人" } },
   { cards: ["demand-lit", "demand-inhouse"], all: ["委托人", "发函方", "收函方", "相对方"], by: { ours: ["委托人", "发函方"], theirs: ["收函方", "相对方"] } },
+  { cards: ["letter-reply"], all: ["委托人", "回函方", "来函方", "相对方"], by: { ours: ["委托人", "回函方"], theirs: ["来函方", "相对方"] } },
   { cards: ["contract-draft"], all: ["甲方", "乙方", "丙方", "丁方"], by: { ours: ["甲方", "乙方"], theirs: ["乙方", "甲方"], third: ["丙方", "丁方"], other: ["丙方", "丁方"] } },
   { cards: ["corporate-resolutions"], all: ["公司", "股东", "董事", "监事"], by: { ours: ["公司"], theirs: ["股东"] } },
 ];
@@ -489,7 +490,7 @@ export function roleSuggestions(cardId: string | null | undefined, side: PartySi
 
 /** 代理人的称呼：仲裁（含劳动仲裁）与非诉卡写“委托代理人”，诉讼卡写“委托诉讼代理人”；没有卡时沿用材料里的写法。纯函数。 */
 export function agentLabelFor(cardId: string | null | undefined, text?: string | null): AgentLabel {
-  if (cardId) return ["arbitration-app", "labor-arb-application", "labor-arb-defense-lit", "labor-arb-defense", "demand-lit", "demand-inhouse", "contract-draft", "corporate-resolutions"].includes(cardId) ? "委托代理人" : "委托诉讼代理人";
+  if (cardId) return ["arbitration-app", "labor-arb-application", "labor-arb-defense-lit", "labor-arb-defense", "demand-lit", "demand-inhouse", "letter-reply", "contract-draft", "corporate-resolutions"].includes(cardId) ? "委托代理人" : "委托诉讼代理人";
   return agentLabelIn(text) ?? "委托诉讼代理人";
 }
 

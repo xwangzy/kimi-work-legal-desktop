@@ -5,6 +5,7 @@
 import { useEffect, useState } from "react";
 import { api, type EgressRecord, type EgressSummary } from "../api.ts";
 import { ACTIVITY_STATS_TEXT, destLabelOf, fmtTime, fmtWhen, TOKEN_CATEGORY_LABELS } from "../lib/labels.ts";
+import { flowLead } from "../lib/flow-lead.ts";
 import { tokens as renderTokens } from "./Markdown.tsx";
 
 export function DataFlowCard({ runId, tokenMap, refreshKey }: { runId: string; tokenMap?: Map<string, string | null>; refreshKey?: unknown }) {
@@ -37,26 +38,20 @@ export function DataFlowCard({ runId, tokenMap, refreshKey }: { runId: string; t
   };
   if (err) return <p className="muted">{err}</p>;
   if (!sum) return <p className="muted">载入中…</p>;
+  const swapped = Object.entries(sum.model.tokens_present).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
   return (
     <div className="dataflow">
-      <p className="df-sentence">{sum.sentence}</p>
+      <p className="df-sentence">{flowLead(sum)}</p>
+      {/* 平时只看三个数（V57 界面评审 28）：发了几次、换掉几处、查了几次外面；字数与本机计算收进“发出内容的明细” */}
       <div className="df-grid">
-        {/* 律师语言（v9.2 §4.4；Y4 #19 / 10-13 P1-12）：说“发给谁、换掉了什么、有没有没发出去的”，不出现系统术语 */}
-        <Stat k="发给 AI（次）" v={sum.model.requests} sub={`共约 ${sum.model.chars.toLocaleString()} 字（含给 AI 的工作说明）`} />
-        {/* 12-09 评审：类别与页头胶囊同一来源（这次实际换了哪几类）；“处”按请求累计，写明会重复计入 */}
-        <Stat
-          k="换成代号（处，按请求累计）"
-          v={Object.values(sum.model.tokens_present).reduce((a, b) => a + b, 0)}
-          sub={`${Object.entries(sum.model.tokens_present).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([k]) => TOKEN_CATEGORY_LABELS[k] ?? k).join("、") || "没有当事人信息"}；同一处每次请求都计一次`}
-        />
-        <Stat k="联网查资料（次）" v={sum.search.sent} sub={`去掉当事人名称 ${sum.search.generalized} · 经你确认按原文 ${sum.search.confirmed_original} · 没有发出 ${sum.search.blocked}`} />
-        {/* 第 78 批：专业数据库检索（本所订阅的北大法宝、威科先行与平台库）单列——原先不计，律师看到“联网查资料 0” */}
-        {(sum.databases?.sent ?? 0) + (sum.databases?.blocked ?? 0) > 0 && (
-          <Stat k="查专业数据库（次）" v={sum.databases!.sent} sub={`${sum.databases!.sources.join("、")}${sum.databases!.blocked ? ` · 没有发出 ${sum.databases!.blocked}` : ""}`} />
-        )}
-        <Stat k="打开网页（页）" v={sum.fetch.pages} sub={`${sum.fetch.domains.length} 个网站 · 没有打开 ${sum.fetch.blocked}`} />
-        <Stat k="本机计算（次）" v={sum.exec.runs} sub="在你的电脑上运行，不联网" />
+        <Stat k="发给 AI" v={`${sum.model.requests} 次`} sub={sum.model.unanswered ? `${sum.model.unanswered} 次没有收到回答，也算发出` : sum.model.documents ? `涉及 ${sum.model.documents} 份材料` : "没有带材料"} />
+        <Stat k="换成代号" v={`${swapped.length} 类`} sub={swapped.map(([k]) => TOKEN_CATEGORY_LABELS[k] ?? k).join("、") || "没有要换的"} />
+        <Stat k="查外部资料" v={`${sum.search.sent + (sum.databases?.sent ?? 0) + sum.fetch.pages} 次`} sub={outsideText(sum)} />
       </div>
+      <details className="df-more">
+        <summary>发出内容的明细</summary>
+        <p>{sum.sentence}</p>
+      </details>
       {sum.blocked.length > 0 && (
         <div className="df-blocked">
           有 {sum.blocked.length} 次没有发出（软件在发出前拦下）：{[...new Set(sum.blocked.map((b) => reasonLabel(b.reason)))].join("、")}
@@ -84,12 +79,15 @@ export function DataFlowCard({ runId, tokenMap, refreshKey }: { runId: string; t
                   <span className="muted" title={fmtTime(r.created_at)}>{fmtWhen(r.created_at)} · {r.foreign && (r.outcome === "unknown" || r.completed === 0) ? "以同事电脑为准" : outcomeLabel(r.outcome)}</span>
                 </div>
                 {note.purpose === "model" && (
-                  <div className="df-line">{r.segments} 个文本片段 · {r.chars.toLocaleString()} 字 · 代号 {Object.values(r.pseudonym_counts ?? {}).reduce((a: number, b: any) => a + Number(b), 0)} 处{note.model ? ` · ${note.model}` : ""}</div>
+                  <div className="df-line">
+                    约 {r.chars.toLocaleString()} 字，其中换成代号 {Object.values(r.pseudonym_counts ?? {}).reduce((a: number, b: any) => a + Number(b), 0)} 处
+                  </div>
                 )}
+                {note.purpose === "model" && r.outcome !== "blocked" && r.request_id && !r.foreign && <SentTexts runId={runId} requestId={r.request_id} tokenMap={tokenMap} />}
                 {note.purpose === "model" && note.suspected_names && Number(note.suspected_names.high) + Number(note.suspected_names.medium) > 0 && (
                   <div className="df-line df-warn">
-                    发送前复查：另有 {Number(note.suspected_names.high) + Number(note.suspected_names.medium)} 处像姓名的原文没有替换为代号，已随这次请求发出。
-                    在事项的“当事人”里补上这些人，之后的发送会自动替换。
+                    发送前复查：另有 {Number(note.suspected_names.high) + Number(note.suspected_names.medium)} 处像姓名的文字没有换成代号，已随这次请求发出（可能只是读着像名字的普通词）。
+                    {r.request_id && !r.foreign && <Suspects runId={runId} requestId={r.request_id} />}
                   </div>
                 )}
                 {note.query && (
@@ -117,16 +115,81 @@ export function DataFlowCard({ runId, tokenMap, refreshKey }: { runId: string; t
                     ))}
                   </div>
                 )}
-                <div className="df-line mono muted" title={r.sent_sha256 ? `发出内容（换成代号之后）的 SHA-256：${r.sent_sha256}` : undefined}>
-                  请求 {(r.request_id ?? "—").slice(0, 24)}
-                  {r.sent_sha256 ? ` · 内容摘要 ${r.sent_sha256.slice(0, 16)}…` : ""}
-                </div>
+                <TechDetail r={r} model={note.model} />
               </div>
             );
           })}
         </div>
       )}
     </div>
+  );
+}
+
+/** “另有几处像姓名的”是哪几处（V56 第十轮界面评审）：点开才取，列出原词和前后文。 */
+function Suspects({ runId, requestId }: { runId: string; requestId: string }) {
+  const [d, setD] = useState<{ value: string; context: string }[] | null>(null);
+  const [err, setErr] = useState("");
+  if (err) return <span role="alert">没有取到：{err}</span>;
+  if (!d) return <button type="button" className="btn-link" onClick={() => api.egressText(runId, requestId).then((r) => setD(r.suspects ?? [])).catch((e) => setErr((e as Error).message))}>看是哪几处</button>;
+  if (d.length === 0) return <>按现在的规则再查一遍，这几处已经不像姓名了。</>;
+  return (
+    <>
+      <ul className="df-suspects">
+        {d.map((x) => (
+          <li key={x.value}><b>{x.value}</b><span className="muted">：…{x.context}…</span></li>
+        ))}
+      </ul>
+      真是人名的，在事项的“当事人”里补上，之后就会换成代号；不是的不用管。
+    </>
+  );
+}
+
+/** 对账用的编号收着：律师平时用不到，技术人员问起来找得到。 */
+function TechDetail({ r, model }: { r: EgressRecord; model?: string }) {
+  return (
+    <details className="df-tech">
+      <summary>给技术人员看的</summary>
+      <div className="df-line mono muted">
+        请求 {r.request_id ?? "—"}
+        {model ? ` · 模型 ${model}` : ""}
+        {` · ${r.segments} 段`}
+        {r.sent_sha256 ? ` · 发出内容的 SHA-256 ${r.sent_sha256}` : ""}
+      </div>
+    </details>
+  );
+}
+
+const ROLE_TEXT: Readonly<Record<string, string>> = { system: "软件给 AI 的工作说明", user: "你的要求与材料", assistant: "AI 前面写的", thinking: "AI 前面的思考", tool: "查到、读到的内容", tools: "AI 能用的工具清单" };
+/** 放在“用户”位置、其实是软件自己加的提醒（“<system-reminder>……”）：归到工作说明，收着。 */
+const isOwnNote = (t: string): boolean => /^\s*<(?:system-reminder|system|environment|notification)[\s>]/i.test(t);
+/** 这次发给 AI 的文字，逐字（D-529）：存在这台电脑上，代号照发出去的样子显示，鼠标停在代号上看得到是谁。 */
+export function SentTexts({ runId, requestId, tokenMap }: { runId: string; requestId: string; tokenMap?: Map<string, string | null> | undefined }) {
+  const [d, setD] = useState<{ parts: { role: string; text: string; chars: number }[]; earlier: number; names?: Record<string, string> } | null>(null);
+  const [err, setErr] = useState("");
+  const map = tokenMap ?? (d?.names ? new Map<string, string | null>(Object.entries(d.names)) : undefined);
+  const load = (): void => {
+    if (!d) api.egressText(runId, requestId).then(setD).catch((e) => setErr((e as Error).message));
+  };
+  return (
+    <details className="df-sent" onToggle={(e) => e.currentTarget.open && load()}>
+      <summary>看这次发出的文字</summary>
+      {err && <p className="muted" role="alert">没有载入成功：{err}</p>}
+      {!d && !err && <p className="muted">载入中…</p>}
+      {d && d.parts.length === 0 && <p className="muted">{d.earlier > 0 ? `这次没有新内容，重发的是前面 ${d.earlier} 段。` : "这台电脑上没有留下文字：可能是升级之前发出的，或者当时没有写成。"}</p>}
+      {d && d.parts.length > 0 && (
+        <>
+          <p className="muted">姓名、证件号等已经换成代号，下面就是发出去的样子。{d.earlier > 0 ? `前面 ${d.earlier} 段在更早的请求里，这次可能一起重发，不再重复列出。` : ""}</p>
+          {d.parts.map((x, i) => (
+            <details key={i} className="df-part" open={x.role === "user" && x.chars < 1500 && !isOwnNote(x.text)}>
+              <summary>
+                {(isOwnNote(x.text) ? ROLE_TEXT["system"] : ROLE_TEXT[x.role]) ?? "其他内容"}（{x.chars.toLocaleString()} 字）
+              </summary>
+              <pre>{map ? renderTokens(x.text, map, true) : x.text}</pre>
+            </details>
+          ))}
+        </>
+      )}
+    </details>
   );
 }
 
@@ -155,10 +218,8 @@ export function PersonalFlow() {
               <span className="muted" title={fmtTime(r.created_at)}>{fmtWhen(r.created_at)} · {outcomeLabel(r.outcome)}</span>
             </div>
             <div className="df-line">{r.chars.toLocaleString()} 字{Object.values(r.pseudonym_counts ?? {}).reduce((a, b) => a + Number(b), 0) > 0 ? ` · 换成代号 ${Object.values(r.pseudonym_counts).reduce((a, b) => a + Number(b), 0)} 处` : ""}</div>
-            <div className="df-line mono muted" title={r.sent_sha256 ? `发出内容的 SHA-256：${r.sent_sha256}` : undefined}>
-              请求 {(r.request_id ?? "—").slice(0, 24)}
-              {r.sent_sha256 ? ` · 内容摘要 ${r.sent_sha256.slice(0, 16)}…` : ""}
-            </div>
+            {r.outcome !== "blocked" && r.request_id && r.run_id && r.use !== "办公" && (r.has_text ? <SentTexts runId={r.run_id} requestId={r.request_id} /> : <div className="df-line muted">这台电脑上没有留下文字：那次问答已经删掉，或者是升级之前发出的。</div>)}
+            <TechDetail r={r} />
           </div>
         ))}
         {rows?.length === 200 && <p className="muted">只列最近 200 条。</p>}
@@ -167,7 +228,13 @@ export function PersonalFlow() {
   );
 }
 
-function Stat({ k, v, sub }: { k: string; v: number; sub: string }) {
+function outsideText(s: EgressSummary): string {
+  const dbs = s.databases?.sent ?? 0;
+  const blocked = s.search.blocked + (s.databases?.blocked ?? 0) + s.fetch.blocked;
+  return [s.search.sent ? `联网 ${s.search.sent}` : "", dbs ? `${s.databases!.sources.join("、")} ${dbs}` : "", s.fetch.pages ? `网页 ${s.fetch.pages}` : "", blocked ? `${blocked} 次没有发出` : ""].filter(Boolean).join(" · ") || "没有查";
+}
+
+function Stat({ k, v, sub }: { k: string; v: string; sub: string }) {
   return (
     <div className="df-stat">
       <div className="df-k">{k}</div>

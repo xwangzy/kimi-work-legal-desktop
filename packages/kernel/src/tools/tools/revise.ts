@@ -12,14 +12,20 @@
  * - 补交（V16 第 41 批）：内核记住本任务对这份原件最后一次提交的完整清单（revise_submissions），更正时助手只交要换、要删、要加的几条（amend），
  *   内核合成新的完整清单后照原流程从原件重新生成——真实走查里助手三次重发 61 条修改、每次生成 2～3 分钟，40 分钟内没交出修订稿。
  */
+import { lostEditsNote } from "../../services/lost-edits.ts";
 import { slog } from "@zr-legal/safe-log";
 import { DomainError, sha256Hex } from "@zr-legal/domain";
-import { createDocx, existingRevisions, headerFooterParagraphs, minimalChange, readZipEntries } from "@zr-legal/docx-engine";
-import { AI_REVISION_AUTHOR } from "../../services/structured-patch.ts";
+import { createDocx, existingRevisions, extractParagraphs, headerFooterParagraphs, minimalChange, readZipEntries } from "@zr-legal/docx-engine";
+import { matchSpacing, spacingHabit } from "../../services/spacing.ts";
+import { misplacedIn } from "../../services/revise-placement.ts";
+import { nameCut, nameEdits } from "../../services/party-name-check.ts";
+import { barePenalty, cappedHelp, missingAnnexes } from "../../services/revise-notes.ts";
+import { nameSources } from "../../services/run-answers.ts";
 import { applyStructuredPatches, headerFooterHint, isSubItemLabel, type ChangeRow, type NumberingShifts, type PatchConflict, type StructuredPatch } from "../../services/structured-patch.ts";
 import type { InvokeCtx } from "../registry.ts";
 import { registerToolArtifact } from "./review.ts";
 import { learnSourceDocument } from "../../services/source-learning.ts";
+import { insideSource } from "../../services/inside-talk.ts";
 
 export const REVISE_MAX_PATCHES = 200;
 
@@ -217,11 +223,14 @@ const DRAFTING_NOTE_RES: readonly RegExp[] = [
   /数字待客户确认|待客户确认后填写|见审查意见书/,
   /(?:^|\n)\s*(?:建议|本[条款]建议)(?:修改为|改为|删除|增加|补充)/,
 ];
-export function draftingNotesIn(patches: readonly { proposed_text?: unknown }[]): { index: number; text: string }[] {
+export function draftingNotesIn(patches: readonly { proposed_text?: unknown; anchor?: unknown }[]): { index: number; text: string }[] {
   const out: { index: number; text: string }[] = [];
   patches.forEach((x, i) => {
     const t = String(x?.proposed_text ?? "");
     if (!t) return;
+    // “据客户沟通记录”写进条文，对方会看到；原文那句本来就有的不是我们写进去的
+    const src = insideSource(t);
+    if (src && !String(x?.anchor ?? "").includes(src)) return void out.push({ index: i + 1, text: src });
     for (const re of DRAFTING_NOTE_RES) {
       const m = re.exec(t);
       if (m) {
@@ -241,12 +250,42 @@ function draftingNote(raw: readonly RevisePatchInput[]): Record<string, unknown>
   };
 }
 
+/** 原条文改写成了不相干的内容、原意却写在别的条里：提醒挪回去（services/revise-placement.ts）。 */
+function placementNote(raw: readonly RevisePatchInput[]): Record<string, unknown> {
+  const hits = misplacedIn(raw);
+  if (hits.length === 0) return {};
+  return {
+    misplaced: hits,
+    misplaced_note: `有 ${hits.length} 条修改把原来的条文整条换成了不相干的内容，原来那条的意思却写在另一条里（见 misplaced：index 是第几条修改，now_in 是原意现在写在第几条修改里）。看修订痕迹的人会以为原条文被删了。用一次 docx.amend_revision 调过来：原条文就在原处改（只动要改的字，条号顺着改），新增的内容用 insert_after 另起一条。`,
+  };
+}
+
 /**
  * 第 76 批 L-1（QB-3：审合同 + 修订稿一单 docx_revise 47 次，修订稿、清洁稿、对外版、修改对照表各重出到第 14 版，出修订稿那一段超过 25 分钟时限）：
  * 修订稿只在最新一版上改、同一条款不反复出版本。下面几条都以“本任务最近一次写成修订稿的完整清单”（revise_submissions.applied_patches）为准。
  */
 /** 同一处修改在同一段里写入后最多再改写几次；超过的这一次不写，修订稿保留最新一版的写法，助手把建议文字写进最终答复。 */
 export const REVISE_REWRITE_MAX = 1;
+
+/**
+ * 批注是写给对方也能看的（V57 律师评审）：修订稿带着批注发出去是常事，真实任务里一条批注写着“超出委托确定的 30% 底线”，
+ * 等于把底牌亮给卖方。底线、能让到哪一步、客户还没定、我方内部评价，都只写进审查意见书。纯函数。
+ */
+const COMMENT_INSIDE_RES: readonly RegExp[] = [
+  /底线|底牌|内部(?:稿|评估|意见|评价)|谈判(?:空间|策略|要点|筹码|安排)/,
+  /(?:可以?|能|愿意?)(?:接受)?(?:退让|让步)|退让(?:方案|空间|到|至)|(?:我方|客户|委托人)[^，。；\n]{0,8}(?:最多|至多|最低|可以?|能够?|愿意?)[^，。；\n]{0,4}(?:接受|让)/,
+  /(?:待|请|由|经)(?:客户|委托人|律师)[^，。；\n]{0,6}(?:确认|决定|核实|定)|(?:客户|委托)(?:人)?(?:确定|指示|交代|授权)的?[^，。；\n]{0,12}(?:比例|范围|上限|下限|条件)/,
+  /对我方(?:不利|有利)|我方(?:风险|弱点|短处)/,
+];
+export function insideTalkIn(patches: readonly { comment?: unknown }[]): { index: number; text: string }[] {
+  return patches.flatMap((x, i) => {
+    const t = String(x?.comment ?? "");
+    const m = COMMENT_INSIDE_RES.map((re) => re.exec(t)).find(Boolean);
+    return m ? [{ index: i + 1, text: m[0].trim().slice(0, 40) }] : [];
+  });
+}
+/** 批注开头的“问题 3（到货款）：”是对审查意见书用的，看修订稿的人不知道“问题 3”是什么：只留条款名。 */
+export const plainComment = (t: string): string => t.replace(/^\s*(?:问题|意见|风险)\s*\d+\s*(?:[（(]([^（）()\n]{1,20})[）)])?\s*[:：]\s*/, (_m, name?: string) => (name ? `${name}：` : ""));
 
 /** 一条修改的定位键：锚点、段落提示、段内第几次出现与落位方式都相同的，是同一处修改（条文与批注可以不同）。纯函数。 */
 export function revisePatchKey(x: RevisePatchInput): string {
@@ -416,7 +455,7 @@ export function noopExitNote(n: number): string {
   if (n < 2) return "";
   return `\n这已是连续第 ${n} 次没有写入任何修改。最新一版修订稿已写入的修改都在里面：这一轮要改的如果都已写入，不要再调用 docx.revise 或 docx.amend_revision，直接完成核对与最终答复（含“独立复核处理情况”）；` +
     `确有没写入的，先在回复里把每一条写成“序号、原文、新文字”，再照着它只调用一次 docx.amend_revision；` +
-    `补交不了的，写进最终答复“没有写入修订稿的修改”（条款位置、建议改成的文字、原因），交律师在 Word 里决定。`;
+    `补交不了的，写进最终答复“没有写入修订稿的修改”（条款位置、建议改成的文字、一句话原因，不写工具或系统的事），交律师在 Word 里决定；只是措辞微调的不写。`;
 }
 
 /**
@@ -440,6 +479,23 @@ export function docxAmendRevision(ctx: InvokeCtx, p: { document_version_id?: unk
   const amend: Record<string, unknown> = {};
   for (const k of ["replace", "remove", "add"] as const) if (p[k] !== undefined && p[k] !== null) amend[k] = p[k];
   return docxRevise(ctx, { document_version_id: p.document_version_id, amend });
+}
+
+/** 写进去以后拼起来读得出的毛病：引用的附件没有稿、替对方封顶、违约金没写条件。 */
+function readBackNotes(ctx: InvokeCtx, rid: string, paras: readonly string[], raw: readonly RevisePatchInput[]): Record<string, unknown> {
+  const texts = raw.map((x) => String(x?.proposed_text ?? ""));
+  const drafted = ctx.db.all<{ filename: string }>(`SELECT DISTINCT filename FROM artifact_versions WHERE run_id = ?`, [rid]).map((r) => r.filename);
+  const annexes = missingAnnexes(texts, paras, drafted);
+  const at = (f: (t: string) => string[]): { index: number; text: string }[] => texts.flatMap((t, i) => f(t).map((text) => ({ index: i + 1, text })));
+  const caps = at(cappedHelp);
+  const bare = at(barePenalty);
+  return {
+    ...(annexes.length > 0
+      ? { annexes_missing: annexes, annexes_note: `新条款引用了${annexes.join("、")}，原件里没有它们的正文，本任务也还没有起草。对方收到修订稿第一个就会问附件在哪。能起草的现在就用 docx.render_report 起草（文件名写“附件×-名称”，内容取材料里有的；法律规定合同必须写明的事项放在附件里的，这份附件一定要起草）；要双方技术或业务人员填的，给出提纲并标明谁填。仍然没有稿的，在最终答复第一段说明“附件×还没有，修订稿先不要发”。` }
+      : {}),
+    ...(caps.length > 0 ? { capped_help: caps, capped_help_note: "这几句给一段协助、质保或宽限写了上限（“不超过”）。先看这件事是谁做给谁的：对方做给我方的，写“不超过”等于替对方封顶，对方给三天也算履行，改成“不少于”，再写清到什么程度才算完；我方做给对方的，保留。" } : {}),
+    ...(bare.length > 0 ? { bare_penalties: bare, bare_penalties_note: "这几段单独成段，只写了要付多少违约金，没写在什么情形下付，读起来是无条件付。把条件写进同一段（“当月可用率低于 99.9%的，乙方应……”）。" } : {}),
+  };
 }
 
 /** 被“会撤掉已写入的修改”退回时，把这次清单里还没写入的几条拼成可照抄的 amend（定位与已写入某条相同的按 replace，其余按 add）；多于 8 条不拼。纯函数。 */
@@ -516,7 +572,7 @@ export function docxRevise(ctx: InvokeCtx, p: { document_version_id?: unknown; p
       [rid, documentVersionId, mid, JSON.stringify(patches), outcome, new Date().toISOString()],
     );
   const heldNote = plan && plan.held.length > 0
-    ? { held: plan.held, held_note: `${plan.held.map((h) => `第 ${h.index} 条“${h.anchor}”`).join("、")}在这一段里写入后已经改写过 ${REVISE_REWRITE_MAX} 次，同一处不再反复出版本：${dryRun ? "正式写入时这" : "这次的再次改写没有写入，修订稿保留最新一版的写法；这"}几条确需再改的，把建议改成的文字写进最终答复，交律师在 Word 里决定。` }
+    ? { held: plan.held, held_note: `${plan.held.map((h) => `第 ${h.index} 条“${h.anchor}”`).join("、")}在这一段里写入后已经改写过 ${REVISE_REWRITE_MAX} 次，同一处不再反复出版本：${dryRun ? "正式写入时这" : "这次的再次改写没有写入，修订稿保留最新一版的写法；这"}几条先放着，不为它再出版本。只有不改就会改变双方权利义务的（主体、金额、期限、条件写错），才在最终答复里用一句话说明第几条错在哪、应当是什么；措辞上的微调不写进最终答复，也不说“改写次数”“修订覆盖”这类系统里的事。` }
     : {};
   // ① 只在最新一版上改：写成修订稿之后重交完整清单、却少了最新一版已写入的条目——照它写会把这些修改从修订稿里撤掉。
   // 不写；清单回到最新一版写入的那份（下一次补交的序号与 dropped 同一口径）
@@ -618,24 +674,56 @@ function reviseOnce(
   q: { mid: string; rid: string; run: { created_by: string }; documentVersionId: string; raw: RevisePatchInput[]; dryRun: boolean },
 ) {
   const { mid, rid, run, documentVersionId, raw, dryRun } = q;
+  const src = ctx.db.get<{ storage_uri: string; filename: string }>(`SELECT storage_uri, filename FROM document_versions WHERE document_version_id = ? AND matter_id = ?`, [documentVersionId, mid]);
+  const srcBuf = src && src.filename.toLowerCase().endsWith(".docx") ? ctx.blobs.read(src.storage_uri) : null;
+  const paras = srcBuf ? extractParagraphs(srcBuf).map((x) => x.text) : [];
+  const habit = spacingHabit(paras);
   const patches: StructuredPatch[] = raw.map((x) => {
     const anchor = String(x?.anchor ?? "");
     return {
       anchor,
       expected_text_hash: sha256Hex(anchor),
-      proposed_text: String(x?.proposed_text ?? ""),
+      proposed_text: matchSpacing(String(x?.proposed_text ?? ""), habit, anchor),
       ...(Number.isInteger(x?.occurrence) && (x.occurrence as number) >= 0 ? { occurrence: x.occurrence as number } : {}),
       ...(typeof x?.paragraph_hint === "string" && x.paragraph_hint ? { paragraph_hint: x.paragraph_hint } : {}),
-      ...(typeof x?.comment === "string" && x.comment ? { comment: x.comment } : {}),
+      ...(typeof x?.comment === "string" && x.comment ? { comment: plainComment(x.comment) } : {}),
       ...(x?.insert_after === true ? { insert_after: true } : {}),
       ...(x?.insert_after_table === true ? { insert_after_table: true } : {}),
       ...(x?.insert_row_after === true ? { insert_row_after: true } : {}),
       ...(x?.delete_row === true ? { delete_row: true } : {}),
     };
   });
+  const inside = insideTalkIn(raw);
+  if (inside.length > 0) {
+    return {
+      status: "not_applied" as const,
+      reason: "comment_inside_talk",
+      written: false,
+      conflicts: inside.map((c) => ({ index: c.index, anchor: clipAnchor(raw[c.index - 1]?.anchor), reason: "comment_inside_talk", fix: `批注里的“${c.text}”是只给律师和客户看的话：改成对方看了也没关系的理由（合同哪里不清、依据哪条、商业上为什么合理），底线、退让、客户还没定的写进审查意见书和最终答复` })),
+      note: "没有写入：修订稿会带着批注给对方看。内核记着这次的完整清单，只用 amend.replace（或 docx.amend_revision 的 replace）按 index 换掉这几条的 comment，其余不用重交。",
+    };
+  }
+  const real = (t: string): string => ctx.tokens!.restore(mid, t).text;
+  const names = nameEdits(
+    paras,
+    patches.flatMap((x, i) => (x.insert_after || x.insert_after_table || x.insert_row_after || x.delete_row ? [] : [{ index: i + 1, anchor: real(x.anchor), proposed: real(x.proposed_text) }])),
+    nameSources(ctx.db, mid),
+  );
+  const renamed = names.filter(nameCut);
+  // 换成了另一个名称：原件写错、对方更名都有可能，照写，但要有依据、要单独告诉律师
+  const nameNote = names.length > renamed.length
+    ? { names_changed: names.filter((x) => !nameCut(x)), names_changed_note: "这几条改了当事人的名称，律师的话和事项登记里都没有这个写法。有营业执照、盖章等依据的，在这一处的批注里写明依据，并在最终答复里单独说一句；没有依据的改回原件写法，加批注请双方核对全称。" }
+    : {};
+  if (renamed.length > 0) {
+    return {
+      status: "not_applied" as const,
+      reason: "party_name_changed",
+      written: false,
+      conflicts: renamed.map((c) => ({ index: c.index, anchor: clipAnchor(raw[c.index - 1]?.anchor), reason: "party_name_changed", fix: `这一条把${c.label}的名称从“${c.was}”改成了“${c.now}”：当事人名称照原件写，一个字不增不减。代号挨着公司名的（〔自然人·…〕接着“和××公司”），是公司名称里的字被换成了代号，照抄，不当成多出来的人名删掉。` })),
+      note: "没有写入：修订稿不能改当事人的名称。去掉这几条（amend.remove），或用 amend.replace 换成不动名称的写法。你认为名称确实写错了的（与营业执照、盖章处不一致），在这一处加批注请双方核对全称，并在最终答复里单独告诉律师；律师说了改成什么，再照改。",
+    };
+  }
   // 原件里已有的修订（第 34 批）：对方返回的带修订稿上再改时，清洁稿会把对方的修订一并接受——让助手先告诉律师
-  const src = ctx.db.get<{ storage_uri: string; filename: string }>(`SELECT storage_uri, filename FROM document_versions WHERE document_version_id = ? AND matter_id = ?`, [documentVersionId, mid]);
-  const srcBuf = src && src.filename.toLowerCase().endsWith(".docx") ? ctx.blobs.read(src.storage_uri) : null;
   const prior = srcBuf ? existingRevisions(srcBuf) : null;
   const priorNote = prior && prior.total > 0
     ? { existing_revisions: prior, existing_revisions_note: `原件里已有他人的修订痕迹 ${prior.total} 处（插入 ${prior.insertions}、删除 ${prior.deletions}、移动 ${prior.moves}、格式 ${prior.format_changes}）：修订稿原样保留。在计划与最终答复里告诉律师这一点；完全落在对方插入的文字之内的可以改（记成我方修订），跨过对方修订边界的不能自动写，列明请律师在 Word 里处理` }
@@ -661,6 +749,9 @@ function reviseOnce(
       ...hfNote,
       ...numberingNotes(r, false),
       ...draftingNote(raw),
+      ...placementNote(raw),
+      ...nameNote,
+      ...readBackNotes(ctx, rid, paras, raw),
       note: "这是试写，没有生成文件。逐段读 after（改后的整段）：语句通顺、与前后文衔接（没有多出或漏掉的字，例如替换“合同签订之日起”时留下的“本”）、编号与互引正确。正式写入时不用重发清单：只写 document_version_id 与 amend: {}（照这次试写的清单写入）；要改其中几条的，在 amend 里只写那几条。",
     };
   }
@@ -697,11 +788,15 @@ function reviseOnce(
     changes: previewChanges(r.paragraphs, r.spans),
     ...(r.header_footer_changes ? { header_footer_changes: r.header_footer_changes.map((c) => ({ part: c.place, before: c.before, after: c.after })) } : {}),
     revision: { artifact_version_id: r.artifact_version_id, filename: r.filename },
+    ...lostEditsNote(ctx, r.artifact_version_id, "用 docx.amend_revision 的 replace 或 add"),
     ...(compareReg ? { comparison: { artifact_version_id: compareReg.artifact_version_id, filename: compareReg.filename } } : {}),
     ...priorNote,
     ...hfNote,
     ...numberingNotes(r, true),
     ...draftingNote(raw),
+    ...placementNote(raw),
+    ...nameNote,
+    ...readBackNotes(ctx, rid, paras, raw),
     note: `已写入。先逐段读 changes 里的 after（改后的整段）：语句通顺、与前后文衔接（没有多出或漏掉的字）、编号与互引正确；有问题的只用 amend 补交那几条——调用 docx.amend_revision（document_version_id 加 replace / remove / add，只写要动的几条）；会生成新版本的修订稿与对照表，旧版本保留——不要把全部修改重发。修订稿保留原件版式、编号与表格，修改以修订痕迹显示（有批注的附批注），是内部稿；${compareReg ? "修改对照表逐段列出修改前后与理由（由系统按实际写入的修改生成，不用另写）；" : ""}原件不变。要核对实际写入的结果，用 docx.compare（baseline 填原件的 document_version_id，current 填修订稿的 artifact_version_id，按接受全部修改后的文字比对）。清洁稿与发给对方的修订稿不由你生成：律师在成果页逐处处理完修改并签发后，由系统导出——最终答复里这样告诉律师，不要写成已经生成。修改理由照常写进 comment（它进内部修订稿与修改对照表，系统导出对外版时会去掉）。`,
   };
 }

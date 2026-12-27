@@ -5,9 +5,9 @@
 import { useEffect, useRef, useState } from "react";
 import { nav } from "../App.tsx";
 import { learnedApi, type ForRun } from "../api-learned.ts";
-import { answerAsk, askText, carryCount, carryLine, isMust, NO_CHOICE, toggleSkip, type LearnedChoice } from "../lib/learned-page.ts";
+import { answerAsk, askText, carryCount, carryLine, isMust, NO_CHOICE, toggleSkip, toggleUse, type LearnedChoice } from "../lib/learned-page.ts";
 
-export function LearnedForRun({ matterId, skill, output, goal, value, onChange }: { matterId: string; skill?: string | null; output?: string | null; goal: string; value: LearnedChoice; onChange: (c: LearnedChoice) => void }) {
+export function LearnedForRun({ matterId, docs, skill, output, goal, value, onChange }: { matterId: string; docs: readonly string[]; skill?: string | null; output?: string | null; goal: string; value: LearnedChoice; onChange: (c: LearnedChoice) => void }) {
   const [r, setR] = useState<ForRun | null>(null);
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
@@ -45,7 +45,13 @@ export function LearnedForRun({ matterId, skill, output, goal, value, onChange }
       </p>
     );
   }
-  if (!r || r.use.length + r.ask.length + r.blocked.length + r.instructions.length === 0) return null;
+  if (!r || r.use.length + r.ask.length + r.blocked.length + r.instructions.length + (r.elsewhere ?? []).length + (r.links ?? []).length === 0) return null;
+  const links = (r.links ?? []).filter((l) => docs.length === 0 || l.docs.every((d) => docs.includes(d)));
+  const told = r.instructions.filter((i) => !value.skip.includes(i.id)).length + (r.elsewhere ?? []).filter((i) => value.use.includes(i.id)).length;
+  const also = [told > 0 ? `${told} 条本案指示` : "", links.length > 0 ? `${links.length} 处你连起来的原文` : ""].filter(Boolean).join("、");
+  // 别的任务里定的那几条不自动带：说一声有几条，要带的点开勾
+  const others = r.elsewhere ?? [];
+  if (!also && r.instructions.length + others.length + r.use.length + r.ask.length + r.blocked.length === 0) return null;
   const n = carryCount(r, value);
   const off = r.use.filter((i) => !isMust(i) && value.skip.includes(i.item_id)).length;
   const head = r.use.length + r.ask.length > 0 ? carryLine(n, off) : r.blocked.length > 0 ? "有写法或要点这次用不了" : "";
@@ -53,7 +59,8 @@ export function LearnedForRun({ matterId, skill, output, goal, value, onChange }
   return (
     <div className="lk-run" role="group" aria-label="这次会带上的写法和要点">
       <p className="lk-run-line" aria-live="polite">
-        {head}{r.instructions.length > 0 ? (head ? `；另有 ${r.instructions.length} 条本案指示` : `这次照 ${r.instructions.length} 条本案指示做`) : ""}
+        {head}{also ? (head ? `；另有 ${also}` : `这次会带上 ${also}`) : ""}
+        {others.length > 0 && !others.some((i) => value.use.includes(i.id)) && `${head || also ? "；" : ""}这个案子别的任务里定的 ${others.length} 条要求，这次不带`}
         {n.asks === 0 && <button type="button" className="btn-link" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "收起" : "看看是哪几条"}</button>}
       </p>
       {r.ask.map((a) => {
@@ -95,15 +102,41 @@ export function LearnedForRun({ matterId, skill, output, goal, value, onChange }
           })}
           {r.instructions.length > 0 && (
             <fieldset>
-              <legend>本案指示（都照做；在事项概览里改）</legend>
-              <ul className="lk-rows">{r.instructions.map((i) => <li key={i.id}>{i.text}</li>)}</ul>
+              <legend>本案指示（这个案子都照做；这次用不上的去掉勾）</legend>
+              {r.instructions.map((i) => (
+                <label key={i.id} className="lk-check">
+                  <input type="checkbox" checked={!value.skip.includes(i.id)} onChange={(e) => onChange(toggleSkip(value, i.id, e.target.checked))} />
+                  <span>{i.text}</span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {[...new Set(others.map((i) => i.from))].map((from) => (
+            <fieldset key={from}>
+              <legend>“{from}”里定的（这次也要照做的，勾上）</legend>
+              {others.filter((i) => i.from === from).map((i) => (
+                <label key={i.id} className="lk-check">
+                  <input type="checkbox" checked={value.use.includes(i.id)} onChange={(e) => onChange(toggleUse(value, i.id, e.target.checked))} />
+                  <span>{i.text}</span>
+                </label>
+              ))}
+            </fieldset>
+          ))}
+          {links.length > 0 && (
+            <fieldset>
+              <legend>你连起来的原文（只当材料看；在事项记录里改）</legend>
+              <ul className="lk-rows">{links.map((l) => <li key={l.id}>{l.text}</li>)}</ul>
             </fieldset>
           )}
         </div>
       )}
       {r.blocked.map((b) => (
         <p key={b.item_id} className="lk-warn">
-          “{b.text.replace(/[。；]$/, "")}”里有来源案件的当事人，这次不带。<button type="button" className="btn-link" onClick={() => nav(`/learned/${b.item_id}`)}>去改</button>
+          {b.why ? (
+            <>“{b.text.replace(/[。；]$/, "")}”这次不带：{b.why}。</>
+          ) : (
+            <>“{b.text.replace(/[。；]$/, "")}”里有来源案件的当事人，这次不带。<button type="button" className="btn-link" onClick={() => nav(`/learned/${b.item_id}`)}>去改</button></>
+          )}
         </p>
       ))}
     </div>

@@ -4,7 +4,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { settingsGroups } from "../src/lib/settings-nav.ts";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
 import {
   dueLabel,
@@ -89,16 +90,17 @@ test("邀请码输入：去空白、转大写、4 位一组加横线、16 位封
   assert.ok(!teamNameOk("某".repeat(41)));
 });
 
-test("危险操作的后果写清（D-305）：升级四件事（不可撤回在最后）、退出团队、移出成员；四个动作不混用", () => {
+test("危险操作的后果写清（D-305）：升级五件事（不可撤回在最后）、退出团队、移出成员；四个动作不混用", () => {
   const up = upgradeLines("某某律师事务所");
-  assert.equal(up.length, 4);
+  assert.equal(up.length, 5);
   assert.match(up[0]!, /同一个工作空间.*「某某律师事务所」.*原地不动/);
   assert.match(up[1]!, /仍只属于你/);
   // 第 73 批（D-307）：事项里有了“和同事一起办”的入口——第 2 条改说怎么做（原“不承诺入口 / 需要所内先配置共享通道”的前提已不成立）
   assert.equal(up[1], "你原有的事项仍只属于你，同事看不到；要和同事共享，在那件事项里点“⋯ → 改为团队共享…”。");
   assert.doesNotMatch(up.join(""), /配置共享通道/);
   assert.match(up[2]!, /邀请同事/);
-  assert.match(up[3]!, /不能撤回/);
+  assert.match(up[3]!, /恢复份额.*至少要 3 个人/, "三个人的小团队升级前就知道有这一步（V56）");
+  assert.match(up[4]!, /不能撤回/);
   const lv = leaveLines("某某所", "王律师的工作室");
   assert.match(lv.join(""), /先交接给同事/);
   assert.match(lv.join(""), /重新启用，或重新邀请/, "C12：与列表里的“重新启用”同一口径");
@@ -206,27 +208,29 @@ test("切换流程复用第 68 批（D-305 第 4 条）：结果归类、满额�
   }
 });
 
-test("接线：设置按工作空间显示（不再有 inFirm / ADMIN_ROLES 推断）；团队页签与“管理”分工；个人空间技术支持收进备份页", () => {
+test("接线：设置按工作空间显示（不再有 inFirm / ADMIN_ROLES 推断）；团队页签与“管理”分工；技术支持在“帮助与诊断”", () => {
   const c = code("pages/Connections.tsx");
   assert.doesNotMatch(c, /ADMIN_ROLES|const inFirm/);
   assert.match(c, /const ws = useWorkspace\(\);\s*const f = ws\.features;\s*const isAdmin = f\.adminTab;/);
-  assert.match(c, /t\[0\] === "account" && f\.teamTab \? \[t, \["team", "团队"\]/, "团队页签紧跟“账号”");
-  // 评分 C10 第 3 条：团队空间里叫“审计与支持”（团队策略并进“团队”）；开发形态仍叫“管理”
-  assert.match(c, /if \(isAdmin\) tabs\.push\(\["admin", f\.teamTab \? "审计与支持" : "管理"\]\);/);
+  // V56：目录由 settingsGroups 按空间与角色给出（侧栏与页标题同一份）；团队空间里“管理”只剩记录与检测，叫“操作记录”
+  const keys = (f: { teamTab: boolean; adminTab: boolean }) => settingsGroups(f).flatMap((g) => g.items.map((i) => i.label));
+  assert.deepEqual(keys({ teamTab: false, adminTab: false }).slice(-3), ["数据去向", "备份与安全", "帮助与诊断"], "个人空间没有团队一组");
+  assert.deepEqual(keys({ teamTab: true, adminTab: false }).slice(-1), ["团队"]);
+  assert.deepEqual(keys({ teamTab: true, adminTab: true }).slice(-2), ["团队", "操作记录"]);
+  assert.deepEqual(keys({ teamTab: false, adminTab: true }).slice(-1), ["管理"]);
   assert.match(c, /withPolicy=\{!f\.teamTab\}/);
   const team = c.slice(c.indexOf("function TeamTab("), c.indexOf("function BackupTab("));
   assert.match(team, /<MemberDevicePolicy \/>/);
   // 第 73 批：开通 / 续期同事之间同步后重读（key 变化即重挂）；团队策略首行是“同事之间同步”
   assert.match(team, /<PolicyTab key=\{policyKey\} relayRowAbove \/>/);
   assert.match(team, /<ShareRelayRow \/>\s*\{f\.teamAdmin && \(\s*<SettingRow label="成员新电脑">/);
-  assert.match(c, /support=\{f\.supportInBackup \? <DiagnosticsTab /);
+  assert.match(c, /support=\{f\.supportInBackup \|\| isAdmin \? <DiagnosticsTab /);
   assert.match(c, /<WorkspaceSection ws=\{ws\} \/>/);
   assert.match(c, /\{f\.teamRead && <TeamAdmin canEdit=\{f\.teamAdmin\} myAid=\{ws\.list\?\.current\?\.aid \?\? null\} \/>\}/);
   assert.match(c, /<LeaveTeam ws=\{ws\} \/>/);
   const admin = c.slice(c.indexOf("function AdminTab("), c.indexOf("function DiagnosticsTab("));
   assert.match(admin, /withPolicy \? \(\[\["policy", "团队策略"\]\] as const\) : \[\]/);
   assert.match(admin, /legacyMembers \? \(\[\["members", "成员"\]\] as const\) : \[\]/, "成员只在取不到工作空间类型时留在“管理”");
-  assert.match(src("App.tsx"), /a === "team"/);
 });
 
 test("接线：侧栏工作空间菜单走同一条切换流程；旧云端只有原有内容；个人空间不问入组申请", () => {
@@ -254,7 +258,7 @@ test("接线：侧栏工作空间菜单走同一条切换流程；旧云端只�
 test("接线：团队共享提示、范本库名称、团队管理的危险操作都有确认；邀请码只显示一次", () => {
   assert.match(code("components/TeamShare.tsx"), /note = null, canEnable = false, relayRowAbove = false \}: \{ admin\?: boolean; note\?: string \| null; canEnable\?: boolean; relayRowAbove\?: boolean \}/);
   assert.match(code("components/FirmTemplates.tsx"), /templatesLabel\(ws\.kind\)/);
-  assert.match(code("pages/Methods.tsx"), /\{tplLabel\.short\}/);
+  assert.match(code("pages/Methods.tsx"), /label: tplLabel\.short/);
   const a = code("components/TeamAdmin.tsx");
   // 评分 C10：停用 / 释放 / 移出收进行尾菜单，各有确认框（释放可逆，用中性按钮；停用、移出红色）
   assert.match(a, /<RowMenu/);
@@ -320,11 +324,7 @@ test("评分第一轮：日期通用写法、被移出后的一次性提示、�
   setProfileScope(null);
 });
 
-test("第二轮评分 C10 / C16：设置页签不折行；操作记录写清动作与人；工作空间菜单按 disabled_kind 写状态；化名效果检测", async () => {
-  const css = readFileSync(fileURLToPath(new URL("../src/styles-team.css", import.meta.url)), "utf8");
-  assert.match(css, /\.set-page\.set-page > \.tabs-line \{ flex-wrap: nowrap; overflow-x: auto;/);
-  assert.match(css, /\.set-page > \.tabs-line > \.tab\.tab \{ flex: none; white-space: nowrap; \}/);
-  assert.match(css, /@media \(max-width: 1200px\) \{ \.set-page > \.tabs-line > \.tab\.tab \{ padding-left: var\(--sp-2\)/, "960 宽下九个页签一行放得下");
+test("第二轮评分 C10 / C16：操作记录写清动作与人；工作空间菜单按 disabled_kind 写状态；化名效果检测", async () => {
   const { auditSentence, auditWho } = await import("../src/lib/firm-usage.ts");
   const row = (action: string, o: Record<string, unknown> = {}) => ({ actor: { kind: "account", id: "acc_ab12" }, actor_name: "陈律师", action, target: "acc_x", target_name: "李律师", result: "ok", detail: undefined, ...o }) as never;
   assert.equal(auditSentence(row("team.member_remove")).what, "把李律师移出了团队");

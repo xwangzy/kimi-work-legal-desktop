@@ -6,8 +6,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { pendingReviewSuggestions, REVIEW_APPLY_HEAD, reviewApplyText } from "../src/lib/review-suggestions.ts";
+import { readFileSync } from "./page-source.ts";
+import { shownAtEnd } from "../../../packages/kernel/src/services/review-items.ts";
+import { isHeldBack, levelLabel, pendingReviewSuggestions, problemText, REVIEW_APPLY_HEAD, reviewApplyText } from "../src/lib/review-suggestions.ts";
 import { buildSteps } from "../src/lib/timeline.ts";
 
 let id = 0;
@@ -76,4 +77,38 @@ test("补改过的任务以最后一次做成的回看为准：都落实了不�
   assert.match(late!.items[0]!.problem, /独立复核意见/);
   const failed = pendingReviewSuggestions([...start, ev("review.followup", { failed: true, error: "x" })]);
   assert.deepEqual(failed?.items.map((x) => x.no), [2], "最后一次回看没做成的，看上一次");
+});
+
+test("按勾选的意见改完的那一轮：没勾的接着列，都勾了的不列（V57 第十二轮界面评审必改 1）", () => {
+  const left = pendingReviewSuggestions([ev("agent.output"), ev("review.skipped", { reason: "review_apply", items: [items[1], items[2]] })]);
+  assert.deepEqual([left?.mode, left?.items.map((x) => x.no)], ["left", [2, 3]]);
+  assert.equal(pendingReviewSuggestions([ev("review.skipped", { reason: "review_apply" })]), null);
+  assert.equal(pendingReviewSuggestions([ev("review.skipped", { reason: "review_apply", items: [] })]), null);
+  // 改稿的一轮里，没有替他改的那几条也要列；内核下一轮接着列的，和任务页这一轮列的是同一份（架构第二十二轮 M2）
+  const held = { no: 5, level: "should", where: "《律师函》", problem: "（复核人认为必须改；因为你说了别的不动，没有改）“前述花材款”没有说是哪一笔", fix: "写明" };
+  const list = [...items, held];
+  const done = [ev("review.completed", { findings: 4, must: 1, items: list }), ev("review.fix_outcome", { status: "succeeded" })];
+  const cases = [
+    [...done, ev("review.followup", { open: [], unknown: [] })],
+    [...done, ev("review.followup", { open: [2] })],
+    [...done, ev("review.followup", { open: [7], open_items: [{ no: 7, level: "must", where: "第3段", problem: "“2026年2月30日”这一天不存在", fix: "改" }] })],
+    [...done, ev("review.followup", { failed: true })],
+    [ev("review.completed", { items: list }), ev("review.fix_outcome", { status: "timed_out" })],
+    [ev("review.completed", { items: list }), ev("review.skipped", { reason: "suggestions_only" })],
+    [ev("review.completed", { items: list }), ev("review.skipped", { reason: "no_session" })],
+    [ev("review.completed", { items: list })],
+    [ev("review.skipped", { reason: "review_apply", items: [held] })],
+    [ev("review.completed", { items: [] })],
+  ];
+  assert.deepEqual(cases.map((c) => (pendingReviewSuggestions(c)?.items ?? []).map((x) => x.no)), cases.map((c) => (shownAtEnd(c as any) ?? []).map((x) => x.no)));
+  assert.deepEqual(pendingReviewSuggestions(cases[0]!)!.items.map((x) => x.no), [5]);
+  assert.deepEqual(pendingReviewSuggestions(cases[2]!)!.items.map((x) => x.no), [5, 7]);
+});
+
+test("标签分三种：复核人认为必须改的、系统查出来要人看的、一般建议；标签写过的正文不重复", () => {
+  const held = { level: "should" as const, problem: "（复核人认为必须改；因为你说了别的不动，没有改）电话写错" };
+  const hinted = { level: "should" as const, problem: "（系统照清单查到的，对不对请你看一眼；因为你说了别的不动，没有改）这句概括材料里找不到依据" };
+  assert.deepEqual([levelLabel(held), isHeldBack(held), problemText(held)], ["必须改，等你定", true, "（因为你说了别的不动，没有改）电话写错"]);
+  assert.deepEqual([levelLabel(hinted), isHeldBack(hinted), problemText(hinted)], ["请看一眼", false, "（因为你说了别的不动，没有改）这句概括材料里找不到依据"]);
+  assert.equal(levelLabel({ level: "should", problem: "电话写错" }), "建议改");
 });

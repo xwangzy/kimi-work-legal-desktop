@@ -6,6 +6,7 @@
  * 认不出的写“其他”，不猜。
  */
 import type { KernelDb } from "../db.ts";
+import { INSIDER_NAME, SHARED, talksToLawyer } from "./insider-names.ts";
 
 export type MaterialKind =
   | "contract"
@@ -62,6 +63,61 @@ export interface MaterialTriage {
   pages: number | null;
   /** 篇幅：short 短（< 3,000 字）/ medium 中 / long 长（≥ 20,000 字）。 */
   size: "short" | "medium" | "long";
+  /** 用途初判（V56 P1-7）：只做建议，律师点一下才标上；判不出为 null。 */
+  role_guess?: RoleGuess | null;
+}
+export type RoleGuess = { role: "ours" | "theirs" | "reference" | "internal"; why: string };
+
+/** 像内部材料：给律师、给公司内部看的说明、请示、纪要。文件名、标题行或开头几行里出现才算。 */
+const INTERNAL_RE = /内部(?!审批|承包|流程|决策|程序|控制|管理|装修|结构|通道|布局|规章|制度|转让|股东)|仅供(?:内部|参考|律师)|不得外传|情况说明|请示|签报|会议纪要|备忘录|工作底稿|调查报告|致[：:]\s*[^\n]{0,16}(?:法务|律师|管理层)/;
+/** 对方出的、机关出的、两边签过字的：名字里有“情况说明”“备忘录”也不是我方内部材料。 */
+const FROM_OUTSIDE = /^(?:对方|被告|原告|被申请人|申请人|相对方)|派出所|公安|法院|仲裁委|街道|居委会|村委会|(?:双方|各方|共同|三方)[^，。\s]{0,4}(?:签字|签署|盖章|确认)/;
+const SENT = new Set<MaterialKind>(["contract", "supplement", "letter", "policy"]);
+const DEFENDING_RE = /被告|被申请人|被上诉人|被执行人|被答辩人/;
+const FILED = new Set<MaterialKind>(["complaint", "appeal", "arbitration_application", "labor_application", "application", "evidence_list"]);
+/** 用人单位手里、由它出具的；劳动者手里、由其提供的。只用在劳动争议里 */
+const EMPLOYER_DOC_RE = /员工手册|规章制度|管理制度|考勤|工资(?:台账|表|条|明细)|薪酬(?:制度|明细)|花名册|社保(?:缴费|缴纳)|(?:解除|终止|变更|续订)[^\n]{0,8}(?:通知|证明)|(?:岗位|工作|返岗|上岗|报到|调岗)[^\n]{0,8}通知|工会[^\n]{0,8}(?:函|意见|复函)|民主程序/;
+const WORKER_DOC_RE = /病历|诊断(?:证明|书)|病(?:假|休)(?:条|证明|建议)|出院(?:小结|记录)|医疗(?:费|票据)|(?:个人)?(?:所得税|银行流水)/;
+const OFFICIAL = new Set<MaterialKind>(["judgment_first", "judgment_final", "ruling", "award", "mediation", "court_notice", "transcript"]);
+/** 解除、终止通知是谁发的：抬头写给单位、自称“本人”的是劳动者；写给某某先生、女士，自称“公司”的是用人单位。看不出为 null。 */
+function noticeFrom(head: string): "worker" | "employer" | null {
+  const top = head.slice(0, 600);
+  const worker = /(?:^|\n)\s*(?:致[：:]?\s*)?[^\n：:，。]{2,30}(?:公司|厂|店|中心|医院|学校|事务所|集团)\s*[：:]/.test(top) || /本人/.test(top);
+  const employer = /(?:先生|女士|同志|员工)\s*[：:（(]|(?:我|本)(?:公司|司|单位)|公司(?:决定|现决定|经研究)|(?:您|你)(?:于|的|与|自|在|因)/.test(top);
+  return worker === employer ? null : worker ? "worker" : "employer";
+}
+/**
+ * 纯函数：材料用途的初判。先认内部材料（文件名与开头几行），再按文书类型与我方立场认谁提交的；合同、函件、制度这类两边都可能出的不猜。
+ * 劳动争议里用人单位一方通常是被申请人：劳动仲裁申请书多是对方提的。
+ */
+export function guessRole(filename: string, head: string, kind: MaterialKind, stance: string): RoleGuess | null {
+  // 合同、函件这类发给对方看的，正文开头写着“内部”也不是我方私下的材料；和客户的谈话、沟通记录，看文件名就知道
+  const outside = FROM_OUTSIDE.test(filename);
+  const own = outside ? null : filename.match(INTERNAL_RE) ?? (SHARED.test(filename.replace(INSIDER_NAME, "")) || /对方|原告|被告/.test(filename) ? null : filename.match(INSIDER_NAME));
+  if (own) return { role: "internal", why: `文件名写着“${own[0].replace(/\s+/g, "")}”` };
+  const said = outside || SENT.has(kind) || SHARED.test(filename) ? null : head.slice(0, 300).match(INTERNAL_RE);
+  if (said) return { role: "internal", why: `开头写着“${said[0].replace(/\s+/g, "")}”` };
+  if (!outside && !SENT.has(kind) && talksToLawyer(filename, head)) return { role: "internal", why: "写的是交代给律师的话" };
+  if (OFFICIAL.has(kind)) return { role: "reference", why: `是${MATERIAL_KIND_LABELS[kind]}` };
+  if (!stance) return null;
+  const defending = DEFENDING_RE.test(stance) || (stance.includes("用人单位") && kind === "labor_application");
+  const claiming = !defending && /原告|申请人|上诉人|劳动者|申请执行人/.test(stance);
+  if (FILED.has(kind) && (defending || claiming)) return { role: defending ? "theirs" : "ours", why: `是${MATERIAL_KIND_LABELS[kind]}，事项里我方是“${stance}”` };
+  // 劳动争议里材料是谁手里的，多半看得出来
+  const side = stance.includes("用人单位") ? "employer" : stance.includes("劳动者") ? "worker" : null;
+  if (side && !FILED.has(kind) && kind !== "defense") {
+    const by = EMPLOYER_DOC_RE.exec(filename) ?? EMPLOYER_DOC_RE.exec(head.slice(0, 120));
+    // 解除、终止劳动合同的通知两边都会发：看抬头写给谁、自称什么，看不出的不猜（V56 第九轮界面评审 T10：员工寄给公司的解除通知被标成对方）
+    if (by && head.trim() && /^(?:解除|终止|变更|续订)/.test(by[0]) && /通知/.test(by[0])) {
+      const from = noticeFrom(head);
+      return from ? { role: from === side ? "ours" : "theirs", why: from === "worker" ? "通知是劳动者写给用人单位的" : "通知是用人单位写给劳动者的" } : null;
+    }
+    if (by) return { role: side === "employer" ? "ours" : "theirs", why: `“${by[0]}”一般由用人单位出具` };
+    const w = WORKER_DOC_RE.exec(filename);
+    if (w) return { role: side === "worker" ? "ours" : "theirs", why: `“${w[0]}”一般由劳动者提供` };
+  }
+  if (kind === "defense" && (defending || claiming)) return { role: defending ? "ours" : "theirs", why: `是${MATERIAL_KIND_LABELS[kind]}，事项里我方是“${stance}”` };
+  return null;
 }
 
 /**
@@ -135,5 +191,9 @@ export function triageMatter(db: KernelDb, matterId: string): MaterialTriage[] {
       ORDER BY dv.created_at DESC LIMIT 500`,
     [matterId],
   );
-  return rows.map((r) => ({ document_version_id: r.document_version_id, ...triageText(r.filename, r.head ?? "", r.chars ?? 0, r.page_count ?? null) }));
+  const stance = db.get<{ stance: string | null }>(`SELECT stance FROM matters WHERE matter_id = ?`, [matterId])?.stance ?? "";
+  return rows.map((r) => {
+    const t = triageText(r.filename, r.head ?? "", r.chars ?? 0, r.page_count ?? null);
+    return { document_version_id: r.document_version_id, ...t, role_guess: guessRole(r.filename, r.head ?? "", t.kind, stance) };
+  });
 }

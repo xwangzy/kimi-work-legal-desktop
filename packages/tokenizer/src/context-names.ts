@@ -7,7 +7,9 @@
  * ② 两侧有人的证据：左边是身份、亲属、岗位词，或介词加右边的人际动作；或右边是只有人才做的事（答应、去世、的手印、名下……）。
  * 分词用运行时自带的 Intl.Segmenter（ICU 词典，本机、无网络）；运行时没有中文词典时这一支不起作用，其余各支不受影响。
  */
-import { GIVEN_CHARS, NAME_RULES, stillLooksLikeName } from "./names.ts";
+import { pointsAt } from "./names/words.ts";
+import { GIVEN_CHARS, NAME_RULES, stillLooksLikeName, plainNoun } from "./names.ts";
+import { chineseSegmenter } from "./segmenter.ts";
 import { COMPOUND_SURNAMES, surnameAt } from "./surnames.ts";
 
 const WHO =
@@ -29,37 +31,29 @@ const HAS_LEFT = /(?:处|上|中|里|内)(?:仅|只|还|另)?有$/;
 const SIGN_RIGHT = /^(?:的)?(?:签字|签名|签章|手印|指印|指模|笔迹)/;
 /** 右：“某某于同年六月……” */
 const WHEN_RIGHT = /^于(?:同[年月日]|当[年月日天]|次[年月日]|\d{1,4}\s*[年月]|[一二三四五六七八九十〇零○]{1,4}[年月])/;
-const GIVE_LEFT = /(?:交给|付给|转给|借给|卖给|租给|送给|寄给|汇给|发给)(?:了)?$/;
+const GIVE_LEFT = /(?:交|付|转|借|卖|租|送|寄|汇|发|还|退|打|转账|打款|汇款|归还)给(?:了)?$/;
+/** “转账给王建国8000元”“付给张伟人民币三万元”（D-597） */
+const MONEY_RIGHT = /^\s?(?:人民币|现金|[\d¥￥])/;
 /** 右：接在人名之后才成立的写法 */
-const OF_RIGHT = /^的(?:签字|签名|签章|手印|指印|指模|笔迹|微信|手机|电话|号码|账户|账号|银行卡|银行账户|身份证|户籍|住处|住所|证言|证词|陈述|说法|父亲|母亲|妻子|丈夫|配偶|儿子|女儿|代理人|继承人)/;
+const OF_RIGHT = /^的(?:签字|签名|签章|手印|指印|指模|笔迹|微信|手机|电话|号码|账户|账号|银行卡|银行账户|身份证|户籍|住处|住所|证言|证词|陈述|说法|父亲|母亲|妻子|丈夫|配偶|儿子|女儿|代理人|继承人|(?:电子)?邮件|邮箱|来信|回信|短信)/;
 const KIN_RIGHT = /^(?:名下|之[父母夫妻子女兄弟姐妹]|(?:[两二三四五六七八九]|\d)[人位名](?!民|员))/;
 /** 右：介词后的人际动作 */
 const DEAL_RIGHT =
   /^(?:于(?:\d|[一二三四五六七八九十〇零○]|当|次|同)|就[^，。；]{1,20}(?:协商|沟通|达成|约定)|多次|曾经?|再次|当[场面日天]|口头|书面|电话|微信|另行|共同|一起|协商|商量|商议|沟通|联系|核对|核实|对账|结算|签订|签署|签约|订立|达成|约定|见面|通话|交涉|借款|借[了走]|还款|归还|偿还|付款|支付|转账|汇款|打款|交付|移交|交接|交[了付]|催款|催[要讨收告]|追[讨要索]|讨要|索[要赔]|主张|送达|发[出送函]|寄[出送]|邮寄|购买|出售|出租|承租|介绍|推荐|代[为收付持签领办管]|保管|持有|签收|负责|经手|经办|驾驶|提供|承担|出具|出面|保证|担保|领[取走]|带走|取走|收[取走]|说明|解释|表示|确认|询问|了解|打听|请教|发生|吵|争吵|同居|结婚|离婚)/;
+/** 右：只会对着一个人说的话（“我和王建国谈过”“由张伟个人承担”“请李敏本人到庭”，V56 第九轮安全评审）；单字名也认，但那个字得常作名字 */
+const ONE_PERSON =
+  /^(?:谈[过了起好妥]|谈及|聊|说[过了好]|讲[过了好]|碰[过了]|碰头|见过|吃过|打过|个人(?:独自|单独|全部|全额|自行)?(?:承担|负责|名义|账户|名下|所有|承诺|担保|出资|签|支付|垫付|行为|保管|偿还|归还|收取|使用|占用|借款|债务)|本人(?!数|次)|亲自|亲笔|亲口|独自)/;
 /** 右：只有人才做、才有的事（左边是分句开头时单凭它就够） */
 const PERSON_RIGHT =
-  /^(?:先生|女士|小姐|太太|同志|老师|律师(?!事务所|协会|函|费)|法官|检察官|（(?:时任|男|女|系|原|现|已|曾|身份证|化名|小名|又名|曾用名)|答应|承认|否认|拒绝|拒不|拒签|反对|放弃继承|不知情|并不知情|毫不知情|知情|知道|听[见说到]|看[见到]|目睹|记得|忘[了记]|去世|死亡|病故|病逝|身亡|受伤|昏迷|怀孕|离职|辞职|入职|退休|上班|下班|请假|旷工|被辞退|没有?到场|未到场|到场|在场|[都均也]在场|在家|不在|没有出庭|未出庭|尚欠|仍欠|还欠|欠[了款付]|借[了走]|签了|签过|收到过|搬走|搬离|离开|回到|赶到|来到|打电话|发微信|发短信|喝酒|驾驶|开车|师傅|大夫|教授|阿姨|大哥|大姐|口头(?:答应|同意|承诺|表示)|当场(?:答应|同意|承诺|表示|拒绝)|报[了的]警|起身|哭|笑|骂)/;
+  /^(?:先生|女士|小姐|太太|同志|老师|律师(?!事务所|协会|函|费)|不再(?:担任|兼任|任)|辞去|辞任|卸任|当选|连任|被(?:选举|推举|聘任|任命|免去)|法官|检察官|（(?:时任|男|女|系|原|现|已|曾|身份证|化名|小名|又名|曾用名)|答应|承认|否认|拒绝|拒不|拒签|反对|放弃继承|不知情|并不知情|毫不知情|知情|知道|听[见说到]|看[见到]|目睹|记得|忘[了记]|去世|死亡|病故|病逝|身亡|受伤|昏迷|怀孕|离职|辞职|入职|退休|上班|下班|请假|旷工|被辞退|没有?到场|未到场|到场|在场|[都均也]在场|在家|不在|没有出庭|未出庭|尚欠|仍欠|还欠|欠[了款付]|借[了走]|签了|签过|收到过|搬走|搬离|离开|回到|赶到|来到|打电话|发微信|发短信|喝酒|驾驶|开车|师傅|大夫|教授|阿姨|大哥|大姐|口头(?:答应|同意|承诺|表示)|当场(?:答应|同意|承诺|表示|拒绝)|报[了的]警|起身|哭|笑|骂|回复(?:称|表示|说|[：:])|发来(?:邮件|微信|短信))/;
 /** 右：身份已由左边说明时，后面接什么动词都行 */
 const ANY_VERB_RIGHT =
   /^(?:在|已|未|没|曾|于|系|为|的|和|与|及|也|均|都|又|还|并|则|就|对|向|从|因|经|被|把|将|可|能|会|要|不|清点|出具|代|签|收|说|称|讲|放弃|同意|要求|负责|持|占|拒|口头|当场|当面|电话|微信|三月|[一二三四五六七八九十\d]+[月日年]|去世|受伤|搬|听|看|离|到|来|去|借|还|付|欠|驾|开|提供|承担|证实|证明|主张|参与|参加|操作|指示|安排|经手|经办|师傅|先生|女士|报)/;
 const CLAUSE = /[，。；：、“”"‘’（）()！？!?,.;:\n\r\t|｜　\s〔〕\u0000]/;
 /** 名字里可以有一个的功能字之外，这些字即便只有一个也不认 */
-const NEVER = new Set([..."的了着吗呢吧啊么就这那每各某们很更最再都也只且或及与等其此该哪谁几多少第务据议话录链册府两三四五六七八九十百千亿号条款项页份次件台"]);
+const NEVER = new Set([..."的了着吗呢吧啊么就这那每各某们很更最再都也只且或及与等其此该哪谁几多少第务据议话录链册府两三四五六七八九十百千亿号条款项页份次件台说称讲"]);
 const NOT_SURNAME = new Set([..."和与及同跟由应向将从以为把被让给在经据按对于后时但全都还均计区何时管干单成查任双那冷关相安常强帅能曾权应因并而则项连符明方公原尚商段国海师"]);
 const COMPOUND_SAFE = new Set(COMPOUND_SURNAMES.filter((s) => !["东方", "西门", "百里", "太史", "濮阳", "闻人", "南宫", "申屠"].includes(s)));
-
-let segmenter: Intl.Segmenter | null | undefined;
-function seg(): Intl.Segmenter | null {
-  if (segmenter !== undefined) return segmenter;
-  try {
-    const s = new Intl.Segmenter("zh", { granularity: "word" });
-    // 有中文词典的运行时把“法定”切成整词；没有词典的按单字切，那样每个姓氏都像人名，不能用
-    segmenter = [...s.segment("法定代表人签字确认")].some((x) => x.segment.length >= 2) ? s : null;
-  } catch {
-    segmenter = null;
-  }
-  return segmenter;
-}
 
 /** 候选须与分词边界对齐：姓氏自成一段（复姓可以是一段或两段），其余是单字或一个两字词。 */
 function aligned(bounds: ReadonlySet<number>, words: ReadonlyMap<number, number>, at: number, sLen: number, gLen: number): boolean {
@@ -71,7 +65,9 @@ function aligned(bounds: ReadonlySet<number>, words: ReadonlyMap<number, number>
 const shapeOk = (surname: string, given: string): boolean => {
   if (surname.length === 1 && NOT_SURNAME.has(surname)) return false;
   const cs = [...given];
-  if (!cs.every((c) => NAME_RULES.CJK.test(c) && !NEVER.has(c))) return false;
+  // “其贤、其昌、其美”：“其”打头、后一个字常作名字用的是名字（V57）
+  const qi = cs.length === 2 && cs[0] === "其" && GIVEN_CHARS.has(cs[1]!);
+  if (!cs.every((c, i) => NAME_RULES.CJK.test(c) && (!NEVER.has(c) || (qi && i === 0)))) return false;
   const stops = cs.filter((c) => NAME_RULES.STOP.has(c)).length;
   if (stops > (cs.length === 2 ? 1 : 0)) return false;
   const name = surname + given;
@@ -82,7 +78,7 @@ const shapeOk = (surname: string, given: string): boolean => {
 
 /** 纯函数：text 是已遮盖代号与标识符的原文。 */
 export function contextNames(text: string, out: Set<string>): void {
-  const s = seg();
+  const s = chineseSegmenter();
   if (!s) return;
   let from = 0;
   while (from < text.length) {
@@ -132,6 +128,7 @@ function clause(text: string, from: number, to: number, s: Intl.Segmenter, out: 
       if (end > body.length) continue;
       const given = body.slice(i + n, end);
       if (!shapeOk(body.slice(i, i + n), given)) continue;
+      if (pointsAt(body.slice(i, end), body[i - 1] ?? outer)) continue;
       // 候选正好到分句末：后面是括注、或整个候选在引号里时，往标点外再看几个字
       const right = body.slice(end) || (/[（(]/.test(text[to] ?? "") ? text.slice(to, to + 8).replace("(", "（") : start && /[”"]/.test(text[to] ?? "") ? text.slice(to + 1, to + 9) : "");
       const edge = end === body.length;
@@ -139,10 +136,11 @@ function clause(text: string, from: number, to: number, s: Intl.Segmenter, out: 
       // 名字本身是一个普通词、又没有一个常见名字用字（标准、补足、出具、律师）：不是名字
       if (g === 2 && !common && words!.get(i + n) === 2 && !who && !/^(?:先生|女士|小姐|太太)/.test(right)) continue;
       // 末字其实是下文的动词、介词（“韩策为本案……”“孙悦签收”）：取短的读法
-      if (g === 2 && !edge && (NAME_RULES.NAME_DELIM.has(given[1]!) || /[签入出否]/.test(given[1]!)) && !(PERSON_RIGHT.test(right) || DEAL_RIGHT.test(right))) continue;
+      if (g === 2 && !edge && (NAME_RULES.NAME_DELIM.has(given[1]!) || /[签入出否写]/.test(given[1]!)) && !(PERSON_RIGHT.test(right) || DEAL_RIGHT.test(right) || ONE_PERSON.test(right))) continue;
       const fits = aligned(bounds, words!, i, n, g);
       const person = PERSON_RIGHT.test(right) || OF_RIGHT.test(right) || KIN_RIGHT.test(right);
-      const deal = DEAL_RIGHT.test(right);
+      const one = ONE_PERSON.test(right);
+      const deal = one || DEAL_RIGHT.test(right);
       // 右边的词很清楚时，分词把名字末字与下文粘在一起也认（“阮思/齐出/具”）
       const of = OF_RIGHT.test(right) || KIN_RIGHT.test(right);
       const ok = fits || ((who || prep || has) && (of || (has && SIGN_RIGHT.test(right)))) || (say && edge && g === 2) || (listed && edge && g === 2 && bounds.has(i)) || ((who || prep) && deal && g === 2 && bounds.has(end)) || ((person || (who && ANY_VERB_RIGHT.test(right))) && (bounds.has(i) || who) && (words!.get(i) ?? 0) <= n + (who && g === 2 && common ? 1 : 0));
@@ -154,7 +152,9 @@ function clause(text: string, from: number, to: number, s: Intl.Segmenter, out: 
         (tell && fits && g === 2) ||
         (start && fits && g === 2 && WHEN_RIGHT.test(right)) ||
         (give && edge && (g === 2 || n === 2)) ||
+        (give && MONEY_RIGHT.test(right) && (g === 2 || n === 2 || common)) ||
         (prep && (person || deal) && (g === 2 || n === 2 || person)) ||
+        (prep && one && common) ||
         // 分句中间没有左证据：右边只有人才做的事，且两字名、与分词边界完全对齐
         (person && fits && g === 2) ||
         (start && person && (g === 2 || n === 2 || of)) ||
@@ -162,6 +162,7 @@ function clause(text: string, from: number, to: number, s: Intl.Segmenter, out: 
         (compound && (edge || g === 2 || person || deal));
       if (!hit) continue;
       if (NAME_RULES.ORG_AFTER.test(right) || (NAME_RULES.ORG_TAIL.test(body.slice(i)) && !person && !deal)) continue;
+      if (n === 1 && plainNoun(body.slice(i, end)) && !who) continue;
       out.add(body.slice(i, end));
       // “汪某某和毕某某都在场”：认出后一个，前面用“和、与、及”并列的也是
       const conj = /[和与及同跟]$/.test(body.slice(0, i)) ? i - 1 : -1;

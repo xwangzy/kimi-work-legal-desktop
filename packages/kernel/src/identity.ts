@@ -5,8 +5,8 @@
  * 本机缓存不构成有效授权：授权判定全部在内核。
  */
 import { randomBytes } from "node:crypto";
-import { newId } from "@zr-legal/domain";
-import { issueToken } from "@zr-legal/service-auth";
+import { newId, SleepLog } from "@zr-legal/domain";
+import { type CapabilityClaims, issueToken, verifyToken } from "@zr-legal/service-auth";
 import type { KernelDb } from "./db.ts";
 import { runIsLocal } from "./services/run-ownership.ts";
 
@@ -49,7 +49,18 @@ export function mintTaskToken(
   claims: { tid: string; uid: string; mid?: string; rid?: string; aid?: string; fen?: number; jti?: string; fx?: string[]; pur?: string; scope: string[] },
   ttl = 900,
 ): string {
+  sleep.watch();
   return issueToken(claims, TASK_TOKEN_KEY, ttl);
+}
+
+const sleep = new SleepLog();
+
+/**
+ * 核任务令牌。有效期只算醒着的时间：任务的时限会按合盖的时长顺延，令牌不跟着顺延，过夜的任务一醒来就被拒（D-816）。
+ * 不会因此活得更久：任务是否在跑、纪元、是否撤销，调用处每次都另核。
+ */
+export function verifyTaskToken(token: string, secret: string, scope: string): CapabilityClaims {
+  return verifyToken(token, secret, scope, (at) => sleep.since(at));
 }
 
 /** 尝试仍在执行的任务状态（终态与 reconciling、recovering 之外）。 */

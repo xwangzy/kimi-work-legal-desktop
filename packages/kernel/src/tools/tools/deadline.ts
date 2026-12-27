@@ -18,6 +18,7 @@
  * 只到月的起算事实不补成某月 1 日：只给区间（最早 = 按该月 1 日算，最晚 = 按该月末日算）。
  */
 import { DomainError } from "@zr-legal/domain";
+import { addDays } from "./calc.ts";
 import { dayStatus, holidaySource, holidayYear, isRestDay, lunarHolidaysKnown, weekdayOf } from "./cn-holidays.ts";
 
 export type DeadlineUnit = "day" | "month" | "year" | "workday";
@@ -33,6 +34,10 @@ export interface CalcDeadlineParams {
   /** 目录变体：境内没有住所（上诉、答辩 30 日）；保全财产类型（存款 1 年、动产 2 年、不动产与其他财产权 3 年）。 */
   foreign_domicile?: boolean;
   asset?: "deposit" | "movable" | "immovable_or_rights";
+  /** 向前数（V57 D-707）：“期满前三十日通知”“届满前一个月提出”。start 写期满日、续约日。 */
+  direction?: "before";
+  /** 向前数时，发出到送达留几个工作日（缺省 3）。 */
+  delivery_workdays?: number;
 }
 
 /** 程序期间目录的一项（第 61 批，D-260；条文 2026-11-24 逐条对照法规库原文）。 */
@@ -40,12 +45,12 @@ export interface ProceduralPeriodSpec {
   label: string;
   /** start 应当填写的起算事实。 */
   start_means: string;
-  period: { unit: Exclude<DeadlineUnit, "workday">; n: number };
+  period: { unit: DeadlineUnit; n: number };
   basis: DeadlineRuleRef[];
   /** 给律师的提醒（例如简易程序答辩期由法院确定、逾期后果）。 */
   notes?: string[];
   /** 另一种计算口径（劳动仲裁答辩期：法律写“十日”，办案规则规定“10日”指工作日）：并列算出，deadline 取较早的保守口径。 */
-  alt?: { label: string; period: { unit: "workday"; n: number }; basis: DeadlineRuleRef[] };
+  alt?: { label: string; period: { unit: "workday" | "day"; n: number }; basis: DeadlineRuleRef[] };
 }
 
 export type ProceduralPeriodType =
@@ -69,12 +74,22 @@ export type ProceduralPeriodType =
   | "enforcement_objection_review"
   | "third_party_objection_suit"
   | "payment_order_objection"
-  | "third_party_revocation_suit";
+  | "third_party_revocation_suit"
+  // V57 D-711：行政机关来函来文——听证、缴款、复议、起诉
+  | "penalty_hearing_request"
+  | "penalty_fine_payment"
+  | "admin_reconsideration"
+  | "admin_suit"
+  | "admin_suit_after_reconsideration";
 
 const MS = "中华人民共和国民事诉讼法";
 const MSJ = "最高人民法院关于适用《中华人民共和国民事诉讼法》的解释";
 const BQ = "最高人民法院关于人民法院办理财产保全案件若干问题的规定";
 const LD = "中华人民共和国劳动争议调解仲裁法";
+const CF = "中华人民共和国行政处罚法";
+const FY = "中华人民共和国行政复议法";
+const XS = "中华人民共和国行政诉讼法";
+const XSJ = "最高人民法院关于适用《中华人民共和国行政诉讼法》的解释";
 const FOREIGN_APPEAL: DeadlineRuleRef = { law: MS, article: "第二百八十六条", point: "在中华人民共和国领域内没有住所的当事人，不服第一审判决、裁定的，自判决书、裁定书送达之日起三十日内上诉；被上诉人收到上诉状副本后三十日内答辩" };
 
 /** 程序期间目录。期间长度、起算事实与依据都由这里给，模型只给起算日（与变体）。纯数据。 */
@@ -236,6 +251,56 @@ export function proceduralPeriod(type: ProceduralPeriodType, v: { start?: string
         period: { unit: "month", n: 6 },
         basis: [{ law: MS, article: "第五十九条第三款", point: "因不能归责于本人的事由未参加诉讼的第三人，可以自知道或者应当知道其民事权益受到损害之日起六个月内，向作出该判决、裁定、调解书的人民法院提起诉讼" }],
       };
+    case "penalty_hearing_request":
+      return {
+        label: "行政处罚听证申请期限",
+        start_means: "行政机关告知听证权利之日（收到行政处罚事先告知书、听证告知书之日）",
+        period: { unit: "workday", n: 5 },
+        basis: [
+          { law: CF, article: "第六十四条第一项", point: "当事人要求听证的，应当在行政机关告知后五日内提出" },
+          { law: CF, article: "第八十五条", point: "本法中“二日”“三日”“五日”“七日”的规定是指工作日，不含法定节假日" },
+        ],
+        alt: { label: "按五个自然日的稳妥口径", period: { unit: "day", n: 5 }, basis: [] },
+        notes: ["告知书另写了期限的，两个都记，按早的办；拿不准的，在自然日口径那天之前交", "逾期未提出听证的，仍可在处罚决定作出前陈述、申辩（行政处罚法第四十五条）；陈述申辩的天数法律没有规定，以告知书写明的为准"],
+      };
+    case "penalty_fine_payment":
+      return {
+        label: "缴纳罚款期限",
+        start_means: "收到行政处罚决定书之日",
+        period: { unit: "day", n: 15 },
+        basis: [{ law: CF, article: "第六十七条第三款", point: "当事人应当自收到行政处罚决定书之日起十五日内，到指定的银行或者通过电子支付系统缴纳罚款" }],
+        notes: ["到期不缴纳的，每日按罚款数额的百分之三加处罚款，加处罚款的数额不得超出罚款的数额（行政处罚法第七十二条第一款第一项）；复议、诉讼期间不停止执行，加处罚款在此期间不予计算（第七十三条）", "有困难的，可以申请延期或者分期缴纳（第六十六条第二款），批准之前按原期限准备"],
+      };
+    case "admin_reconsideration":
+      return {
+        label: "申请行政复议期限",
+        start_means: "知道或者应当知道该行政行为之日（一般为收到决定书之日）",
+        period: { unit: "day", n: 60 },
+        basis: [{ law: FY, article: "第二十条第一款", point: "可以自知道或者应当知道该行政行为之日起六十日内提出行政复议申请；但是法律规定的申请期限超过六十日的除外" }],
+        notes: [
+          "决定书没有告知复议权利、复议机关和期限的，自知道或者应当知道这些之日起算，但自知道行政行为内容之日起最长不超过一年（行政复议法第二十条第三款）：仍按六十日准备",
+          "先看是不是必须先复议才能起诉（行政复议法第二十三条：当场作出的处罚决定、不履行法定职责、不公开政府信息等）",
+        ],
+      };
+    case "admin_suit":
+      return {
+        label: "直接提起行政诉讼期限",
+        start_means: "知道或者应当知道作出行政行为之日（一般为收到决定书之日）",
+        period: { unit: "month", n: 6 },
+        basis: [{ law: XS, article: "第四十六条第一款", point: "直接向人民法院提起诉讼的，应当自知道或者应当知道作出行政行为之日起六个月内提出。法律另有规定的除外" }],
+        notes: ["没有告知起诉期限的，自知道或者应当知道起诉期限之日起算，但自知道行政行为内容之日起最长不超过一年（行政诉讼法解释第六十四条）：仍按六个月准备", "必须先复议的事项不能直接起诉（行政复议法第二十三条）；单行法另有更短期限的从其规定"],
+      };
+    case "admin_suit_after_reconsideration":
+      return {
+        label: "不服复议决定起诉期限",
+        start_means: "收到复议决定书之日；复议机关逾期不作决定的，为复议期满之日",
+        period: { unit: "day", n: 15 },
+        basis: [
+          { law: XS, article: "第四十五条", point: "不服复议决定的，可以在收到复议决定书之日起十五日内向人民法院提起诉讼；复议机关逾期不作决定的，可以在复议期满之日起十五日内提起诉讼" },
+          { law: FY, article: "第三十四条", point: "应当先复议的，复议机关不予受理、驳回申请或者受理后逾期不答复的，自收到决定书之日或者复议期限届满之日起十五日内起诉" },
+        ],
+        notes: [`复议决定没有告知起诉期限的，按《${XSJ}》第六十四条第二款，最长不超过一年：仍按十五日准备`],
+      };
     case "labor_arbitration_limitation":
       return {
         label: "劳动仲裁时效（一年）",
@@ -252,6 +317,7 @@ export const PROCEDURAL_PERIOD_TYPES: readonly ProceduralPeriodType[] = [
   "arbitration_award_setaside", "pre_action_preservation_suit", "enforcement_application", "retrial_application", "preservation_expiry", "preservation_renewal",
   "civil_limitation", "labor_arbitration_limitation",
   "preservation_reconsideration", "enforcement_objection_review", "third_party_objection_suit", "payment_order_objection", "third_party_revocation_suit",
+  "penalty_hearing_request", "penalty_fine_payment", "admin_reconsideration", "admin_suit", "admin_suit_after_reconsideration",
 ];
 
 export interface DeadlineRuleRef {
@@ -276,6 +342,8 @@ export interface CalcDeadlineResult {
   renewal_deadline?: string | null;
   /** 另一口径的届满日（劳动仲裁答辩期的工作日口径）。 */
   alt_deadline?: { label: string; deadline: string | null; basis: DeadlineRuleRef[] };
+  /** 向前数的期限：最晚哪天送到对方、最晚哪天发出。 */
+  before?: { arrive_by: string; arrive_by_nominal: string; send_by: string; delivery_workdays: number };
   rule: DeadlineRule;
   start: string;
   start_precision: "day" | "month";
@@ -297,7 +365,6 @@ export interface CalcDeadlineResult {
 const UNITS: readonly DeadlineUnit[] = ["day", "month", "year", "workday"];
 const MAX_N: Record<DeadlineUnit, number> = { day: 36_600, month: 1_200, year: 100, workday: 1_000 };
 const WEEKDAY = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
-const MS_DAY = 86_400_000;
 
 function bad(msg: string): never {
   throw new DomainError("validation", `calc.deadline: ${msg}`, 422);
@@ -307,12 +374,8 @@ function ymd(y: number, m: number, d: number): string {
   return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
-function daysInMonth(y: number, m: number): number {
+export function daysInMonth(y: number, m: number): number {
   return new Date(Date.UTC(y, m, 0)).getUTCDate();
-}
-
-function addDays(date: string, n: number): string {
-  return new Date(Date.parse(`${date}T00:00:00Z`) + n * MS_DAY).toISOString().slice(0, 10);
 }
 
 function wd(date: string): string {
@@ -454,8 +517,64 @@ const NOT_HANDLED =
 
 export function calcDeadline(params: CalcDeadlineParams): CalcDeadlineResult {
   const p0 = params ?? ({} as CalcDeadlineParams);
+  if (p0.direction !== undefined) return calcBefore(p0);
+  if (p0.delivery_workdays !== undefined) bad("delivery_workdays 只在 direction=before（向前数）时写");
   if (p0.type !== undefined) return calcProcedural(p0);
   return calcPlain(p0);
+}
+
+/**
+ * 向前数的期限（V57 D-707）：“期满前三十日书面通知”。书面通知到达才生效，所以要两个日期——最晚哪天送到、最晚哪天发出。
+ * 向前数的不顺延：数出来的那天休息，就要在它之前的工作日送到。
+ */
+function calcBefore(p: CalcDeadlineParams): CalcDeadlineResult {
+  if (p.direction !== "before") bad("direction 只有 before（向前数）");
+  if (p.type !== undefined) bad("程序期间目录（type）不写 direction");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(typeof p.start === "string" ? p.start : "")) bad("向前数时 start 写期满日或续约日，须到日（YYYY-MM-DD）");
+  const base = calcPlain({ start: p.start, period: p.period as { unit: DeadlineUnit; n: number }, rule: p.rule as DeadlineRule }); // 校验参数，取节假日来源
+  const { unit, n } = base.period;
+  const keep = p.delivery_workdays ?? 3;
+  if (!Number.isInteger(keep) || keep < 0 || keep > 30) bad("delivery_workdays 须为 0—30 的整数");
+  const backWork = (from: string, k: number): string => {
+    let d = from;
+    for (let left = k; left > 0; ) if (!isRestDay((d = addDays(d, -1)))) left--;
+    return d;
+  };
+  let nominal: string;
+  if (unit === "workday") nominal = backWork(p.start, n);
+  else if (unit === "day") nominal = addDays(p.start, -n);
+  else {
+    const idx = Number(p.start.slice(0, 4)) * 12 + Number(p.start.slice(5, 7)) - 1 - (unit === "year" ? n * 12 : n);
+    const [y, m] = [Math.floor(idx / 12), (idx % 12) + 1];
+    nominal = ymd(y, m, Math.min(Number(p.start.slice(8, 10)), daysInMonth(y, m)));
+  }
+  let arrive = nominal;
+  while (isRestDay(arrive)) arrive = addDays(arrive, -1);
+  const send = backWork(arrive, keep);
+  const years = [...new Set([nominal, arrive, send].map((d) => Number(d.slice(0, 4))))].sort();
+  const gap = unit === "workday" ? `${n} 个工作日` : `${n} ${unit === "day" ? "日" : unit === "month" ? "个月" : "年"}`;
+  return {
+    rule: base.rule,
+    start: p.start,
+    start_precision: "day",
+    period: base.period,
+    deadline: arrive,
+    range: null,
+    before: { arrive_by: arrive, arrive_by_nominal: nominal, send_by: send, delivery_workdays: keep },
+    steps: [
+      `自 ${wd(p.start)} 向前数 ${gap}：${wd(nominal)}`,
+      ...(arrive !== nominal ? [`${wd(nominal)}休息，向前数的期限不顺延：须在此前的工作日 ${wd(arrive)}送到`] : []),
+      `须送达：不晚于 ${wd(arrive)}（书面通知到达对方时生效，民法典第一百三十七条第二款）`,
+      `须发出：不晚于 ${wd(send)}（给寄送和签收留 ${keep} 个工作日，这是办事余量，不是法定天数）`,
+    ],
+    rules: [{ law: "中华人民共和国民法典", article: "第一百三十七条第二款", point: "以非对话方式作出的意思表示，到达相对人时生效" }],
+    holiday_source: { ...holidaySource(), years_used: base.holiday_source.years_used.filter((u) => years.includes(u.year)) },
+    warnings: [
+      ...years.filter((y) => !holidayYear(y)).map((y) => notCollectedWarning(y, base.rule)),
+      "合同写的是“发出通知”还是“对方收到”，以条款原文为准；写明发出即可的，按“须送达”那天之前发出，仍建议早发并留存送达凭证",
+    ],
+    not_handled: NOT_HANDLED,
+  };
 }
 
 /** 按程序期间目录计算（第 61 批，D-260）：期间长度与依据由目录给出，模型只给起算日与变体。 */
@@ -495,15 +614,16 @@ function calcProcedural(p: CalcDeadlineParams): CalcDeadlineResult {
       not_handled: NOT_HANDLED,
     };
   }
-  const r = calcPlain({ start: p.start, period: spec.period, rule: "civil" });
+  const r = calcPlain({ start: p.start, period: spec.period, rule: spec.period.unit === "workday" ? "workday" : "civil" });
   if (type === "preservation_expiry") return preservationExpiry(spec, type, r, notes);
   const steps = [`期间类型：${spec.label}；起算事实：${spec.start_means}；依据：${spec.basis.map((b) => `《${b.law}》${b.article}`).join("、")}`, ...r.steps];
   let alt: { label: string; deadline: string | null; basis: DeadlineRuleRef[] } | undefined;
   if (spec.alt) {
-    const a = calcPlain({ start: p.start, period: spec.alt.period, rule: "workday" });
+    const byDay = spec.alt.period.unit === "day";
+    const a = calcPlain({ start: p.start, period: spec.alt.period, rule: byDay ? "civil" : "workday" });
     alt = { label: spec.alt.label, deadline: a.deadline, basis: spec.alt.basis };
-    steps.push(`［${spec.alt.label}，${spec.alt.basis.map((b) => `《${b.law}》${b.article}`).join("、")}］`, ...a.steps.map((x) => `［工作日口径］${x}`));
-    if (a.deadline && r.deadline) steps.push(`两种口径：日历日 ${r.deadline}（保守控制日）；工作日 ${a.deadline}`);
+    steps.push(`［${[spec.alt.label, spec.alt.basis.map((b) => `《${b.law}》${b.article}`).join("、")].filter(Boolean).join("，")}］`, ...a.steps.map((x) => `［${byDay ? "自然日" : "工作日"}口径］${x}`));
+    if (a.deadline && r.deadline) steps.push(byDay ? `两种口径：工作日 ${r.deadline}（法定）；自然日 ${a.deadline}（稳妥，建议在这天之前交）` : `两种口径：日历日 ${r.deadline}（保守控制日）；工作日 ${a.deadline}`);
   }
   return {
     ...r,
@@ -521,7 +641,7 @@ function calcProcedural(p: CalcDeadlineParams): CalcDeadlineResult {
  * 届满日的起算没有统一写法——法院载明“自某日至某日”时含首尾，这里取早一日的稳妥口径，以文书载明的为准。
  */
 function preservationExpiry(spec: ProceduralPeriodSpec, type: ProceduralPeriodType, r: CalcDeadlineResult, notes: string[]): CalcDeadlineResult {
-  const end = (start: string): string => addDays(runCivil(start, spec.period.unit, spec.period.n).nominal!, -1);
+  const end = (start: string): string => addDays(runCivil(start, spec.period.unit as Exclude<DeadlineUnit, "workday">, spec.period.n).nominal!, -1);
   const day = r.start_precision === "day";
   const expiry = day ? end(r.start) : null;
   const renewal = expiry ? addDays(expiry, -7) : null;

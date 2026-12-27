@@ -5,7 +5,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { eventDateProblem, STAGE_LABELS, stagesFor } from "../src/lib/matter-stage.ts";
-import { derivedTodoText, todoMeta } from "../src/lib/todos.ts";
 
 const src = (p: string) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
 
@@ -28,30 +27,21 @@ test("事件时点：只到月或到日；按日历核", () => {
   assert.ok(eventDateProblem("2023/05/06"));
 });
 
-test("待办说法：推出的待办写清谁做；手工待办只写填了的", () => {
-  const base = { goal: "", scenario: "a1.agent_task", filename: null, done_by_ai: true, run_id: "r", artifact_version_id: null, count: 2, at: "" };
-  assert.deepEqual(derivedTodoText({ ...base, kind: "drafts_to_review", goal: "起草起诉状" }, () => "x"), { title: "复核 2 份草稿：起草起诉状", who: "AI 已完成 · 待你复核" });
-  assert.equal(derivedTodoText({ ...base, kind: "run_waiting" }, () => "通用任务").title, "回答任务里的确认：通用任务");
-  // 第 27 批（评审 U3-10）：不带扩展名；有成果种类时用律师认得的名字，后面括上任务名
-  assert.equal(derivedTodoText({ ...base, kind: "to_sign", filename: "意见书.docx" }, () => "x").title, "签发：意见书");
-  assert.equal(derivedTodoText({ ...base, kind: "to_sign", filename: "草稿-2026-10-25.md", artifact_kind: "a1_agent_draft", goal: "整理时间线" }, () => "x").title, "签发：助手草稿（整理时间线）");
-  assert.equal(derivedTodoText({ ...base, kind: "to_sign", filename: "案情时间线.docx", artifact_kind: "a1_workspace_file", goal: "整理案卷" }, () => "x").title, "签发：案情时间线（整理案卷）");
-  assert.equal(todoMeta({ assignee_kind: "me", assignee_name: null, reviewer_name: null }), "");
-  assert.equal(todoMeta({ assignee_kind: "assistant", assignee_name: "小王", reviewer_name: "张律师" }), "助理小王做 · 张律师复核");
-  assert.equal(todoMeta({ assignee_kind: "ai", assignee_name: null, reviewer_name: null }), "AI做");
-});
-
-test("事项页：常驻一行输入框，要多选几样再从“发起任务”展开（V55 恢复第 3 项，两者不同时出现）；“任务”改名“记录”；概览有阶段条与待办", () => {
+test("事项页：底部常驻一个输入框，“发起任务”只是把光标放进去，不另开一套（V56 界面评审 N8）；“任务”改名“记录”；事项资料里有阶段条", () => {
   const m = src("pages/Matter.tsx");
   assert.ok(m.includes("发起任务"));
-  assert.match(m, /const composing = composerOpen \|\| !!value\.goal\.trim\(\);\s*const asking = !locked && !composing;/);
-  assert.match(m, /\{!locked && composing && <div className="matter-composer/, "没展开且没写字时不渲染大的输入框");
-  assert.match(m, /\{asking && \(\s*<MatterAsk/);
+  assert.match(m, /onClick=\{\(\) => setAskFocus\(\(n\) => n \+ 1\)\}/);
+  assert.ok(!m.includes("<Composer"), "事项里只有一个输入框");
+  assert.match(m, /\{!locked && \(\s*<MatterAsk/);
   assert.ok(m.includes("`记录（${runs.length}）`"));
   assert.ok(!m.includes("AI 记录"));
   assert.ok(!m.includes("`任务（${runs.length}）`"));
-  const b = src("pages/Boards.tsx");
-  assert.ok(b.includes("<StageStrip") && b.includes("<MatterTodos"));
+  // V56 产品评审：“看板”撤掉，阶段与当事人信息在“更多 → 事项资料”；没填当事人信息时材料页顶上提醒一句
+  assert.ok(!m.includes("看板"));
+  assert.match(m, /<MatterProfile matter=\{matter\} docs=\{docs\}/);
+  assert.match(m, /<PartiesMissing matter=\{matter\} docs=\{docs\}/);
+  const b = src("components/MatterProfile.tsx");
+  assert.ok(b.includes("<StageStrip") && b.includes("<PartiesInfoRow"));
   // 删除清单不再露出英文键名
   const lc = src("components/MatterLifecycle.tsx");
   for (const k of ["outlines", "review_tables", "review_cells", "todos", "reminders", "relay", "exports"]) assert.ok(new RegExp(`\\n  ${k}: "`).test(lc), k);

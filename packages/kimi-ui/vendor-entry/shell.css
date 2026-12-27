@@ -1,0 +1,2 @@
+/* 输入框托盘（原厂把“空会话的项目选择”放在这个位置）：内容由 React 渲染 */
+.kwl-composer-footer:empty { display: none; }

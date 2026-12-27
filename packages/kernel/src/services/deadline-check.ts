@@ -28,11 +28,11 @@
  */
 import type { BlobStore } from "../blobs.ts";
 import type { KernelDb } from "../db.ts";
-import { latestAmountDocs, MACHINE_BASIS, MACHINE_FINDINGS_MAX } from "../executor/amount-reconcile.ts";
+import { latestAmountDocs } from "../executor/amount-reconcile.ts";
 import { dayStatus, holidayYear } from "../tools/tools/cn-holidays.ts";
-import { calcDeadline, proceduralPeriod, type DeadlineRule, type DeadlineUnit, type ProceduralPeriodType } from "../tools/tools/deadline.ts";
-import type { AmountDoc, AmountRow } from "./amount-check.ts";
-import type { ReviewFinding } from "./independent-review.ts";
+import { addDays } from "../tools/tools/calc.ts";
+import { calcDeadline, daysInMonth, proceduralPeriod, type DeadlineRule, type DeadlineUnit, type ProceduralPeriodType } from "../tools/tools/deadline.ts";
+import { serialToIso, type AmountDoc, type AmountRow } from "./amount-check.ts";
 
 export interface DeadlineIssue {
   /** 同一处问题的标识：修改后重跑核对，这个标识还在就是没落实（不含行号，插行不影响）。 */
@@ -43,15 +43,15 @@ export interface DeadlineIssue {
   text: string;
   problem: string;
   fix: string;
+  /** 只给模型的做法（见 lawyer-words.ts） */
+  how?: string;
   must: boolean;
 }
 
 // ───────────────────────── 文字与日期 ─────────────────────────
 
 const MS_DAY = 86_400_000;
-const addDays = (iso: string, n: number): string => new Date(Date.parse(`${iso}T00:00:00Z`) + n * MS_DAY).toISOString().slice(0, 10);
 const dayDiff = (a: string, b: string): number => Math.round((Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / MS_DAY);
-const daysInMonth = (y: number, m: number): number => new Date(Date.UTC(y, m, 0)).getUTCDate();
 const pad = (n: number): string => String(n).padStart(2, "0");
 
 /** 全角数字、连字符归一。 */
@@ -100,7 +100,6 @@ function hasPartialDate(text: string): boolean {
   return false;
 }
 
-const serialToIso = (n: number): string => new Date(Date.parse("1899-12-30T00:00:00Z") + Math.round(n) * MS_DAY).toISOString().slice(0, 10);
 
 /** 单元格转文字；日期列里没被还原的 Excel 日期序号（2000—2099 年）还原成 YYYY-MM-DD。 */
 function cellText(v: string | number | null | undefined, dateCol: boolean): string {
@@ -189,7 +188,7 @@ export function scanPeriods(text: string): PeriodScan {
 
 // ───────────────────────── 依据条号 → 程序期间目录 ─────────────────────────
 
-type Law = "MS" | "MSJ" | "LD" | "MFD" | "ZCF";
+type Law = "MS" | "MSJ" | "LD" | "MFD" | "ZCF" | "CF" | "FY" | "XS";
 interface StatuteRef {
   law: Law;
   article: number;
@@ -199,9 +198,9 @@ interface StatuteRef {
 /** 民诉法解释单独认（第一百七十一条是保全、先予执行裁定复议五日，与民诉法第一百七十一条上诉期同号）。 */
 const MSJ_NAME = /(?:最高人民法院关于)?适用《?(?:中华人民共和国)?民事诉讼法》?的解释|(?:中华人民共和国)?民事诉讼法》?的解释|民诉法解释|民事诉讼法解释/g;
 /** 其他司法解释、规定等与法律同名的部分：先遮住，免得被当成法律本身。 */
-const INTERP = /(?:民事诉讼法|民诉法|民法典|调解仲裁法|仲裁法)》?[^第；;。，,、《]{0,16}?(?:解释|规定|规则|意见|批复|纪要)/g;
-const LAW_NAME = /(民诉解释|劳动争议调解仲裁法|调解仲裁法|民事诉讼法|民诉法|民法典|仲裁法)/g;
-const LAW_OF: Record<string, Law> = { 民诉解释: "MSJ", 劳动争议调解仲裁法: "LD", 调解仲裁法: "LD", 民事诉讼法: "MS", 民诉法: "MS", 民法典: "MFD", 仲裁法: "ZCF" };
+const INTERP = /(?:民事诉讼法|行政诉讼法|行诉法|行政处罚法|行政复议法|民诉法|民法典|调解仲裁法|仲裁法)》?[^第；;。，,、《]{0,16}?(?:解释|规定|规则|意见|批复|纪要)/g;
+const LAW_NAME = /(行政处罚法|行政复议法|行政诉讼法|行诉法|民诉解释|劳动争议调解仲裁法|调解仲裁法|民事诉讼法|民诉法|民法典|仲裁法)/g;
+const LAW_OF: Record<string, Law> = { 民诉解释: "MSJ", 劳动争议调解仲裁法: "LD", 调解仲裁法: "LD", 民事诉讼法: "MS", 民诉法: "MS", 民法典: "MFD", 仲裁法: "ZCF", 行政处罚法: "CF", 行政复议法: "FY", 行政诉讼法: "XS", 行诉法: "XS" };
 
 export function statuteRefs(text: string): StatuteRef[] {
   const t = norm(text).replace(MSJ_NAME, "民诉解释").replace(INTERP, "〔解释〕");
@@ -260,6 +259,16 @@ function catalogOf(refs: readonly StatuteRef[], hay: string, start: string | nul
       else if (r.article === 48 || r.article === 50) types.add("labor_award_suit");
       else if (r.article === 49) types.add("labor_award_setaside_employer");
       else if (r.article === 27) types.add("labor_arbitration_limitation");
+    } else if (r.law === "CF") {
+      // 第八十五条只说“五日”是工作日，跟在第六十四条后面引，本身不定哪一类期间
+      if (r.article === 64) types.add("penalty_hearing_request");
+      else if (r.article === 67) types.add("penalty_fine_payment");
+    } else if (r.law === "FY") {
+      if (r.article === 20) types.add("admin_reconsideration");
+      else if (r.article === 34) types.add("admin_suit_after_reconsideration");
+    } else if (r.law === "XS") {
+      if (r.article === 46) types.add("admin_suit");
+      else if (r.article === 45) types.add("admin_suit_after_reconsideration");
     } else if (r.law === "MFD") {
       if (r.article === 188) types.add("civil_limitation");
     } else if (r.law === "ZCF") {
@@ -297,6 +306,11 @@ const CATALOG_WORD: Partial<Record<ProceduralPeriodType, RegExp>> = {
   third_party_objection_suit: /起诉|之诉|诉讼/,
   payment_order_objection: /支付令/,
   third_party_revocation_suit: /撤销之诉/,
+  penalty_hearing_request: /听证/,
+  penalty_fine_payment: /缴纳|缴款|罚款/,
+  admin_reconsideration: /复议/,
+  admin_suit: /起诉|诉讼/,
+  admin_suit_after_reconsideration: /起诉|诉讼/,
 };
 
 // ───────────────────────── 表头角色 ─────────────────────────
@@ -403,12 +417,12 @@ function compute(start: string, opt: { type?: ProceduralPeriodType; period?: Per
     if (!spec) return [];
     const r = calcDeadline({ start, type: opt.type });
     const out: Computed[] = [];
-    const main: PeriodSpec = { unit: spec.period.unit, n: spec.period.n, rule: "civil" };
+    const main: PeriodSpec = { unit: spec.period.unit, n: spec.period.n, rule: spec.period.unit === "workday" ? "workday" : "civil" };
     const basis = spec.basis.map((b) => `${b.law.replace(/^中华人民共和国/, "")}${b.article.replace(/（.*$/, "")}`).join("、");
     if (r.deadline) out.push({ start, period: main, label: `${periodLabel(main)}（${spec.label.replace(/（(.*?)）/g, "，$1")}；${basis}）`, deadline: r.deadline, nominal: nominalOf(start, main) });
     if (spec.alt && r.alt_deadline?.deadline) {
-      const alt: PeriodSpec = { unit: "workday", n: spec.alt.period.n, rule: "workday" };
-      out.push({ start, period: alt, label: `${periodLabel(alt)}（${spec.alt.label}）`, deadline: r.alt_deadline.deadline, nominal: "" });
+      const alt: PeriodSpec = { unit: spec.alt.period.unit, n: spec.alt.period.n, rule: spec.alt.period.unit === "workday" ? "workday" : "civil" };
+      out.push({ start, period: alt, label: `${periodLabel(alt)}（${spec.alt.label}）`, deadline: r.alt_deadline.deadline, nominal: nominalOf(start, alt) });
     }
     return out;
   }
@@ -526,7 +540,6 @@ function checkRow(ctx: RowCtx, out: DeadlineIssue[]): void {
       continue;
     }
     if (comps.length === 0) continue;
-    const primary = comps.find((c) => c.start === d) ?? comps[0]!;
     // 约定期限不强求顺延（民法典第二百零四条）：没写“顺延”的，名义末日也算对上
     const lenient = !statutory && !(/顺延/.test(cells.join("｜")) && !/不顺延/.test(cells.join("｜")));
     const accepted = (c: Computed): string[] => (lenient && c.nominal ? [c.deadline, c.nominal] : [c.deadline]);
@@ -543,7 +556,8 @@ function checkRow(ctx: RowCtx, out: DeadlineIssue[]): void {
         where,
         text: segment === dCell ? text : clip(oneLine(`${label}｜${segment}`), 80),
         problem: `写的是 ${w}，按起算日 ${c.start}、期间 ${c.label}${c.label.endsWith("）") ? "" : " "}复算是 ${c.deadline}${ext}${alts}${pending}`,
-        fix: `届满日改为 ${c.deadline}：用 calc.deadline 以起算日 ${c.start}、期间 ${c.label} 重算，计算过程与提醒里的日子一并改正；如果是起算事实或期间写错了，先改正再重算，三处保持一致`,
+        fix: `届满日改为 ${c.deadline}，计算过程与提醒里的日子一并改正；如果是起算事实或期间写错了，先改正再重算，三处保持一致`,
+        how: `用 calc.deadline 以起算日 ${c.start}、期间 ${c.label} 重算`,
         must: sure,
       });
     };
@@ -569,6 +583,36 @@ function checkRow(ctx: RowCtx, out: DeadlineIssue[]): void {
 }
 
 /** 对一组文书与表格做期限复算。纯函数；读不懂的行跳过。 */
+/** “2026年11月15日……该日为工作日，无需顺延”：那天是周日（V56 真实任务）。写了周几、是不是工作日的，都和日历对一遍。 */
+function checkWeekday(doc: AmountDoc, out: DeadlineIssue[]): void {
+  const parts = [...(doc.paragraphs ?? []).map((p) => ({ where: p.where, text: p.text })), ...(doc.rows ?? []).flatMap((r) => r.cells.map((c) => ({ where: r.where, text: String(c ?? "") })))];
+  const DATE = /(\d{4})\s*[年-]\s*(\d{1,2})\s*[月-]\s*(\d{1,2})\s*日?/g;
+  for (const p of parts) {
+    for (const m of p.text.matchAll(DATE)) {
+      const iso = `${m[1]}-${m[2]!.padStart(2, "0")}-${m[3]!.padStart(2, "0")}`;
+      if (Number.isNaN(Date.parse(iso)) || new Date(iso).toISOString().slice(0, 10) !== iso) continue;
+      // 只看这个日期后面、下一个日期之前的几个字
+      const after = p.text.slice(m.index! + m[0].length, m.index! + m[0].length + 40).split(/\d{4}\s*[年-]|\d{1,2}\s*月|[。；\n]/)[0]!;
+      const named = /^[^一-龥]{0,2}(?:该日|当日|当天)?(?:为|是|系|即)?\s*[（(]?\s*(?:周|星期)([一二三四五六日天])/.exec(after);
+      const kind = /(?:该日|当日|当天|末日|届满日|，|^)\s*(?:为|是|系|属于?)(法定)?(工作日|休息日|周末|节假日|休假日)/.exec(after);
+      const day = new Date(`${iso}T00:00:00Z`).getUTCDay();
+      const st = dayStatus(iso);
+      const real = `${iso} 是${WEEKDAY[day]}${st.kind === "holiday" && st.name ? `（${st.name}假期）` : st.kind === "adjusted_workday" ? "，调休上班" : ""}`;
+      const wrong = named ? "日一二三四五六".indexOf(named[1]!.replace("天", "日")) !== day : kind ? (kind[2] === "工作日" ? st.kind === "weekend" || st.kind === "holiday" : st.kind === "adjusted_workday" || (st.kind === "workday" && st.covered)) : false;
+      if (!wrong) continue;
+      out.push({
+        key: `deadline-weekday|${doc.filename}|${iso}|${(named ?? kind)![0]}`,
+        filename: doc.filename,
+        where: p.where,
+        text: clip(oneLine(p.text.slice(Math.max(0, m.index! - 20), m.index! + m[0].length + after.length)), 80),
+        problem: `“${clip(oneLine(m[0] + after), 40)}”与日历不符：${real}`,
+        fix: "按日历改；期间末日遇休息日、法定节假日的，顺延到之后第一个工作日，后面据此写的日期一起改（用期限工具重算）",
+        must: true,
+      });
+    }
+  }
+}
+
 export function checkDeadlines(docs: AmountDoc[]): DeadlineIssue[] {
   const out: DeadlineIssue[] = [];
   for (const doc of docs) {
@@ -591,6 +635,7 @@ export function checkDeadlines(docs: AmountDoc[]): DeadlineIssue[] {
       prevBasisFilled = roles.basis.length > 0 ? roles.basis.some((i) => !EMPTY_BASIS.test(cells[i] ?? "")) : null;
     }
   }
+  for (const doc of docs) checkWeekday(doc, out);
   const seen = new Set<string>();
   return out.filter((i) => (seen.has(i.key) ? false : (seen.add(i.key), true)));
 }
@@ -603,19 +648,4 @@ export function runDeadlineIssues(deps: { db: KernelDb; blobs: BlobStore }, runI
   } catch {
     return [];
   }
-}
-
-/** 期限复算结果写成复核意见（接在模型意见之后编号；依据一栏与金额勾稽同为 MACHINE_BASIS，回看时由内核重跑）。纯函数。 */
-export function deadlineFindings(issues: readonly DeadlineIssue[], startNo: number): (ReviewFinding & { machine_key: string })[] {
-  const ordered = [...issues].sort((a, b) => Number(b.must) - Number(a.must));
-  return ordered.slice(0, MACHINE_FINDINGS_MAX).map((i, k) => ({
-    no: startNo + k,
-    where: `《${i.filename}》${i.where}`,
-    problem: i.problem,
-    basis: MACHINE_BASIS,
-    fix: i.fix,
-    must: i.must,
-    level: i.must ? ("must" as const) : ("recheck" as const),
-    machine_key: i.key,
-  }));
 }

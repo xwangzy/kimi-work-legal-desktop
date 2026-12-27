@@ -10,15 +10,18 @@
     "./ledger-signer": "./src/ledger-signer.ts"
   },
   "dependencies": {
+    "@dagrejs/dagre": "3.1.5",
     "@zr-legal/at-rest": "*",
     "@zr-legal/docx-engine": "*",
     "@zr-legal/egress-gate": "*",
     "@zr-legal/firm-trust": "*",
     "@zr-legal/host-policy": "*",
+    "@zr-legal/office": "*",
     "@zr-legal/research-contract": "*",
     "@zr-legal/safe-log": "*",
     "@zr-legal/seat-token": "*",
     "@zr-legal/tokenizer": "*",
-    "better-sqlite3-multiple-ciphers": "13.0.3"
+    "better-sqlite3-multiple-ciphers": "13.0.3",
+    "yaml": "2.9.1"
   }
 }

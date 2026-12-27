@@ -44,6 +44,13 @@ test("问答档任务：端点独立拒绝写类工具，读类照常；不留 o
     assert.equal(r.result?.isError, true, `${name} 应被拒绝：${JSON.stringify(r)}`);
     assert.match(r.result.content[0].text, /未授予副作用类别 write_draft/);
   }
+  // 纯计算照样能用：带了标题也只算、不写表（V56 第七轮界面评审 R7）
+  const calc = await call("calc.ledger", { title: "计算明细", scenarios: [{ name: "违约金", as_of: "2026-06-30", rate: { kind: "daily", per_10k: 5 }, debts: [{ label: "货款", amount_yuan: 100000, due_date: "2026-01-01" }] }] });
+  assert.ok(!/未授予副作用类别|chat_read_only/.test(JSON.stringify(calc)), JSON.stringify(calc).slice(0, 400));
+  assert.equal(calc.result?.isError, false, JSON.stringify(calc).slice(0, 600));
+  assert.ok(!JSON.stringify(calc).includes("workbook"), "问答档不出 Excel");
+  assert.equal(tk.kernel.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM artifact_versions WHERE run_id = ?`, [live.rid])!.n, 0, "没有成果文件");
+  tk.kernel.db.run(`DELETE FROM tool_operations WHERE run_id = ? AND tool = 'calc.ledger'`, [live.rid]);
   const ops = tk.kernel.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM tool_operations WHERE run_id = ? AND tool <> 'materials.list'`, [live.rid])!.n;
   assert.equal(ops, 0, "被拒绝的写类调用不留 outbox 行");
   assert.equal(tk.kernel.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM risk_cards WHERE run_id = ?`, [live.rid])!.n, 0);

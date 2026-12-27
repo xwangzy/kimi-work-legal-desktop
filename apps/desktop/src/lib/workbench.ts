@@ -41,7 +41,7 @@ export function agreementParts(p: { stance?: string | null; method?: string | nu
   if (p.stance) out.push(`我方：${p.stance}`);
   // 第 27 批（评审 U3-06）：写“方法”不写“审查要点”——“审查要点”在事项里指客户的审查标准，同词两义会让律师以为已按客户标准审过；
   // 版本号不上屏（工作台协议条的悬停提示里有完整写法）
-  if (p.method) out.push(`方法：${p.method.replace(/\s*v\d+(\.\d+)*$/, "")}`);
+  if (p.method) out.push(`技能：${p.method.replace(/\s*v\d+(\.\d+)*$/, "")}`);
   if (p.jurisdiction) out.push(p.jurisdiction);
   if (typeof p.total === "number" && p.total > 0) out.push(`已处理 ${p.decided ?? 0}/${p.total}`);
   return out;
@@ -49,7 +49,7 @@ export function agreementParts(p: { stance?: string | null; method?: string | nu
 
 /**
  * 批量接受的边界（v9.4 第 20 批，C1 §2.2 第 5 条；与内核 review-cards.ts batchEligible 同一判定）：
- * 只对“提示”级和前后不一致类开放；重大、必须修改、缺失、需客户决定、没有建议文本的不进批量。
+ * 只对“提示”级和前后不一致类开放；重大、必须改、缺失、需客户决定、没有建议文本的不进批量。
  */
 export function batchEligible(c: { status: string; suggestion?: string | null; kind?: string | null; needs_client_decision?: boolean | number | null; nature?: string | null; severity: string }): boolean {
   if (c.status !== "proposed" || !(c.suggestion ?? "").trim()) return false;
@@ -69,4 +69,11 @@ export function restoreOursText(curText: string, baseText: string, anchor: strin
   if (!baseText.startsWith(prefix) || !baseText.endsWith(suffix) || baseText.length < prefix.length + suffix.length) return null;
   const mid = baseText.slice(prefix.length, baseText.length - suffix.length);
   return mid.trim() ? mid : null;
+}
+
+/** 收起的卡片只写短标题：去掉【权利义务】这类前缀，取第一个冒号或句号之前的话（V57 界面评审 16）。 */
+export function shortIssue(text: string): string {
+  const t = text.trim().replace(/^【[^】]{1,12}】\s*/, "");
+  const at = t.search(/[：。；]/);
+  return at >= 6 ? t.slice(0, at) : t;
 }

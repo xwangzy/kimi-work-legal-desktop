@@ -4,7 +4,7 @@
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { docApi, type DiffView, type DocPage, type MergeSide, type Take } from "../api-doc.ts";
-import { ago, lossText, openConflicts } from "../lib/doc-page.ts";
+import { ago, lossText, openConflicts, sideNames } from "../lib/doc-page.ts";
 import { Conflicts } from "./DocConflicts.tsx";
 import { DiffRows } from "./DocCompare.tsx";
 import { LoadError, WaitBlock } from "./Loading.tsx";
@@ -49,7 +49,9 @@ export function DocMerge({ page, onClose, onDone }: { page: DocPage; onClose: ()
   const auto = (others ?? []).reduce((s, o) => s + o.counts.theirs, 0);
   const todo = (others ?? []).reduce((s, o) => s + o.todo, 0);
   const next = page.versions.length + 1;
-  const whoOf = (id: string): string => (id === page.artifact_version_id ? "我" : (others?.find((o) => o.artifact_version_id === id)?.by_name ?? "同事"));
+  const called = sideNames([page.artifact_version_id, ...(others ?? []).map((o) => o.artifact_version_id)], page.versions, page.names, page.me);
+  const whoOf = (id: string): string => called.get(id) ?? "同事";
+  const mine = whoOf(page.artifact_version_id);
   const go = async (what: string, job: () => Promise<{ artifact_version_id: string }>, note: (r: any) => string): Promise<void> => {
     setBusy(what);
     setFail("");
@@ -62,13 +64,13 @@ export function DocMerge({ page, onClose, onDone }: { page: DocPage; onClose: ()
       setBusy("");
     }
   };
-  const names = [...new Set((others ?? []).map((o) => o.by_name))].join("、");
-  const base = page.versions.find((v) => v.artifact_version_id === me?.baseline_id);
+  const names = [...new Set((others ?? []).map((o) => whoOf(o.artifact_version_id)))].join("、");
+  const base = page.versions.find((v) => v.artifact_version_id === others?.[0]?.base_id);
   const loser = choose ? [page.artifact_version_id, ...(others ?? []).map((o) => o.artifact_version_id)].filter((x) => x !== choose) : [];
   return (
     <div className="doc-sub-page">
       <div className="doc-sub-head">
-        <h2 className="section-title">合并两人的修改</h2>
+        <h2 className="section-title">合并两版修改</h2>
         {base && <span className="muted">共同的上一版：第 {base.version} 版</span>}
         <span className="doc-sub-acts">
           <button type="button" className="btn-ghost" disabled={!!busy} onClick={onClose}>
@@ -77,8 +79,8 @@ export function DocMerge({ page, onClose, onDone }: { page: DocPage; onClose: ()
         </span>
       </div>
       <div className="doc-sub-body">
-        {err && <LoadError what="两人的修改" message={err} onRetry={() => setN((x) => x + 1)} />}
-        {!others && !err && <WaitBlock title="正在比对两人的修改…" variant="inline" />}
+        {err && <LoadError what="两版修改" message={err} onRetry={() => setN((x) => x + 1)} />}
+        {!others && !err && <WaitBlock title="正在比对两版修改…" variant="inline" />}
         {others && others.length === 0 && <p className="doc-empty">现在没有要合并的版本，可能已经有人合并过了。</p>}
         {others && others.length > 0 && (
           <>
@@ -88,7 +90,9 @@ export function DocMerge({ page, onClose, onDone }: { page: DocPage; onClose: ()
                   只有{names}改过的 {auto} 段：会放进来，改动标成{names}的，回到稿子里逐处接受或拒绝。
                 </li>
               )}
-              <li>只有我改过的段：保留我的。</li>
+              <li>
+                只有{mine}改过的段：保留{mine}的。
+              </li>
               {conflicts.length > 0 ? <li>同一段都改过的 {conflicts.length} 段：下面逐段选。</li> : <li>没有同一段都改过的，可以直接合并。</li>}
               {more > 0 && <li>另外还有 {more} 版没合：一次合一版，这一版合完会接着提示。</li>}
               {todo > 0 && <li className="doc-warn">有 {todo} 处没法自动放进来，合并后会变成 {todo} 条意见，请手工改。</li>}
@@ -101,9 +105,9 @@ export function DocMerge({ page, onClose, onDone }: { page: DocPage; onClose: ()
               return (
                 <details key={o.artifact_version_id} className="doc-more">
                   <summary>
-                    看{o.by_name}单独改的 {rows.length} 段
+                    看{whoOf(o.artifact_version_id)}单独改的 {rows.length} 段
                   </summary>
-                  <DiffRows rows={rows} tone="member" />
+                  <DiffRows rows={rows} />
                 </details>
               );
             })}
@@ -111,7 +115,7 @@ export function DocMerge({ page, onClose, onDone }: { page: DocPage; onClose: ()
               o.conflicts.length === 0 ? null : (
                 <section key={o.artifact_version_id}>
                   <h2 className="doc-h">
-                    和{o.by_name}都改过的 <span>{o.conflicts.length} 段</span>
+                    和{whoOf(o.artifact_version_id)}都改过的 <span>{o.conflicts.length} 段</span>
                   </h2>
                   <Conflicts
                     items={o.conflicts}
@@ -119,7 +123,7 @@ export function DocMerge({ page, onClose, onDone }: { page: DocPage; onClose: ()
                     where={(c) => ((no) => (no ? `第 ${no} 段` : "原来的一段"))(c.block === null ? null : page.blocks[c.block]?.no)}
                     picked={picked}
                     onPick={(id, t) => setPicked((p) => ({ ...p, [id]: t }))}
-                    labels={{ base: "共同的上一版", theirs: o.by_name, mine: "我", useTheirs: `用${o.by_name}的` }}
+                    labels={{ base: "共同的上一版", theirs: whoOf(o.artifact_version_id), mine, useTheirs: `用${whoOf(o.artifact_version_id)}的` }}
                   />
                 </section>
               ),

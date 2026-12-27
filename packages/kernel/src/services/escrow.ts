@@ -16,7 +16,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync }
 import { createHash, createPublicKey, randomBytes } from "node:crypto";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { b64urlDecode, combineFirmShares, combineRecoveryPrivateKey, decodeFirmShare, encodeFirmShare, generateRecoveryEscrow, shareFromText, shareToText, recoveryPrivateHash, splitRecoveryPrivateKey } from "@zr-legal/keys";
-import { DomainError, FaultCode, notFound, validation } from "@zr-legal/domain";
+import { DomainError, FaultCode, notFound, validation, sha256Hex } from "@zr-legal/domain";
 import type { KernelDb } from "../db.ts";
 import { readSecretFile, writeRecoveryShares } from "../devices.ts";
 import { writeExportFile } from "./export-file.ts";
@@ -70,10 +70,9 @@ export interface ReceiptLine {
   at: string;
 }
 
-const sha = (s: string | Uint8Array): string => createHash("sha256").update(s).digest("hex");
 const pubOf = (privateKeyPem: string): string => createPublicKey(privateKeyPem).export({ format: "pem", type: "spki" }).toString();
 /** 公钥指纹：念着核对用（16 位，四位一组）。 */
-export const escrowFingerprint = (pem: string): string => sha(pem.trim()).slice(0, 16).toUpperCase().match(/.{4}/g)!.join(" ");
+export const escrowFingerprint = (pem: string): string => sha256Hex(pem.trim()).slice(0, 16).toUpperCase().match(/.{4}/g)!.join(" ");
 export const sharesDirOf = (keysDir: string): string => join(keysDir, "recovery-shares");
 export const localShareFiles = (keysDir: string): string[] => {
   try {
@@ -217,7 +216,7 @@ export class EscrowService {
       db.run(
         `INSERT INTO escrow_distribution (tenant_id, private_hash, recovery_pub_sha256, total, threshold, started_at) VALUES (?,?,?,?,?,?)
          ON CONFLICT(tenant_id) DO UPDATE SET private_hash = excluded.private_hash, recovery_pub_sha256 = excluded.recovery_pub_sha256, started_at = excluded.started_at, verified_at = NULL, deleted_at = NULL, receipt_json = NULL`,
-        [tenantId, local[0]!.privateKeyHash, sha(firm.recoveryPublicKeyPem), SHARE_TOTAL, SHARE_THRESHOLD, this.iso()],
+        [tenantId, local[0]!.privateKeyHash, sha256Hex(firm.recoveryPublicKeyPem), SHARE_TOTAL, SHARE_THRESHOLD, this.iso()],
       );
       db.run(`DELETE FROM escrow_share_custody WHERE tenant_id = ?`, [tenantId]);
     });
@@ -288,7 +287,7 @@ export class EscrowService {
     } finally {
       enc.fill(0);
     }
-    const digest = sha(text);
+    const digest = sha256Hex(text);
     this.d.db.tx(() => {
       this.d.db.run(
         `INSERT INTO escrow_share_custody (tenant_id, share_no, holder, medium, share_sha256, exported_at) VALUES (?,?,?,?,?,?)
@@ -370,7 +369,7 @@ export class EscrowService {
       throw validation(`第 ${x} 份还没有在这一轮写出过：请读刚写好的 U 盘`, { reason: "share_not_exported" });
     }
     if (this.held.size < SHARE_THRESHOLD) return { ok: true, verified: false, share_no: x, read: this.held.size, need: SHARE_THRESHOLD - this.held.size };
-    const good = !!privateKeyPem && sha(pubOf(privateKeyPem)) === r.recovery_pub_sha256 && pubOf(privateKeyPem).trim() === this.d.firm.recoveryPublicKeyPem.trim();
+    const good = !!privateKeyPem && sha256Hex(pubOf(privateKeyPem)) === r.recovery_pub_sha256 && pubOf(privateKeyPem).trim() === this.d.firm.recoveryPublicKeyPem.trim();
     const nos = [...this.held.keys()].sort();
     this.clear();
     if (!good) {
@@ -512,7 +511,7 @@ export class EscrowService {
       db.run(
         `INSERT INTO escrow_distribution (tenant_id, private_hash, recovery_pub_sha256, total, threshold, started_at, verified_at, deleted_at) VALUES (?,?,?,?,?,?,?,?)
          ON CONFLICT(tenant_id) DO UPDATE SET recovery_pub_sha256 = excluded.recovery_pub_sha256, verified_at = excluded.verified_at, deleted_at = excluded.deleted_at`,
-        [tenantId, "", sha(pem), SHARE_TOTAL, SHARE_THRESHOLD, at, how === "shares" ? at : null, at],
+        [tenantId, "", sha256Hex(pem), SHARE_TOTAL, SHARE_THRESHOLD, at, how === "shares" ? at : null, at],
       );
       const w = fresh ? this.d.rewrap(pem) : { done: 0, skipped: 0 };
       this.d.audit("recovery.escrow_key_adopted", tenantId, { how, fingerprint: escrowFingerprint(pem), ...w });

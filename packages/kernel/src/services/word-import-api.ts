@@ -5,9 +5,11 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { DomainError, validation } from "@zr-legal/domain";
+import { docxHeaderFooterTexts } from "./parser.ts";
+import { refuseClassified } from "./classified-marking.ts";
 import type { ConflictChoice } from "@zr-legal/docx-engine";
 import type { Identity } from "../identity.ts";
-import { commitDraft, draftOf, lineageVersions, type ArtRow } from "./doc-page.ts";
+import { assertWritten, commitDraft, draftOf, lineageVersions, type ArtRow } from "./doc-page.ts";
 import type { DocPageApiDeps } from "./doc-page-api.ts";
 import { cancelImport, importOf, importView, importWord, isHeldArtifact, looksLikeArtifact, mergePreview, mergeVersions, setImport, shareHeld, stageImport, type ImportDeps, type ImportOptions, type Who } from "./word-import.ts";
 
@@ -74,9 +76,12 @@ export function createWordImportApi(d: DocPageApiDeps & { requireMatterAccess: (
       const a = art(p, id);
       const deps = depsOf(id);
       const f = fileParam(p);
+      // 改回来的 Word 与导入材料同一口径：带国家秘密标志的不收、不留副本（V57 隐私复评第二轮 C1）
+      refuseClassified("这份文件", { filename: f.filename, text: "", headerFooter: docxHeaderFooterTexts(f.filename, "", f.bytes) }, (level, where) => d.audit(id, "ai.classified_refused", a.artifact_version_id, `${level}:${where}`));
       return deps.db.tx(() => {
         const latest = lineageVersions(deps, a).at(-1)?.artifact_version_id ?? a.artifact_version_id;
         const mine = draftOf(deps, latest, id.userId);
+        assertWritten(deps, a);
         if (mine?.running) throw new DomainError("conflict", "AI 正在改这份文书：等它改完，或先停止，再导入", 409, { reason: "running" });
         const saved = mine ? commitDraft(deps, latest, id.userId) : null;
         const r = stageImport(deps, saved?.art ?? a, id.userId, { ...f, external: p?.external === true, ...(p?.base_version_id ? { baseId: String(p.base_version_id) } : {}) });
@@ -129,7 +134,7 @@ export function createWordImportApi(d: DocPageApiDeps & { requireMatterAccess: (
       const a = art(p, id);
       const deps = depsOf(id);
       const list = mergePreview(deps, a.artifact_version_id);
-      return { more: list[0]?.more ?? 0, others: list.map(({ other, plan }) => ({ artifact_version_id: other.artifact_version_id, by: other.created_by, by_name: d.nameOf(other.created_by, id.tenantId) ?? "同事", changes: plan.changes, counts: plan.counts, conflicts: plan.conflicts, todo: plan.look.filter((l) => l.todo).length })) };
+      return { more: list[0]?.more ?? 0, others: list.map(({ other, plan, baseId }) => ({ artifact_version_id: other.artifact_version_id, base_id: baseId, by: other.created_by, by_name: d.nameOf(other.created_by, id.tenantId) ?? "同事", changes: plan.changes, counts: plan.counts, conflicts: plan.conflicts, todo: plan.look.filter((l) => l.todo).length })) };
     },
     "versions.merge": (p, id) => {
       const a = art(p, id);

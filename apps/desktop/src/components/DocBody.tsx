@@ -5,7 +5,7 @@
  */
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import type { DocBlock, DocChange } from "../api-doc.ts";
-import { atEdge, caretOffset, hitsLocked, paint, setCaret, textOf } from "../lib/doc-dom.ts";
+import { atEdge, caretOffset, hitsLocked, paint, selectHole, setCaret, textOf } from "../lib/doc-dom.ts";
 import { authorLabel, changeText, editBlock, isRemoved, isVisible, othersIn, piecesOf, secondsText } from "../lib/doc-page.ts";
 
 export interface BodyApi {
@@ -40,7 +40,7 @@ export interface Mode {
   marks: boolean;
   mine: boolean;
   /** 光标放下时落在哪 */
-  caret: MutableRefObject<{ key: string; at: number | "end" | { x: number; y: number } } | null>;
+  caret: MutableRefObject<{ key: string; at: number | "end" | { x: number; y: number } | { hole: number } } | null>;
 }
 
 interface ParaProps {
@@ -117,7 +117,8 @@ const Para = memo(function Para(p: ParaProps) {
       p.caret.current = null;
       d.focus({ preventScroll: typeof c.at === "object" });
       if (!edit) return;
-      if (typeof c.at === "object") {
+      if (typeof c.at === "object" && "hole" in c.at) selectHole(d, c.at.hole);
+      else if (typeof c.at === "object") {
         const r = document.caretRangeFromPoint?.(c.at.x, c.at.y);
         if (r && d.contains(r.startContainer)) {
           const s = window.getSelection();
@@ -183,12 +184,13 @@ const Para = memo(function Para(p: ParaProps) {
           onClick={(e) => {
             const s = window.getSelection();
             const t = e.target as HTMLElement;
-            if (t.closest("[data-hole]") && !p.active) return api.current.hole();
+            const hole = p.active ? null : t.closest<HTMLElement>("[data-hole]");
+            if (hole?.dataset.hole === "issue") return api.current.hole();
             const c = t.closest<HTMLElement>("[data-c]")?.dataset.c;
             if (s && !s.isCollapsed) return;
             if (c) api.current.pickChange(c);
             if (!p.active) {
-              p.caret.current = { key: b.key, at: { x: e.clientX, y: e.clientY } };
+              p.caret.current = { key: b.key, at: hole ? { hole: [...el.current!.querySelectorAll("[data-hole]")].indexOf(hole) } : { x: e.clientX, y: e.clientY } };
               api.current.current(b.key);
             }
           }}
@@ -310,7 +312,7 @@ const Para = memo(function Para(p: ParaProps) {
           ))}
           {others.length > 1 && (
             <div className="doc-row doc-row-all">
-              {others.every((c) => c.origin === "member") && (
+              {(others.every((c) => c.origin === "member") || others.every((c) => c.origin === "ai")) && (
                 <button type="button" className="btn-ghost btn-sm" onClick={() => api.current.resolve(others.map((c) => c.id), "accept")}>
                   本段全部接受
                 </button>
@@ -436,6 +438,8 @@ export function unitsOf(blocks: readonly DocBlock[]): Unit[] {
 }
 
 export interface BodyProps {
+  /** 放弃没存上的字之后加一：每一段按存下来的重画 */
+  epoch?: number;
   blocks: DocBlock[];
   names: Record<string, string>;
   current: string | null;
@@ -461,7 +465,7 @@ export function DocBody(p: BodyProps): ReactNode {
   const firstKey = p.blocks.find((b) => b.no !== null)?.key;
   const para = (b: DocBlock): ReactNode => (
     <Para
-      key={b.key}
+      key={`${p.epoch ?? 0}:${b.key}`}
       b={b}
       active={p.current === b.key}
       inTarget={p.target.includes(b.key)}

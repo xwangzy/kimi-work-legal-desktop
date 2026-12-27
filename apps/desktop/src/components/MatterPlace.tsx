@@ -1,34 +1,34 @@
 /**
  * “放进哪个事项？”（第 72 批，D-301 / A2 §2.4 方案 A）：首页没选事项时按发送，在托盘的事项芯片处弹出。
- * - 上面列近期事项，点一个即归属并接着发起这条任务；
- * - 下面“新建事项「<按描述预填的名称>」”，展开是精简表单（名称、我方立场、处理方式三项），“建好并发起”；“更多设置”进完整弹窗；
+ * - 上面列事项（与首页选事项同一份列表，事项多了能搜），点一个即归属并接着发起这条任务；
+ * - 下面“新建事项「<按描述预填的名称>」”，展开是精简表单（名称、我方立场、处理方式三项），“建好，接着办”；“更多设置”进完整弹窗；
  * - 零事项的新用户直接展开新建表单；
  * - Esc、点外面或“取消”关闭：任务描述原样留在输入框里，不发起。
  * 任务仍必须归属事项（材料、授权、处理方式、成果都挂在事项下，D-203 / D-216）——这里只是把“发送前的拦截提示”变成“发送时的一步确认”。
  * 第 73 批（D-307、D-310）：团队空间里精简表单在“怎么处理”之后多一行“谁能看到”（与完整弹窗同一组件）；近期事项里团队共享的副标题前缀“团队共享 · ”。
  */
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import type { Matter } from "../api.ts";
 import { Icon } from "./Icons.tsx";
+import { MatterList } from "./MatterMenu.tsx";
 import { Select } from "./Select.tsx";
 import { LEVELS, quickCreateMatter, STANCE_GROUPS, STANCE_OPTIONS, useMatterScope } from "./NewMatter.tsx";
-import { MatterMarkBadge, ScopeField } from "./TeamMatter.tsx";
-import { useWorkspace } from "./WorkspaceSwitch.tsx";
+import { ScopeField } from "./TeamMatter.tsx";
 import { EscrowGo } from "./EscrowPanel.tsx";
 import { isEscrowNotReady } from "../lib/trust.ts";
-import { createErrorText, markPrefix, matterMark, type CollabScope } from "../lib/team-matters.ts";
-import { stanceLabel } from "../lib/labels.ts";
-import { suggestMatterTitle, suggestStance } from "../lib/matter-place.ts";
+import { createErrorText, type CollabScope } from "../lib/team-matters.ts";
+import { onListKey, useListFocus } from "../lib/list-keys.ts";
+import { readUiZoom } from "../lib/ui-prefs.ts";
+import { modalTab } from "../lib/modal-focus.ts";
+import { mentions, suggestMatterTitle, suggestStance } from "../lib/matter-place.ts";
 import type { ShareBasisDraft } from "../lib/share-basis.ts";
 
 // 用时再取（第 79 批）：NewMatter → MatterSetup → App → Home → Composer → 本文件 → NewMatter 成环，
 // 模块顶层读 STANCE_GROUPS 在先求值 NewMatter 的顺序下会在初始化前被读、整个界面白屏（开发服务器热更新后实测）
 const stances = (): string[] => STANCE_GROUPS.flatMap(([, list]) => list);
-const RECENT_LIMIT = 6;
-
 /**
  * 第 72 批第二轮（设计评分 C2 必改 1、5）：浮层固定定位、完整显示在视口内——事项芯片下方放得下就放下方，放不下翻到上方，
- * 上下都放不下（如 1440×900 且上手清单展开、页面已滚动）改为窗口居中；表单区限高内滚，底部“取消 / 建好并发起”吸底常驻；
+ * 上下都放不下（如 1440×900 且上手清单展开、页面已滚动）改为窗口居中；表单区限高内滚，底部“取消 / 建好，接着办”吸底常驻；
  * 背后一层淡遮罩（点遮罩 = 取消），不露半截字。
  */
 function usePlacement(anchor: HTMLElement | null | undefined, deps: unknown[], lockKey: unknown): [RefObject<HTMLDivElement | null>, CSSProperties] {
@@ -41,12 +41,15 @@ function usePlacement(anchor: HTMLElement | null | undefined, deps: unknown[], l
     const place = () => {
       const el = ref.current;
       if (!el) return;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
+      // 字号调大时整个界面按比例放大（zoom）：窗口与锚点的尺寸先换算成放大前的，再写进 top / left
+      const z = readUiZoom();
+      const vw = window.innerWidth / z;
+      const vh = window.innerHeight / z;
       const m = 16;
       const w = Math.min(440, vw - 2 * m);
       const h = Math.min(el.scrollHeight, vh - 2 * m);
-      const r = anchor?.getBoundingClientRect() ?? null;
+      const box = anchor?.getBoundingClientRect() ?? null;
+      const r = box && { left: box.left / z, top: box.top / z, bottom: box.bottom / z };
       let left = r ? Math.min(Math.max(m, r.left), vw - w - m) : (vw - w) / 2;
       let top: number;
       if (r && vh - r.bottom - 8 - m >= h) top = r.bottom + 8;
@@ -80,7 +83,7 @@ function usePlacement(anchor: HTMLElement | null | undefined, deps: unknown[], l
   return [ref, pos];
 }
 
-export function MatterPlace({ matters, goal, onPlace, onMore, onCancel, anchor }: {
+export function MatterPlace({ matters, goal, onPlace, onMore, onCancel, onAsk, anchor }: {
   matters: Matter[];
   goal: string;
   /** 事项芯片（浮层锚点）。 */
@@ -90,13 +93,15 @@ export function MatterPlace({ matters, goal, onPlace, onMore, onCancel, anchor }
   /** “更多设置”：带着已填的三项（第 73 批：连同“谁能看到”与选的同事）打开完整的新建事项弹窗（建好后同样接着发起）。 */
   onMore: (initial: { title: string; stance: string; confidentiality: string; scope?: CollabScope; members?: string[]; basis?: ShareBasisDraft }) => void;
   onCancel: () => void;
+  /** “不放进事项，直接问”：带着这句话去问答（没带文件时才给）。 */
+  onAsk?: () => void;
 }) {
   const [creating, setCreating] = useState(matters.length === 0);
   const [title, setTitle] = useState(() => suggestMatterTitle(goal, stances()));
-  const [stance, setStance] = useState(() => suggestStance(goal, stances()) ?? "");
+  const [guess] = useState(() => suggestStance(goal, stances()) ?? "");
+  const [stance, setStance] = useState(guess);
   const [level, setLevel] = useState("normal");
   const sc = useMatterScope(level);
-  const kind = useWorkspace().kind;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [escrowBlocked, setEscrowBlocked] = useState(false);
@@ -120,31 +125,42 @@ export function MatterPlace({ matters, goal, onPlace, onMore, onCancel, anchor }
     }
   };
   const levelHint = LEVELS.find((l) => l.v === level)?.hint;
+  // 话里没点到手头任何一件的当事人：多半是新案子，新建排第一，免得按一下回车就放进别的客户的事项
+  const hit = useMemo(() => matters.filter((m) => mentions(goal, m)), [matters, goal]);
+  const newFirst = hit.length === 0;
   const [ref, pos] = usePlacement(anchor, [creating, !!err, sc.scope, sc.picked.length, sc.avail.show], creating);
+  const newRow = (
+    <div className={`place-foot${newFirst ? " place-first" : ""}`}>
+      <button type="button" className="menu-item menu-new place-new" onClick={() => setCreating(true)}>
+        <span className="menu-label"><Icon.plus /> 新建事项{title ? <span className="place-new-name">「{title}」</span> : null}</span>
+      </button>
+    </div>
+  );
+  useListFocus(!creating, ref);
+  // 定位好之前浮层是隐藏的，autoFocus 不生效（V56 第六轮界面评审 Q10：光标留在被盖住的输入框里）：放好了再把光标放进第一格
+  const placed = pos.visibility !== "hidden";
+  const nameBox = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (placed && creating) nameBox.current?.focus();
+  }, [placed, creating]);
   return (
     <>
       <div className="place-mask" aria-hidden="true" onMouseDown={() => !busy && onCancel()} />
-      <div ref={ref} style={pos} className="popover composer-menu place-pop" role="dialog" aria-modal="true" aria-label="放进哪个事项" data-place={creating ? "create" : "pick"}>
+      <div ref={ref} style={pos} className="popover composer-menu place-pop" role="dialog" aria-modal="true" aria-label="放进哪个事项" data-place={creating ? "create" : "pick"} onKeyDown={(e) => (creating ? undefined : onListKey(e), modalTab(e, true, ref.current, document.activeElement))}>
         <div className="place-head">
-          <div className="place-title">{creating && matters.length === 0 ? "先建一个事项，再发起" : "放进哪个事项？"}</div>
-          <div className="place-sub">材料、客户授权与成果都放在事项里{creating ? "；建好就接着发起这条任务" : "；选好就接着发起"}</div>
+          <div className="place-title">{creating && matters.length === 0 ? "先建一个事项" : "放进哪个事项？"}</div>
+          <div className="place-sub">材料、客户授权与成果都放在事项里{creating ? "；建好就接着办刚才这件事" : "；选好就接着办"}</div>
+          {onAsk && (
+            <button type="button" className="btn-link place-ask" onClick={onAsk}>
+              只是问一句、算个数？不放进事项，直接问
+            </button>
+          )}
         </div>
         {!creating ? (
           <>
-            <div className="place-scroll place-list">
-              {matters.slice(0, RECENT_LIMIT).map((m) => (
-                <button key={m.matter_id} type="button" className="menu-item" onClick={() => onPlace(m, false)}>
-                  <span className="menu-label"><Icon.folder /> {m.title}<MatterMarkBadge mark={matterMark(m, kind)} /></span>
-                  {/* 第 73 批：团队共享的事项先说一句（发起前知道材料会到同事电脑上） */}
-                  <span className="menu-desc">{markPrefix([m.client_name, m.counterparty].filter(Boolean).join(" / ") || `我方：${stanceLabel(m.stance)}`, matterMark(m, kind))}</span>
-                </button>
-              ))}
-            </div>
-            <div className="place-foot">
-              <button type="button" className="menu-item menu-new place-new" onClick={() => setCreating(true)}>
-                <span className="menu-label"><Icon.plus /> 新建事项{title ? <span className="place-new-name">「{title}」</span> : null}</span>
-              </button>
-            </div>
+            {newFirst && newRow}
+            <MatterList matters={matters} first={hit} focusSearch={false} onPick={(id) => onPlace(matters.find((m) => m.matter_id === id)!, false)} />
+            {!newFirst && newRow}
           </>
         ) : (
           <form
@@ -157,13 +173,20 @@ export function MatterPlace({ matters, goal, onPlace, onMore, onCancel, anchor }
             <div className="place-scroll place-fields">
               <label className="place-field">
                 <span className="place-k">事项名称</span>
-                <input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="例如：股权转让协议审查（受让方）" maxLength={80} />
+                <input ref={nameBox} className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="案件或项目名，例如：某某买卖合同纠纷" maxLength={80} onKeyDown={(e) => {
+                  // 还差立场时回车跳到那一栏，不是没反应
+                  if (e.key !== "Enter" || e.nativeEvent.isComposing || stance || !title.trim()) return;
+                  e.preventDefault();
+                  e.currentTarget.form?.querySelector<HTMLElement>('[aria-haspopup="listbox"]')?.focus();
+                }} />
               </label>
               <div className="place-field">
                 <span className="place-k">
-                  我方立场<span className="place-req">必填</span>
+                  我方立场<span className="ss-req" aria-label="必填">*</span>
                 </span>
                 <Select aria-label="我方立场（必填）" value={stance} placeholder="选择我方立场" onChange={setStance} options={STANCE_OPTIONS} />
+                {/* 替他猜的要说是猜的：立场管着起草方向和复核口径，填反了比空着更糟 */}
+                {guess !== "" && stance === guess && <span className="place-hint">从你的话里看出来的，不对就改</span>}
               </div>
               <div className="place-field" role="group" aria-label="怎么处理">
                 <span className="place-k">怎么处理</span>
@@ -183,11 +206,11 @@ export function MatterPlace({ matters, goal, onPlace, onMore, onCancel, anchor }
               <button type="button" className="btn-link" onClick={() => onMore({ title, stance, confidentiality: level, scope: sc.scope, members: sc.picked, basis: sc.basis })}>更多设置</button>
               <span className="spacer" />
               {/* 第三轮：主按钮为什么不能点，就在按钮旁说一句 */}
-              {!stance && !busy && <span className="place-need">选好我方立场后可发起</span>}
+              {!busy && (!title.trim() || !stance) && <span className="place-need">{!title.trim() ? "先写事项名称" : "还差我方立场"}</span>}
               {/* 第 74 批（D-324）：选了团队共享、还没选共享依据 */}
-              {stance && !busy && sc.basisNeed && <span className="place-need">{sc.basisNeed}</span>}
+              {title.trim() && stance && !busy && sc.basisNeed && <span className="place-need">{sc.basisNeed}</span>}
               <button type="button" className="btn-ghost btn-sm" onClick={() => (matters.length > 0 ? setCreating(false) : onCancel())}>{matters.length > 0 ? "返回" : "取消"}</button>
-              <button type="submit" className="btn-primary btn-sm" disabled={busy || !title.trim() || !stance || !!sc.basisNeed}>{busy ? "正在建…" : "建好并发起"}</button>
+              <button type="submit" className="btn-primary btn-sm" disabled={busy || !title.trim() || !stance || !!sc.basisNeed}>{busy ? "正在建…" : "建好，接着办"}</button>
             </div>
           </form>
         )}

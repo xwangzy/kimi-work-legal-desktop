@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
 
@@ -20,10 +20,9 @@ test("任务名：场景卡发起的用卡名；自由描述的用描述前 30 �
   assert.equal(runName({ goal: "一二三四五六七八九十一二三四五六七八九十一二", title: null }, 20), "一二三四五六七八九十一二三四五六七八九十…", "看板用 20 字");
 });
 
-test("任务名接到各处：执行页、侧栏“任务”分组（第 47 批接替首页“继续工作”）、看板、事项 AI 记录、搜索、发起时把卡名交给内核", () => {
+test("任务名接到各处：执行页、侧栏事项下面的任务、事项 AI 记录、搜索、发起时把卡名交给内核", () => {
   assert.match(read("../src/pages/RunView.tsx"), /function runTitle\(run: any\): string \{\s*return runName\(run\);/);
-  assert.match(read("../src/components/Sidebar.tsx"), /\{runName\(r\)\}[\s\S]{0,400}?r\.matter_title\}<\/span>\}\s*<\/button>/);
-  assert.match(read("../src/pages/Boards.tsx"), /\{runName\(r, 20\)\}/);
+  assert.match(read("../src/components/Sidebar.tsx"), /<span className="sidebar-link-text">\{taskName\(r\)\}<\/span>/);
   assert.match(read("../src/pages/Matter.tsx"), /r\.title \? r\.title :/);
   assert.match(read("../src/lib/search.ts"), /title: x\.title \? x\.title :/);
   assert.match(read("../src/components/RunSheet.tsx"), /\.\.\.\(p\.label \? \{ title: p\.label \} : \{\}\)/);
@@ -37,7 +36,7 @@ test("方法名：去掉“· 试用（通用辅助）”“（受限文书）�
   assert.equal(methodName("案情分析与诉讼策略（内部稿）"), "案情分析与诉讼策略（内部稿）");
   assert.equal(methodName("表格审阅（逐格带出处）· 试用"), "表格审阅（逐格带出处）");
   const { methodLine } = await import("../src/lib/run-method.ts");
-  assert.equal(methodLine({ input_snapshot: { skill: "contract-review", skill_version: "1.4.0" } }, { "contract-review": "合同审查（风险卡）· 试用（通用辅助）" }, {}), "方法：合同审查 · v1.4.0（任务开始时的版本）");
+  assert.equal(methodLine({ input_snapshot: { skill: "contract-review", skill_version: "1.4.0" } }, { "contract-review": "合同审查（风险卡）· 试用（通用辅助）" }, {}), "技能：合同审查 · v1.4.0（任务开始时的版本）");
 });
 
 test("时间线：调用方法模板收进处理细节，下一行写“按《合同审查》的方法处理”；本机计算不写退出码与毫秒", async () => {
@@ -52,8 +51,8 @@ test("时间线：调用方法模板收进处理细节，下一行写“按《�
     ] as never,
     { "contract-review": "合同审查（风险卡）· 试用（通用辅助）" },
   );
-  assert.equal(steps.find((s) => s.title === "使用方法模板")?.level, "detail");
-  assert.equal(steps.filter((s) => s.level === "lawyer").map((s) => s.title).join("|"), "按《合同审查》的方法处理");
+  assert.equal(steps.find((s) => s.title === "使用技能")?.level, "detail");
+  assert.equal(steps.filter((s) => s.level === "lawyer").map((s) => s.title).join("|"), "按《合同审查》的技能处理");
   assert.equal(steps[2]!.title, "本机计算完成（用时 2 秒）");
   assert.equal(steps[2]!.detail, "写入 2 个文件，删除 0 个");
   assert.equal(steps[3]!.title, "本机计算出错");
@@ -94,13 +93,13 @@ test("开始面板与确认卡：底部按钮贴底（1280×720 不用滚到底�
   assert.match(ss, /<div className="modal-actions modal-actions-sticky ss-foot">[\s\S]{0,400}<div className="ss-foot-left">/);
   assert.match(ss, /\{!ready && !busy && footWhy && \([\s\S]{0,200}className="btn-link ss-foot-why"/);
   assert.match(read("../src/components/RunSheet.tsx"), /<div className="modal-actions modal-actions-sticky">/);
-  assert.match(read("../src/styles.css"), /\.modal-actions-sticky \{ position: sticky; bottom: 0;/);
+  assert.match(read("../src/styles.css"), /\.modal-actions-sticky, [^{]*\{ position: sticky; bottom: -2px;/);
 });
 
 test("确认卡要点：按性质用不同记号（换成代号打勾、按原文发送橙点、经谁转发箭头），不再一律绿勾", () => {
   // 第 27 批（评审 U3-01）：要点抽成共用组件 SendPoints，确认卡与开始面板都用它
   assert.match(read("../src/components/SendPoints.tsx"), /data-kind=\{dataWhere\?\.bullet_kinds\?\.\[i\] \?\? undefined\}/);
-  assert.match(read("../src/components/RunSheet.tsx"), /<SendPoints dataWhere=\{estimate\.data_where\}>/);
+  assert.match(read("../src/components/RunSheet.tsx"), /<SendPoints dataWhere=\{estimate\.data_where\} seen=/);
   const css = read("../src/styles.css");
   for (const k of ["route", "plain", "keep", "blocked"]) assert.match(css, new RegExp(`\\.sheet-points li\\[data-kind="${k}"\\]::before`), k);
 });
@@ -170,7 +169,7 @@ test("两步确认（U2-21）：放弃按钮缺省“取消”；说明超过 20
   assert.doesNotMatch(cb.replace(/\/\*[\s\S]*?\*\//g, ""), /"不了"/);
   assert.match(cb, /if \(\[\.\.\.p\.question\]\.length > INLINE_QUESTION_MAX\) \{[\s\S]*<Modal title=/);
   assert.match(cb, /export const INLINE_QUESTION_MAX = 20;/);
-  assert.match(read("../src/styles.css"), /\.btn-danger-solid \{ background: var\(--status-danger-solid\);/);
+  assert.match(read("../src/styles.css"), /\n\.btn-danger-solid \{[^}]*background: var\(--status-danger-solid\);/);
 });
 
 test("开始前确认回显（U2-23）：任务说明原文两行以内；材料列出至多 3 个文件名，多了写“等 n 份”", async () => {
@@ -186,7 +185,7 @@ test("开始前确认回显（U2-23）：任务说明原文两行以内；材料
 
 test("律所策略与资料来源（U2-17/39）：合伙人看得懂的说法；联网检索首层一句、完整规则放“了解更多”", () => {
   const c = read("../src/pages/Connections.tsx");
-  const policy = c.slice(c.indexOf("function relaxationText"));
+  const policy = read("../src/pages/SettingsPolicy.tsx");
   const code = policy.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
   assert.doesNotMatch(code, /最严模板|标准端点|L3a）|抓取允许|运行通道|泛化后放行|设备签名`/);
   assert.match(code, /const MODE_TEXT: Record<string, string> = \{ chat: "只问答", manual: "每步问我", default: "标准", auto: "放手做" \};/);

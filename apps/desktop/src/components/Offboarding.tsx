@@ -16,7 +16,7 @@ export function Offboarding() {
   const ws = useWorkspace();
   // 第 74 批 FX2（D-329）：trial = 工作室带不带试用额度（云端 person.exit_studio_trial；不知道为 null）
   const how = { back: ws.list?.supported ? (ws.list.workspaces ?? []).some((w) => !w.current && w.status === "active") : null, studio: ws.list?.supported ? ws.list.exit_studio === true : null, trial: typeof ws.list?.person?.exit_studio_trial === "boolean" ? ws.list.person.exit_studio_trial : null };
-  const [data, setData] = useState<{ matters: OffboardingItem[]; pending: number; personal?: { writing_prefs: boolean; qa_conversations: number } } | null>(null);
+  const [data, setData] = useState<{ matters: OffboardingItem[]; pending: number; personal?: { writing_prefs: boolean; qa_conversations: number; knowledge?: number } } | null>(null);
   const [personalNote, setPersonalNote] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -147,19 +147,19 @@ export function Offboarding() {
           {/* 最后一步：按人存在这台电脑上的写作偏好与问答记录（复核 Q4 建议 3）。事项的材料与成果按律所留存规则处理，这里不删 */}
           {data && (() => {
             const p = data.personal;
-            const what = [p?.writing_prefs ? "写作偏好（落款、法条引用写法等）" : "", p && p.qa_conversations > 0 ? `${p.qa_conversations} 个问答记录` : ""].filter(Boolean);
+            const what = [p?.writing_prefs ? "写作偏好（落款、法条引用写法等）" : "", p && p.qa_conversations > 0 ? `${p.qa_conversations} 个问答记录` : "", p?.knowledge ? `${p.knowledge} 条知识条目` : ""].filter(Boolean);
             return (
               <p>
                 {what.length > 0 ? (
                   <>
-                    你的{what.join("和")}还在这台电脑上。交还电脑前请清除：{" "}
+                    你的{what.length > 1 ? `${what.slice(0, -1).join("、")}和${what.at(-1)}` : what[0]}还在这台电脑上。交还电脑前请清除：{" "}
                     <button className="btn-ghost btn-sm" disabled={busy !== null} onClick={() => void clearPersonal()}>
                       {busy === "personal" ? "正在清除…" : "清除"}
                     </button>
                     {personalNote && <span className="muted" role="status"> {personalNote}</span>}
                   </>
                 ) : (
-                  <span className="muted">{personalNote || "这台电脑上没有你的写作偏好和问答记录。"}</span>
+                  <span className="muted">{personalNote || "这台电脑上没有你的写作偏好、问答记录和知识条目。"}</span>
                 )}
               </p>
             );

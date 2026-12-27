@@ -9,7 +9,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { join } from "node:path";
 import type { QuotaStatus } from "../src/api.ts";
 import { LOW_REMAINING, planBadge, quotaMenuLine, quotaNotice, shortDay } from "../src/lib/quota-notice.ts";
@@ -80,18 +80,17 @@ test("使用明细：中断未计入、失败未计入、估算标出；元单�
   assert.equal(recordChargeText({ ...row, charge: 0, estimated: true, pending: true }), "未取得用量，未计入（待核对）");
 });
 
-test("侧栏（Kimi Work 信息架构）：Work / Chat 切换、新建任务 ⌘K、成果 / 期限提醒 / 方法库、事项与任务两个可折叠分组、Chat 模式的问答记录", () => {
+test("侧栏（Kimi Work 信息架构）：Work / Chat 切换、新建任务 ⌘N、成果 / 期限提醒 / 方法库、任务列在事项下面、Chat 模式的问答记录", () => {
   const sb = src("components/Sidebar.tsx");
   assert.match(sb, /className="mode-switch" role="tablist"/);
   assert.match(sb, />Work</);
   assert.match(sb, />Chat</);
   assert.match(sb, /data-tour="nav-chat"/);
-  assert.match(sb, /<kbd>\{MOD\}<\/kbd>\s*<kbd>K<\/kbd>/);
+  assert.match(sb, /<kbd>\{MOD\}<\/kbd>\s*<kbd>N<\/kbd>/, "V56 与原厂一致：⌘N 新建");
   for (const k of ["deliverables", "reminders", "methods"]) assert.match(sb, new RegExp(`key: "${k}"`));
   assert.match(sb, /<SectionHead label="事项"/);
-  assert.match(sb, /<SectionHead label="任务"/);
   assert.match(sb, /<SectionHead label="问答记录"/);
-  assert.match(sb, /api\s*\.recentRuns\(8\)/, "任务分组来自内核的最近任务");
+  assert.match(sb, /const tasksOf = \(id: string\) => oneRowEach\(runs\.filter\(\(r\) => r\.matter_id === id\)\);/, "V56：任务跟着事项走");
   assert.match(sb, /api\s*\.chatList\(\)/, "问答记录来自本机问答");
   assert.match(sb, /const SECTIONS_KEY = "kwl\.sidebar\.sections";/);
   assert.match(sb, /requestNewMatter\(\)/, "事项分组的 + 真能新建事项");
@@ -124,13 +123,11 @@ test("快捷键与新建事项请求：⌘K 新建任务并聚焦输入框，Cha
   assert.match(src("components/Composer.tsx"), /"kwl:focus-composer"/);
 });
 
-test("输入框：运行模式在“+”右边；任务模型只读显示（不是按钮、不是下拉）；问答模型选择走内核 chat.models / chatSendWithModel", () => {
+test("输入框（V56）：事项页与首页用原厂输入框，运行方式、模型目录由宿主给；问答模型选择走内核 chat.models / chatSendWithModel", () => {
   const c = src("components/Composer.tsx");
-  // 第 72 批：底栏改由共用外壳 ComposerFrame 画（左槽 left、右槽 right），“+”与运行模式在左槽
-  const bar = c.slice(c.indexOf("<ComposerFrame"), c.indexOf('className="composer-context"'));
-  assert.ok(bar.indexOf("tool-plus") < bar.indexOf("<ModeSelector") && bar.indexOf("<ModeSelector") < bar.indexOf("right={"), "运行模式在左侧");
-  assert.match(bar, /<span className="model-label" title="[^"]+">K3<\/span>/);
-  assert.doesNotMatch(bar, /<button[^>]*model-label/);
+  assert.match(c, /<AskInput/);
+  assert.match(c, /modes=\{modes\.map/);
+  assert.match(c, /models=\{models\}/);
   const chat = src("pages/Chat.tsx");
   assert.match(chat, /api\s*\.chatModels\(\)/);
   assert.match(chat, /api\.chatSendWithModel\(/);
@@ -139,7 +136,6 @@ test("输入框：运行模式在“+”右边；任务模型只读显示（不�
 
 test("设置：用量在“套餐与用量”一页（律师与管理员同一入口）；顶部提醒是居中胶囊", () => {
   const conn = src("pages/Connections.tsx");
-  assert.match(conn, /usage: "套餐与用量",/);
   // 第 68 批：页面只给本人用量，管理员多一句“团队用量与上限请在云端控制台管理”（admin 由设置页传入）
   assert.match(conn, /\{tab === "usage" && <PersonalUsage admin=\{isAdmin\} \/>\}/);
   assert.doesNotMatch(conn, /\["usage", "用量"\]/, "管理页不再重复一个用量子页");

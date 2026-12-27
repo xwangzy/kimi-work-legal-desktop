@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { casework, type MatterRecordView } from "../api-casework.ts";
 import { fmtWhen } from "../lib/labels.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
+import { LINK_REL_TEXT, PassageLinker } from "./PassageLinker.tsx";
 
 /** 法条原文常有几百字：先露两行，点开看全。 */
 function Quote({ text }: { text: string }) {
@@ -22,7 +23,11 @@ function Quote({ text }: { text: string }) {
   );
 }
 
-export function MatterRecord({ matterId, locked }: { matterId: string; locked: boolean }) {
+/** 助手在任务里记下的，写明是 AI 记的、谁的任务，不当成那个人自己加的（第十一轮界面评审小毛病 9）。 */
+const by = (r: { author_name?: string | null; ai?: boolean }): string => (r.ai ? `AI 记的（${r.author_name ?? "同事"}的任务）` : (r.author_name ?? "同事"));
+
+export function MatterRecord({ matterId, locked, docs = [] }: { matterId: string; locked: boolean; docs?: readonly { document_version_id: string; filename: string; quarantined_at?: string | null }[] }) {
+  const [linking, setLinking] = useState(false);
   const [view, setView] = useState<MatterRecordView | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -48,11 +53,11 @@ export function MatterRecord({ matterId, locked }: { matterId: string; locked: b
     }
   };
   if (!view) return err ? <p className="muted">本案指示没有取到：{err}</p> : null;
-  if (locked && view.instructions.length + view.authorities.length === 0) return null;
+  if (locked && view.instructions.length + view.authorities.length + (view.links?.length ?? 0) === 0) return null;
   return (
     <div className="cw-sec cw-record">
-      <h2 className="section-title h-sub">本案指示与采用的依据</h2>
-      <p className="cw-lead">之后在这个事项里开始的任务都会带上；停用后不再带，已写好的稿子不变。</p>
+      <h2 className="section-title h-sub">本案指示、依据与原文的关系</h2>
+      <p className="cw-lead">之后在这个事项里开始的任务都会带上；写着“只管”某件任务的，只在那件任务和它的追问里照做。停用后不再带，已写好的稿子不变。</p>
       {err && (
         <div className="banner banner-red" role="alert">
           {err}
@@ -65,9 +70,15 @@ export function MatterRecord({ matterId, locked }: { matterId: string; locked: b
               <div className="cw-body">
                 <p className="cw-text">{r.text}</p>
                 <p className="cw-sub">
-                  指示 · {r.author_name ?? "同事"} {fmtWhen(r.at)}
+                  指示 · {by(r)} {fmtWhen(r.at)}
+                  {r.only_task && ` · 只管“${r.only_task}”`}
                   {!locked && (
                     <span className="cw-quiet">
+                      {r.only_task && (
+                        <button type="button" className="btn-link" disabled={busy} onClick={() => void run(() => casework.setInstruction(matterId, { id: r.id, whole_case: true }))}>
+                          这个案子都照做
+                        </button>
+                      )}
                       <button type="button" className="btn-link" onClick={() => setSay({ id: r.id, text: r.text })}>
                         改
                       </button>
@@ -86,7 +97,7 @@ export function MatterRecord({ matterId, locked }: { matterId: string; locked: b
                 <p className="cw-text">{r.name}</p>
                 {r.quote && <Quote text={r.quote} />}
                 <p className="cw-sub">
-                  依据{r.source ? ` · ${r.source}` : ""} · {r.author_name ?? "同事"} {fmtWhen(r.at)}
+                  依据{r.source ? ` · ${r.source}` : ""} · {by(r)} {fmtWhen(r.at)}
                   {!locked && (
                     <span className="cw-quiet">
                       <button type="button" className="btn-link" onClick={() => setAuth({ id: r.id, name: r.name, quote: r.quote ?? "", source: r.source ?? "" })}>
@@ -100,7 +111,30 @@ export function MatterRecord({ matterId, locked }: { matterId: string; locked: b
             </div>
           </li>
         ))}
+        {view.links?.map((r) => (
+          <li key={r.id} className="cw-item">
+            <div className="cw-line">
+              <div className="cw-body">
+                <p className="cw-text">
+                  {r.from.filename} <b>{LINK_REL_TEXT[r.rel]}</b> {r.to.filename}
+                </p>
+                <Quote text={r.from.quote} />
+                <Quote text={r.to.quote} />
+                {r.note && <p className="cw-text">{r.note}</p>}
+                <p className="cw-sub">
+                  原文的关系 · {r.author_name ?? "同事"} {fmtWhen(r.at)}
+                  {!locked && (
+                    <span className="cw-quiet">
+                      <ConfirmButton label="去掉" className="btn-link" confirmLabel="去掉" question="去掉这条关系？" onConfirm={() => run(() => casework.setLink(matterId, { id: r.id, active: false })).then(() => undefined)} />
+                    </span>
+                  )}
+                </p>
+              </div>
+            </div>
+          </li>
+        ))}
       </ul>
+      {linking && <PassageLinker matterId={matterId} docs={docs.filter((d) => !d.quarantined_at)} onClose={() => setLinking(false)} onSaved={(v) => { setView(v); setLinking(false); }} />}
       {say && (
         <div className="cw-form">
           <label className="field field-wide">
@@ -149,6 +183,11 @@ export function MatterRecord({ matterId, locked }: { matterId: string; locked: b
           <button type="button" className="btn-link" onClick={() => setAuth({ name: "", quote: "", source: "" })}>
             加一条依据
           </button>
+          {view.links && docs.some((d) => !d.quarantined_at) && (
+            <button type="button" className="btn-link" onClick={() => setLinking(true)}>
+              把两段原文连起来
+            </button>
+          )}
         </p>
       )}
     </div>

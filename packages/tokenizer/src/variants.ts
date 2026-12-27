@@ -14,6 +14,7 @@
  *   **保形规范化**（shapeFold，只做插入字符、宽度与大小写折叠，不做繁转简）用于分配代号——繁体写法的命中得到它自己的代号，
  *   还原逐字等于原文的字形（只可能丢失名称内部的插入字符），不会把一个人的名字还原成另一个写法或另一个人（终核 S4-25）。
  */
+import { chineseSegmenter } from "./segmenter.ts";
 import { T2S_PAIRS } from "./t2s-data.ts";
 
 /** 折叠规则版本：规则（插入字符集、繁简表、规范化）变化会改变规范值，进而改变代号；持久化的令牌表按此版本区分（复核 S4-22）。 */
@@ -91,6 +92,18 @@ export function foldChar(ch: string): string {
   return out;
 }
 
+/** 逐字繁转简，长度不变、位置一一对应（认姓名、认住址时用；存下来与发出去的仍是原文字形）。 */
+export function toSimplified(text: string): string {
+  let out = "";
+  let changed = false;
+  for (const ch of text) {
+    const s = T2S.get(ch);
+    if (s !== undefined && s.length === ch.length) (out += s), (changed = true);
+    else out += ch;
+  }
+  return changed ? out : text;
+}
+
 /** 文本规范化（比较用）：去掉插入字符后逐字规范化（含繁转简）。只用于判定命中，不用于分配代号。 */
 export function foldText(s: string): string {
   return foldWithMap(s).folded;
@@ -146,6 +159,10 @@ export interface VariantMatch {
 }
 
 /** 多个规范写法一次扫描（长者优先、不重叠）；命中按折叠后相等判定。 */
+/** 同一段文字常要对着许多事项的名单各找一遍（V56）：折叠与名单无关，记住最近一段就不必每次重做。 */
+let lastFold: { text: string; map: ReturnType<typeof foldWithMap> } | null = null;
+const foldOnce = (text: string): ReturnType<typeof foldWithMap> => (lastFold?.text === text ? lastFold : (lastFold = { text, map: foldWithMap(text) })).map;
+
 export class VariantMatcher {
   /** 折叠写法的首个 UTF-16 单元 → 以它开头的折叠写法（长者在前）。 */
   private readonly byFirst = new Map<string, string[]>();
@@ -169,7 +186,7 @@ export class VariantMatcher {
 
   find(text: string): VariantMatch[] {
     if (!text || this.byFold.size === 0) return [];
-    const { folded, starts, ends } = foldWithMap(text);
+    const { folded, starts, ends } = foldOnce(text);
     const out: VariantMatch[] = [];
     for (let i = 0; i < folded.length; ) {
       const cands = this.byFirst.get(folded[i]!);
@@ -232,6 +249,26 @@ const REGIONS = [
   "赣州", "九江", "宜昌", "襄阳", "荆州", "株洲", "湘潭", "衡阳", "岳阳", "中山", "惠州", "江门", "汕头", "湛江", "肇庆", "揭阳", "清远", "烟台", "潍坊", "济宁", "临沂", "淄博", "威海",
   "洛阳", "南阳", "新乡", "唐山", "保定", "廊坊", "沧州", "邯郸", "秦皇岛", "绵阳", "德阳", "宜宾", "泸州", "遵义", "桂林", "柳州", "三亚", "银川", "西宁", "乌鲁木齐", "呼和浩特", "包头", "鄂尔多斯",
 ];
+/** 其余地级行政区与常见县级市（V56：漏了“丽水”“滁州”“昆山”，字号就推不出来）。其中不少也拿来做字号（安宁、黄山），后面只剩行业用语的不剥。 */
+const CITIES = [
+  "邢台", "张家口", "承德", "衡水", "大同", "阳泉", "长治", "晋城", "朔州", "晋中", "运城", "忻州", "临汾", "吕梁", "乌海", "赤峰", "通辽", "呼伦贝尔", "巴彦淖尔", "乌兰察布", "兴安盟", "锡林郭勒", "阿拉善", "鞍山",
+  "抚顺", "本溪", "丹东", "锦州", "营口", "阜新", "辽阳", "盘锦", "铁岭", "朝阳", "葫芦岛", "四平", "辽源", "通化", "白山", "松原", "白城", "延边", "齐齐哈尔", "鸡西", "鹤岗", "双鸭山", "大庆", "伊春",
+  "佳木斯", "七台河", "牡丹江", "黑河", "绥化", "大兴安岭", "宿迁", "衢州", "舟山", "丽水", "淮南", "淮北", "铜陵", "安庆", "黄山", "滁州", "阜阳", "宿州", "六安", "亳州", "池州", "宣城", "三明", "南平",
+  "宁德", "景德镇", "萍乡", "新余", "鹰潭", "吉安", "宜春", "抚州", "上饶", "枣庄", "东营", "泰安", "日照", "德州", "聊城", "滨州", "菏泽", "开封", "平顶山", "安阳", "鹤壁", "焦作", "濮阳", "许昌",
+  "漯河", "三门峡", "商丘", "信阳", "周口", "驻马店", "济源", "黄石", "十堰", "鄂州", "荆门", "孝感", "黄冈", "咸宁", "随州", "恩施", "仙桃", "潜江", "天门", "邵阳", "常德", "张家界", "益阳", "郴州",
+  "永州", "怀化", "娄底", "湘西", "韶关", "茂名", "梅州", "汕尾", "河源", "阳江", "潮州", "云浮", "梧州", "北海", "防城港", "钦州", "贵港", "玉林", "百色", "贺州", "河池", "来宾", "崇左", "儋州",
+  "自贡", "攀枝花", "广元", "遂宁", "内江", "乐山", "南充", "眉山", "广安", "达州", "雅安", "巴中", "资阳", "六盘水", "安顺", "毕节", "铜仁", "曲靖", "玉溪", "保山", "昭通", "丽江", "普洱", "临沧",
+  "楚雄", "红河", "文山", "西双版纳", "大理", "德宏", "拉萨", "日喀则", "昌都", "林芝", "铜川", "宝鸡", "咸阳", "渭南", "延安", "汉中", "榆林", "安康", "商洛", "嘉峪关", "金昌", "白银", "天水", "武威",
+  "张掖", "平凉", "酒泉", "庆阳", "定西", "陇南", "海东", "石嘴山", "吴忠", "固原", "中卫", "克拉玛依", "吐鲁番", "哈密", "昌吉", "阿克苏", "喀什", "和田", "伊犁", "塔城", "石河子", "昆山", "常熟", "张家港",
+  "太仓", "江阴", "宜兴", "溧阳", "丹阳", "扬中", "句容", "靖江", "泰兴", "如皋", "海安", "启东", "邳州", "新沂", "东台", "仪征", "高邮", "义乌", "东阳", "永康", "兰溪", "慈溪", "余姚", "诸暨",
+  "嵊州", "海宁", "桐乡", "平湖", "乐清", "瑞安", "龙港", "温岭", "临海", "玉环", "江山", "龙泉", "巢湖", "桐城", "天长", "晋江", "石狮", "南安", "福清", "长乐", "龙海", "邵武", "武夷山", "胶州",
+  "平度", "莱西", "龙口", "莱州", "招远", "荣成", "乳山", "寿光", "诸城", "青州", "高密", "昌邑", "滕州", "曲阜", "邹城", "新泰", "肥城", "巩义", "荥阳", "新密", "新郑", "登封", "禹州", "长葛",
+  "宜都", "枝江", "当阳", "大冶", "浏阳", "宁乡", "醴陵", "湘乡", "增城", "从化", "四会", "开平", "台山", "鹤山", "恩平", "普宁", "都江堰", "彭州", "邛崃", "崇州", "简阳", "江油", "绵竹", "仁怀",
+  "安宁", "迁安", "任丘", "三河", "霸州", "涿州", "辛集", "瓦房店", "海城", "公主岭", "绥芬河",
+];
+const PLACES = new Set([...REGIONS, ...CITIES]);
+/** 省、市、自治区与常见县级市的名字（“北京”“滁州”）。 */
+export const isPlaceName = (v: string): boolean => PLACES.has(v);
 const GENERIC = new Set([
   "中国", "国际", "科技", "技术", "信息", "网络", "投资", "控股", "实业", "发展", "贸易", "咨询", "管理", "服务", "集团", "公司", "有限", "股份",
   "华夏", "中华", "东方", "华东", "华南", "华北", "银行", "证券", "保险", "信托", "基金", "期货", "租赁", "医院", "学校", "大学", "学院", "研究院",
@@ -258,10 +295,44 @@ export function deriveOrgAliases(name: string): string[] {
     for (const r of REGIONS) {
       if (core.startsWith(r) && core.length - r.length >= 2) core = core.slice(r.length).replace(/^(省|市|自治区|特别行政区)/, "");
     }
+    for (const r of CITIES) {
+      if (!core.startsWith(r)) continue;
+      const rest = core.slice(r.length).replace(/^市/, "");
+      if (rest.length >= 2 && bare(rest).length >= 2) (keep(core), (core = rest));
+    }
     core = core.replace(INDUSTRY_WORDS, "");
   }
   keep(core);
+  const lead = leadOf(core);
+  if (lead) keep(lead);
   return [...out];
+}
+
+/**
+ * 字号在前、行业用语在后，行业用语列不完（V56：烘焙、口腔器材、产业园运营、动物医院……表里没有的，推不出字号——
+ * 要求全部化名的客户按简称写就明文发出，联网检索也拦不住）。剥完还剩四个字以上的，前两个字就是字号；
+ * 分词把它当平常词、或当成一个更长的词的开头（“老百姓”“东方红”）、第二个字属于后一个词（“小|商品城”）的不取。没有中文分词时照取：宁可多遮。
+ */
+function leadOf(core: string): string | null {
+  if (!/^\p{Script=Han}{4,}$/u.test(core)) return null;
+  const words = [...(chineseSegmenter()?.segment(core) ?? [])].map((x) => x.segment);
+  return (words[0]?.length ?? 1) >= 2 || (words[1]?.length ?? 1) >= 2 ? null : core.slice(0, 2);
+}
+
+/**
+ * 两家公司的简称相同（“粲禾食品”与“粲禾餐饮”都简称粲禾）时，能分清说的是另一家的写法：简称连同全称里它前面或后面的两个字，
+ * 本案自己的名称里没有的。两边登记的其实是同一家（一个写全称、一个写简称）的，没有可分的。
+ */
+export function tellingForms(short: string, full: string, own: readonly string[]): string[] {
+  const at = full.indexOf(short);
+  if (at < 0 || own.some((o) => full.includes(o) && o.length > short.length)) return [];
+  return [full.slice(at, at + short.length + 2), full.slice(Math.max(0, at - 2), at + short.length)].filter((x) => x.length > short.length && !own.some((o) => o.includes(x)));
+}
+
+/** 从尾部剥掉全部行业用语。 */
+function bare(v: string): string {
+  for (let prev = ""; prev !== v; ) (prev = v), (v = v.replace(INDUSTRY_WORDS, ""));
+  return v;
 }
 
 // ── 合同中的简称定义（“（以下简称“华为”）”） ──

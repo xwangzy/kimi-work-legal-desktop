@@ -4,6 +4,8 @@
  * 防护（如实注释）：页数 > 500 或单页尺寸异常（> 10000pt 任一边，防畸形/炸弹 PDF
  * 拖垮渲染与内存）→ DomainError('parse_unsafe')，不硬撑解析。
  */
+import { dirname, join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { DomainError } from "@zr-legal/domain";
 
@@ -36,10 +38,52 @@ export function foldCjkRadicals(s: string): string {
   });
 }
 
+interface TextRun {
+  str: string;
+  transform: number[];
+  height: number;
+}
+/**
+ * 表格窄格子里折成两行的长号码（V56，D-577）：同一格的上下两段在文件里可能被同一行的别的格子隔开（“3205011985061 138000011 出纳 / 23418 11”），
+ * 照原顺序读出来，身份证号、电话就断成两截，后面认不出来，也换不了代号。上下对齐、都只有数字、接起来正好是 18 位或 11 位号码的，把下半段挪到上半段后面。
+ */
+function joinSplitNumbers(items: readonly unknown[]): TextRun[] {
+  const runs = items.filter((x): x is TextRun => typeof (x as TextRun).str === "string");
+  const moved = new Set<TextRun>();
+  const after = new Map<TextRun, TextRun>();
+  const nums = runs.filter((r) => /^\d{1,17}[\dXx]?$/.test(r.str));
+  for (const a of nums) {
+    if (moved.has(a) || !/^\d+$/.test(a.str)) continue;
+    const [ax, ay] = [a.transform[4] ?? 0, a.transform[5] ?? 0];
+    const h = a.height || Math.abs(a.transform[3] ?? 10);
+    const b = nums.find((r) => r !== a && !moved.has(r) && Math.abs((r.transform[4] ?? 0) - ax) < 2 && ay - (r.transform[5] ?? 0) > h * 0.7 && ay - (r.transform[5] ?? 0) < h * 2.2);
+    if (!b) continue;
+    const whole = a.str + b.str;
+    if (/^[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]$/.test(whole) || (/^1[3-9]\d{9}$/.test(whole) && a.str.length >= 7)) {
+      after.set(a, b);
+      moved.add(b);
+    }
+  }
+  if (moved.size === 0) return runs;
+  return runs.filter((r) => !moved.has(r)).flatMap((r) => (after.has(r) ? [r, after.get(r)!] : [r]));
+}
+
+/**
+ * 预置中文编码（GBK-EUC-H、UniGB-UCS2-H 等）的对照表随 pdfjs 包一起带，但要告诉它在哪：不给就读不出这类字，也不报错。
+ * V57 在 240 份真实 PDF 上比对，14 份、325 页因此少字（多为页眉页码与电子签章的文字，个别是正文）。
+ */
+const pdfjsDir = dirname(typeof __filename !== "undefined" ? require.resolve("pdfjs-dist/package.json") : fileURLToPath(import.meta.resolve("pdfjs-dist/package.json")));
+
 export async function extractPdfText(buf: Buffer): Promise<PdfTextOutcome> {
   const data = new Uint8Array(buf);
-  const loadingTask = getDocument({ data, useSystemFonts: false });
-  const doc = await loadingTask.promise;
+  const loadingTask = getDocument({ data, useSystemFonts: false, cMapUrl: join(pdfjsDir, "cmaps") + sep, cMapPacked: true, standardFontDataUrl: join(pdfjsDir, "standard_fonts") + sep });
+  const doc = await loadingTask.promise.catch((e: unknown) => {
+    // 原来把底层库的英文原样报给律师（“No password given”）
+    const name = (e as Error)?.name;
+    if (name === "PasswordException") throw new DomainError("unsupported_file", "这份 PDF 设了打开密码，读不出内容。请先用密码打开，另存一份不带密码的再导入", 422, { reason: "password" });
+    if (name === "InvalidPDFException" || name === "FormatError") throw new DomainError("unsupported_file", "这份 PDF 读不开，文件可能不完整。请重新取一份再导入", 422, { reason: "broken" });
+    throw e;
+  });
   try {
     const pageCount = doc.numPages;
     if (pageCount > MAX_PDF_PAGES) {
@@ -55,8 +99,7 @@ export async function extractPdfText(buf: Buffer): Promise<PdfTextOutcome> {
       const content = await page.getTextContent();
       let text = "";
       let lastY: number | null = null;
-      for (const item of content.items) {
-        if (!("str" in item)) continue;
+      for (const item of joinSplitNumbers(content.items)) {
         const y = (item.transform as number[])[5] ?? 0;
         if (lastY !== null && Math.abs(y - lastY) > 2) text += "\n";
         text += item.str;

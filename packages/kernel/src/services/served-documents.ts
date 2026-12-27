@@ -23,6 +23,8 @@ export interface DerivedDeadline {
   basis: string;
   steps: string[];
   notes: string[];
+  /** 有两种算法的，说清给的是哪一种、另一种是哪天 */
+  calc?: string;
   proc_key: string | null;
   /** 缺省要第二人独立确认；strict 的在团队事项里不能放宽 */
   confirm: "strict" | "default" | "none";
@@ -49,12 +51,34 @@ export const SERVED_DOCS: readonly DocType[] = [
   { key: "payment_order", label: "支付令", match: /支付令/, periods: [{ type: "payment_order_objection", confirm: "default" }] },
   { key: "enforcement_ruling", label: "执行行为异议裁定", match: /(?=[\s\S]*执行裁定书)(?=[\s\S]*利害关系人)/, periods: [{ type: "enforcement_objection_review", confirm: "default" }] },
   { key: "third_party_ruling", label: "案外人异议裁定", match: /(?=[\s\S]*执行裁定书)(?=[\s\S]*案外人)/, periods: [{ type: "third_party_objection_suit", confirm: "default" }] },
+  // V57 D-711：行政机关来文。询问通知书、责令改正这类由文书自己写期限的，按“其他文书”登记载明的日子
+  { key: "penalty_notice", label: "行政处罚事先告知书 / 听证告知书", match: /处罚[^\n]{0,8}告知书|听证[^\n]{0,4}告知书/, periods: [{ type: "penalty_hearing_request", confirm: "strict" }] },
+  { key: "penalty_decision", label: "行政处罚决定书", match: /处罚决定书/, periods: [{ type: "penalty_fine_payment", confirm: "default" }, { type: "admin_reconsideration", confirm: "strict" }, { type: "admin_suit", confirm: "strict" }] },
+  { key: "reconsideration_decision", label: "行政复议决定书（含不予受理、驳回申请）", match: /行政复议决定书|不予受理行政复议|驳回行政复议/, periods: [{ type: "admin_suit_after_reconsideration", confirm: "strict" }] },
   { key: "other", label: "其他文书（按载明的期限登记）", match: /$^/, periods: [] },
 ];
 export const servedDoc = (key: string): DocType | null => SERVED_DOCS.find((d) => d.key === key) ?? null;
-export const SERVED_HOW: readonly string[] = ["直接送达", "留置送达", "电子送达", "邮寄送达", "公告送达", "委托或转交送达", "向代理人送达"];
+/** 先登记、送达方式以后补：一键登记算出来的期限时用。 */
+export const HOW_UNKNOWN = "方式待补";
+export const SERVED_HOW: readonly string[] = ["直接送达", "留置送达", "电子送达", "邮寄送达", "公告送达", "委托或转交送达", "向代理人送达", HOW_UNKNOWN];
 
 const UNCOVERED = "这家机构的规则没有收录：请按该机构现行规则人工确定答辩、反请求与选定仲裁员的期限";
+
+/** 管辖异议在答辩期内提出（V56 产品评审 P2-2：原来只引答辩期那一款，管辖异议本身的依据要另引）。 */
+const JURISDICTION_BASIS = "《中华人民共和国民事诉讼法》第一百三十条第一款";
+
+/** 劳动仲裁的管辖异议、反申请要在答辩期内提（《劳动人事争议仲裁办案规则》第十条、第三十六条）：没有单列一行，跟着答辩期走。 */
+const WITHIN_DEFENSE: Readonly<Record<string, string>> = { jurisdiction: "labor_arbitration_defense", counterclaim: "labor_arbitration_defense" };
+/** 一件程序性事项对应哪一项期限：有单列的用单列的，没有的看它跟着谁走。 */
+export function procDeadline<T extends { proc_key: string | null; rule_kind?: string | null }>(xs: readonly T[], key: string | null): T | undefined {
+  return key === null ? undefined : (xs.find((x) => x.proc_key === key) ?? xs.find((x) => WITHIN_DEFENSE[key] !== undefined && x.rule_kind === WITHIN_DEFENSE[key]));
+}
+const PROC_KEYS: readonly string[] = ["jurisdiction", "counterclaim", "arbitrator"];
+/** 收到这份文书之后，各程序性事项最晚哪天提。 */
+export function procDues(i: ServedInput): { proc_key: string; name: string; due: string }[] {
+  const all = deriveDeadlines(i);
+  return PROC_KEYS.flatMap((k) => ((d) => (d?.due ? [{ proc_key: k, name: d.name, due: d.due }] : []))(procDeadline(all, k)));
+}
 
 export function deriveDeadlines(i: ServedInput): DerivedDeadline[] {
   const d = servedDoc(i.doc_type);
@@ -69,9 +93,10 @@ export function deriveDeadlines(i: ServedInput): DerivedDeadline[] {
     });
   }
   return d.periods.map((p) => {
+    const cn = (t: string): string => `${Number(t.slice(5, 7))} 月 ${Number(t.slice(8, 10))} 日`;
     const params: CalcDeadlineParams = { type: p.type, start: i.served_on, ...(i.foreign ? { foreign_domicile: true } : {}) };
     const r = calcDeadline(params);
-    return { rule_kind: p.proc ? `${p.type}:${p.proc}` : p.type, name: p.name ?? r.procedural!.label, due: r.deadline, basis: r.procedural!.basis.map((b) => `《${b.law}》${b.article}`).join("、"), steps: r.steps, notes: r.warnings, proc_key: p.proc ?? null, confirm: p.confirm };
+    return { rule_kind: p.proc ? `${p.type}:${p.proc}` : p.type, name: p.name ?? r.procedural!.label, due: r.deadline, basis: [...r.procedural!.basis.map((b) => `《${b.law}》${b.article}`), ...(p.proc === "jurisdiction" ? [JURISDICTION_BASIS] : [])].join("、"), steps: r.steps, notes: r.warnings, ...(r.alt_deadline?.deadline && r.alt_deadline.deadline !== r.deadline ? { calc: r.rule === "workday" ? `按工作日算（法定）；稳妥起见 ${cn(r.alt_deadline.deadline)}前交，那是按自然日算的` : `按自然日算，取早的；按工作日算是 ${cn(r.alt_deadline.deadline)}` } : {}), proc_key: p.proc ?? null, confirm: p.confirm };
   });
 }
 
@@ -79,12 +104,21 @@ export interface ServedGuess {
   doc_type: string;
   case_no: string | null;
   /** 文书载明的期限：举证期限、开庭时间、答辩期限 */
-  stated: { name: string; date: string | null; text: string }[];
+  stated: { name: string; date: string | null; /** 开庭写明几点的 */ time?: string; text: string }[];
 }
 
 const cnDate = (t: string): string | null => {
   const m = /(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/.exec(t);
   return m ? `${m[1]}-${m[2]!.padStart(2, "0")}-${m[3]!.padStart(2, "0")}` : null;
+};
+
+/** “2027年1月14日上午9时30分”里的几点几分；没写返回 null。 */
+const cnTime = (t: string): string | null => {
+  const m = /日[^0-9]{0,6}?(上午|下午|晚上)?\s*(\d{1,2})\s*(?:[时点]\s*(?:(\d{1,2})\s*分|(半))?|[:：]\s*(\d{2}))/.exec(t);
+  if (!m) return null;
+  const h = Number(m[2]) + (m[1] && m[1] !== "上午" && Number(m[2]) < 12 ? 12 : 0);
+  const min = Number(m[3] ?? m[5] ?? (m[4] ? 30 : 0));
+  return h < 24 && min < 60 ? `${h}:${String(min).padStart(2, "0")}` : null;
 };
 
 const OWN_FILING: Readonly<Record<string, RegExp>> = { complaint: /(?:^|\n)\s*(?:原\s*告|起诉人)[^：:\n]{0,16}[：:]?\s*([^\n]{0,60})/, appeal: /(?:^|\n)\s*上诉人[^：:\n]{0,16}[：:]?\s*([^\n]{0,60})/, labor_application: /(?:^|\n)\s*申请人[^：:\n]{0,16}[：:]?\s*([^\n]{0,60})/ };
@@ -98,15 +132,16 @@ export function isOwnFiling(docType: string, text: string, ours: readonly string
 export function guessServed(filename: string, text: string): ServedGuess | null {
   const head = `${filename}\n${text.slice(0, 1200)}`.replace(/[ \t　]+/g, "");
   // 我方自己写的答辩状、代理词里也会出现“起诉状”三个字：标题不是送达文书的不认
-  if (/^(?:[^\n]*\n)?[^\n]{0,12}(?:答辩状|代理词|质证意见|委托代理合同|律师函)/.test(head)) return null;
-  const order = ["payment_order", "labor_application", "labor_award", "enforcement_ruling", "third_party_ruling", "ruling_appealable", "ruling_preservation", "appeal", "judgment", "complaint", "arb_notice", "arb_award"];
+  if (/^(?:[^\n]*\n)?[^\n]{0,12}(?:答辩状|代理词|质证意见|委托代理合同|律师函|陈述申辩|听证申请|复议申请书|行政起诉状)/.test(head)) return null;
+  const order = ["reconsideration_decision", "penalty_notice", "penalty_decision", "payment_order", "labor_application", "labor_award", "enforcement_ruling", "third_party_ruling", "ruling_appealable", "ruling_preservation", "appeal", "judgment", "complaint", "arb_notice", "arb_award"];
   const hit = order.map((k) => servedDoc(k)!).find((d) => d.match.test(head));
   const stated: ServedGuess["stated"] = [];
   for (const s of text.split(/[。；\n]/).slice(0, 400)) {
-    const name = /举证期限/.test(s) ? "举证期限" : /开庭|庭审/.test(s) && /定于|时间|于\s*\d{4}/.test(s) ? "开庭" : null;
+    // “你方应当在收到本通知书后三十日内向本院提交证据”没写“举证期限”四个字，也是
+    const name = /举证期限/.test(s) || /日内[^，,]{0,16}(?:提交|提供|举示)[^，,]{0,8}证据/.test(s) ? "举证期限" : /开庭|庭审/.test(s) && /定于|时间|于\s*\d{4}/.test(s) ? "开庭" : null;
     if (!name || stated.some((x) => x.name === name && x.date)) continue;
     const date = cnDate(s);
-    if (date || (name === "举证期限" && /\d+\s*日/.test(s))) stated.push({ name, date, text: s.trim().slice(0, 120) });
+    if (date || (name === "举证期限" && /(?:\d|[一二三四五六七八九十])\s*日/.test(s))) stated.push({ name, date, ...((t) => (t ? { time: t } : {}))(name === "开庭" && date ? cnTime(s) : null), text: s.trim().slice(0, 120) });
   }
   if (!hit && stated.length === 0) return null;
   const no = /[（(]\s*\d{4}\s*[）)][^\s，。；]{2,24}?号/.exec(head);

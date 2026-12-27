@@ -1,12 +1,15 @@
 /** 分析台二期的接口（V55 恢复范围第 2 项）：读要是事项成员，写要有写权限；AI 的调用先过事项的 AI 使用依据，费用记该事项。 */
 import { assertAi, type AiBlock } from "./ai-block.ts";
-import { createStyledDocx } from "@zr-legal/docx-engine";
+import { createPptx, createStyledDocx } from "@zr-legal/docx-engine";
 import { DomainError, newId, validation } from "@zr-legal/domain";
 import type { Identity } from "../identity.ts";
 import { addFact, arrange, assessRisks, caseInfo, createReader, crossGaps, ELEMENT_LABEL, factAttrs, FACT_STANCE_LABEL, listElements, listEvidence, listRisks, nextSteps, RISK_LABEL, seedElements, setCase, setElement, setEvidence, setFactAttr, setFocus, setRisk, suggestFocus, type AnalysisDeps, type Reader } from "./analysis.ts";
 import { CASE_TYPES, PACKS } from "./case-packs.ts";
+import { ledgerChart, ledgerKind } from "./chart-ledger.ts";
 import { crossRows, crossSheet } from "./cross-sheet.ts";
 import { markFactWrite } from "./fact-sync.ts";
+import { triageMatter } from "./material-triage.ts";
+import { proofMap } from "./proof-map.ts";
 import { issueFocus, listIssues } from "./matter-record.ts";
 import { writeRecord } from "./work-records.ts";
 
@@ -49,12 +52,20 @@ export function createAnalysisApi(a: AnalysisApiDeps): Record<string, Handler> {
     const docs = readableDocs(d, matterId);
     const issues = listIssues(d, matterId);
     const focus = issueFocus(d, matterId);
+    const guess = evidence.some((e) => e.party === "unset") ? new Map(triageMatter(d.db, matterId).map((t) => [t.document_version_id, t.role_guess ?? null])) : new Map<string, null>();
+    const internal = d.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM document_roles r JOIN document_versions v ON v.document_version_id = r.document_version_id WHERE r.matter_id = ? AND r.role = 'internal' AND v.quarantined_at IS NULL`, [matterId])!.n;
+    // 事实页的事实是办任务时从这些材料里列的：那几份不能再说“AI 还没读”（V57 界面评审第二轮第 22 条）
+    const factsFrom = Object.fromEntries(d.db.all<{ v: string; n: number }>(`SELECT document_version_id AS v, COUNT(*) AS n FROM matter_facts WHERE matter_id = ? AND status <> 'rejected' AND document_version_id IS NOT NULL GROUP BY document_version_id`, [matterId]).map((x) => [x.v, x.n]));
     const unread = evidence.filter((e) => !e.digest && docs.includes(e.document_version_id)).map((e) => e.document_version_id);
     return {
       case: caseInfo(d, matterId, { sensitive: a.sensitive(matterId), firmDefault: a.readAheadDefault() }),
       case_types: CASE_TYPES,
-      evidence,
+      // 谁提交的还没定：按文书类型、是哪一方出的给一个建议，律师点了才算
+      evidence: evidence.map((e) => (e.party === "unset" && guess.get(e.document_version_id) ? { ...e, guess: guess.get(e.document_version_id) } : e)),
+      /** 标了“内部，不提交”的份数：不当证据，也不进这几页 */
+      internal,
       unread,
+      facts_from: factsFrom,
       no_text: evidence.filter((e) => !docs.includes(e.document_version_id)).map((e) => e.document_version_id),
       ...a.reader.status(matterId),
       arranging: inflight.has(`arrange|${matterId}`) || inflight.has(`risk|${matterId}`),
@@ -84,8 +95,27 @@ export function createAnalysisApi(a: AnalysisApiDeps): Record<string, Handler> {
     }
   };
   const chatOf = (id: Identity, mid: string) => (s: string, u: string, note: string, signal: AbortSignal, subject: string | null): Promise<string> => a.chat(id, mid, s, u, note, signal, subject);
+  const today = (): string => new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
+  /** 不经模型做出来的内部文件：登记成事项成果，下载时照内部稿带标识、留痕 */
+  const internalFile = (id: Identity, matterId: string, filename: string, bytes: Buffer, tool: string, note: string): { artifact_version_id: string; filename: string } => {
+    const d = a.depsOf(id.tenantId);
+    const put = d.blobs.put(bytes, matterId);
+    const aid = newId("artifactVersion");
+    d.db.tx(() => {
+      const n = d.db.get<{ n: number }>(`SELECT COALESCE(MAX(version), 0) + 1 AS n FROM artifact_versions WHERE matter_id = ? AND kind = 'agent_report' AND audience = 'internal'`, [matterId])!.n;
+      d.db.run(
+        `INSERT INTO artifact_versions (artifact_version_id, tenant_id, matter_id, run_id, kind, version, baseline_id, audience, status, filename, sha256, storage_uri, open_items, manifest, created_by, lineage)
+         VALUES (?,(SELECT tenant_id FROM matters WHERE matter_id = ?),?,NULL,'agent_report',?,NULL,'internal','draft',?,?,?,'[]',?,?,?)`,
+        [aid, matterId, matterId, n, filename, put.sha256, put.storage_uri, JSON.stringify({ tool, note, draft: { form: "original" } }), id.userId, `${tool.replace("analysis.", "").replace("_", "-")}:${filename}:${matterId}`],
+      );
+    });
+    a.audit(id, tool, matterId, put.sha256);
+    return { artifact_version_id: aid, filename };
+  };
   return {
     "analysis.view": (p, id) => view(read(p, id).matter_id, id),
+    /** 证明链：请求或抗辩 → 要件 → 事实 → 证据与反证，每一级带编号与出处（矩阵与证据关系图用）。 */
+    "analysis.proof_map": (p, id) => proofMap(a.depsOf(id.tenantId), read(p, id).matter_id),
     "analysis.case": (p, id) => {
       const m = write(p, id);
       setCase(a.depsOf(id.tenantId), { matterId: m.matter_id, userId: id.userId }, { case_type: p?.case_type, read_ahead: p?.read_ahead });
@@ -174,19 +204,16 @@ export function createAnalysisApi(a: AnalysisApiDeps): Record<string, Handler> {
       const rows = crossRows(listEvidence(d, m.matter_id));
       if (rows.length === 0) throw validation("还没有要质证的证据。先在证据里把对方提交的勾上“要质证”");
       const t = d.db.get<{ title: string; tenant_id: string }>(`SELECT title, tenant_id FROM matters WHERE matter_id = ?`, [m.matter_id])!;
-      const put = d.blobs.put(createStyledDocx(crossSheet(t.title, rows)), m.matter_id);
-      const aid = newId("artifactVersion");
-      const filename = "质证意见表.docx";
-      d.db.tx(() => {
-        const n = d.db.get<{ n: number }>(`SELECT COALESCE(MAX(version), 0) + 1 AS n FROM artifact_versions WHERE matter_id = ? AND kind = 'agent_report' AND audience = 'internal'`, [m.matter_id])!.n;
-        d.db.run(
-          `INSERT INTO artifact_versions (artifact_version_id, tenant_id, matter_id, run_id, kind, version, baseline_id, audience, status, filename, sha256, storage_uri, open_items, manifest, created_by, lineage)
-           VALUES (?,?,?,NULL,'agent_report',?,NULL,'internal','draft',?,?,?,'[]',?,?,?)`,
-          [aid, t.tenant_id, m.matter_id, n, filename, put.sha256, put.storage_uri, JSON.stringify({ tool: "analysis.cross_sheet", note: "按证据页的质证意见生成，未经模型", draft: { form: "original" } }), id.userId, `cross-sheet:${m.matter_id}`],
-        );
-      });
-      a.audit(id, "analysis.cross_sheet", m.matter_id, put.sha256);
-      return { artifact_version_id: aid, filename };
+      return internalFile(id, m.matter_id, "质证意见表.docx", createStyledDocx(crossSheet(t.title, rows)), "analysis.cross_sheet", "按证据页的质证意见生成，未经模型");
+    },
+    /** 时间轴、证据关系图：用事项里已有的事实、要件与证据画，不经模型。 */
+    "analysis.chart": (p, id) => ledgerChart(a.depsOf(id.tenantId), read(p, id).matter_id, ledgerKind(p?.kind), today()),
+    /** 存成演示稿：放进成果，能直接拖改 */
+    "analysis.chart_save": (p, id) => {
+      const m = write(p, id);
+      const v = ledgerChart(a.depsOf(id.tenantId), m.matter_id, ledgerKind(p?.kind), today());
+      if (v.scenes.length === 0) throw validation(v.kind === "timeline" ? "还没有带日期的事实" : "还没有列要件");
+      return internalFile(id, m.matter_id, v.kind === "timeline" ? "案件时间轴.pptx" : "证据关系图.pptx", createPptx(v.title, v.scenes), "analysis.chart_save", "按事项里的事实与证据生成，未经模型");
     },
     "analysis.assess": async (p, id) => {
       const m = write(p, id);

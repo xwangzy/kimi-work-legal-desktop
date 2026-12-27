@@ -12,7 +12,7 @@ import { createPrivateKey, createPublicKey } from "node:crypto";
 import { currentTenantEpoch, getDeviceKeys, stageDeviceRecovery } from "../../devices.ts";
 import { diagnoseView } from "../../services/cloud-connection.ts";
 import { fetchRegistrationMeta, loginBody, smsPhoneInput, smsSendResult } from "../../services/onboarding.ts";
-import { localEgressSql } from "../../services/egress-origin.ts";
+import { unsureSendsFor } from "../../services/home-inbox.ts";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { nowIso } from "../../db.ts";
 import { ocrReady } from "../../services/parse-pipeline.ts";
@@ -25,7 +25,7 @@ import { type Handler, audit, requireMatterAccess } from "../model.ts";
 import type { ApiContext } from "./context.ts";
 
 export const accountHandlers = (cx: ApiContext): Record<string, Handler> => ({
-  // ─── 连接检测（第 52 批（IP 部署）；设置 → 备份与安全 → 检测连接）：给所内 IT 分清证书问题与断网 ───
+  // ─── 连接检测（第 52 批（IP 部署）；设置 → 帮助与诊断 → 检测连接）：给所内 IT 分清证书问题与断网 ───
   // 闸门按与真实流量相同的钉住集与演示 CA 对各中软上游 GET /healthz（不带凭据、不放宽任何证书校验）；只回分类、主机与端口、耗时、钉住短前缀
   "connection.diagnose": async (_p, _id) => {
     if (!cx.gate) return diagnoseView({ ok: false, reason: "gate_not_configured" });
@@ -67,9 +67,8 @@ export const accountHandlers = (cx: ApiContext): Record<string, Handler> => ({
         rejected_tool_calls: cx.localStats.rejectedToolCalls,
       },
       ocr: {
-        available: ocrReady({ ocrModelPaths: cx.ocrModelPaths, mockOcr: cx.parseMock }),
-        mock_engine: cx.parseMock,
-        note: ocrReady({ ocrModelPaths: cx.ocrModelPaths, mockOcr: cx.parseMock }) ? "本机 OCR 就绪（PP-OCRv5 mobile，全程本机零外发）" : "本机 OCR 未就绪（模型缺失：npm run fetch:ocr-models）；扫描/图片页将按 unreadable 如实标记，不伪造文本",
+        available: ocrReady({ ocrModelPaths: cx.ocrModelPaths }),
+        note: ocrReady({ ocrModelPaths: cx.ocrModelPaths }) ? "本机 OCR 就绪（PP-OCRv6，全程本机零外发）" : "本机 OCR 未就绪（模型缺失：npm run fetch:ocr-models）；扫描/图片页将按 unreadable 如实标记，不伪造文本",
       },
       lawdb_package: cx.lawdb.packageVersion,
       // V55 恢复第 9 项：能不能用系统听写——律所允许，或这是个人空间（由本人决定）；本人还要在这台电脑上打开
@@ -110,12 +109,7 @@ export const accountHandlers = (cx: ApiContext): Record<string, Handler> => ({
             sole_exit: "应用层约束",
             // 结果不明的出站（复核 S4-21）：进入人工对账
             // 第 74 批：只数这台电脑写的（同事任务的记录经同步收到，不要求本机核对）
-            unresolved:
-              cx.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM egress_records e WHERE e.tenant_id = ? AND e.outcome = 'unknown' AND json_extract(e.note, '$.reconcile') = 'pending' AND ${localEgressSql("e")}`, [
-                id.tenantId,
-                cx.keyctx.device.deviceId,
-                cx.keyctx.device.deviceId,
-              ])?.n ?? 0,
+            unresolved: unsureSendsFor(cx.db, id, cx.keyctx.device.deviceId).reduce((n, x) => n + x.n, 0),
           }
         : null,
       // 第 73 批（D-309，契约 §2.6）：同事之间同步到期前 7 天提醒（侧栏与团队页）；没开通、开发形态或还早为 null。
@@ -158,7 +152,7 @@ export const accountHandlers = (cx: ApiContext): Record<string, Handler> => ({
   },
   // ─── 用量与上限（第 9 批 S3）：本所本月用量、律所设的月度上限（硬停）；管理员与合伙人另看按成员明细 ───
   "quota.status": async (_p, id) => {
-    if (!cx.deps.controlPlane) return { mode: "local_dev", edition: cx.edition, note: cx.edition === "trial" ? "试用版：不统计你的用量" : "开发形态：你的额度只在开发网关内存里，不显示用量" };
+    if (!cx.deps.controlPlane) return { mode: "local_dev", edition: cx.edition, note: cx.edition === "trial" ? "试用版：不统计你的用量" : "本机版：没有连接中软账号，不统计额度" };
     const view = await cx.cpCall(() => cx.deps.controlPlane!.quota());
     // 成员编号换成本机成员名（控制面只知道有账号的成员的姓名）
     const names = new Map(cx.db.all<{ user_id: string; display_name: string }>(`SELECT user_id, display_name FROM users WHERE tenant_id = ?`, [id.tenantId]).map((r) => [r.user_id, r.display_name]));

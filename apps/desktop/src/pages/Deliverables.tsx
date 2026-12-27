@@ -14,17 +14,20 @@
  *   共同针对的文件在任务那一行说一次，和事项名重复的后缀不写（lib/deliverables.ts taskTitles）；完整名称在悬停与预览头；
  * - 上下键在文件之间移动（宽窗口同时换预览）；搜索、筛选后选中项不在列表里时自动换到第一份。
  */
-import { docHref, isWord, signHref } from "../lib/doc-page.ts";
+import { docHref, editHref, isWord, signHref } from "../lib/doc-page.ts";
 import { Fragment, useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
-import { api, type Matter } from "../api.ts";
+import { useNarrow } from "../lib/use-narrow.ts";
+import { api, onKernelEvent, type Matter } from "../api.ts";
 import { nav } from "../App.tsx";
 import { AUDIENCE_LABELS, fileListName, fmtWhen } from "../lib/labels.ts";
-import { deliveryPackage, fileCount, foldEarlierRuns, groupByTask, groupDeliverables, inFilter, isPrimaryFile, nameParts, PACKAGE_REASON_TEXT, splitTaskFiles, taskCountText, taskGroupLabel, taskPrimary, taskTitles, visibleStages, whenText, type DeliverableFilter } from "../lib/deliverables.ts";
+import { deliveryPackage, fileCount, foldEarlierRuns, groupByTask, groupDeliverables, inFilter, isPrimaryFile, nameParts, PACKAGE_REASON_TEXT, splitTaskFiles, taskCountText, taskGroupLabel, taskPrimary, taskTitles, visibleStages, whenText, withoutAnswers, type DeliverableFilter } from "../lib/deliverables.ts";
 import { FileRows, ProcessRows, type MenuItem } from "../components/ArtifactRow.tsx";
-import { restoredPlain, restoreTokens } from "../lib/tokens.ts";
+import { restoredPlain, restoreTokens, hasTokens } from "../lib/tokens.ts";
+import { FilterChips } from "../components/FilterChips.tsx";
 import { Icon } from "../components/Icons.tsx";
 import { ListSkeleton, LoadError } from "../components/Loading.tsx";
 import { DeliverablePreview, DeliverablePreviewEmpty, type PreviewRow } from "../components/DeliverablePreview.tsx";
+import { saveToKb } from "../components/KbSave.tsx";
 
 type Row = any & { matter_id: string; matter_title: string; display: string };
 
@@ -32,7 +35,7 @@ type Row = any & { matter_id: string; matter_title: string; display: string };
 async function matterRows(m: Matter): Promise<Row[]> {
   const a = await api.listArtifacts(m.matter_id);
   const titles = a.artifacts.map((x: any) => `${x.title ?? ""}\n${x.filename ?? ""}`).join("\n");
-  const map = titles.includes("〔") ? await restoreTokens(m.matter_id, titles).catch(() => new Map<string, string | null>()) : new Map<string, string | null>();
+  const map = hasTokens(titles) ? await restoreTokens(m.matter_id, titles).catch(() => new Map<string, string | null>()) : new Map<string, string | null>();
   return a.artifacts.map((x: any) => ({ ...x, matter_id: m.matter_id, matter_title: m.title, display: fileListName(x, (t) => restoredPlain(t, map)), save_name: restoredPlain(String(x.filename ?? ""), map) }));
 }
 
@@ -60,7 +63,6 @@ export function DeliverablesPage() {
   const [query, setQuery] = useState("");
   const [note, setNote] = useState("");
   const [err, setErr] = useState("");
-  const [busyId, setBusyId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   // 第 66 批（V40 P0-3）：右侧就地预览——宽窗口点一行在右边看内容与版本；窄窗口（< 1100px）仍直接进复核页
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -76,7 +78,7 @@ export function DeliverablesPage() {
         const all = got.flatMap((g) => (g.status === "fulfilled" ? g.value : []));
         setMissed(got.filter((g) => g.status === "rejected").length);
         all.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-        setRows(all);
+        setRows(withoutAnswers(all));
       })
       .catch((e) => {
         setLoadErr((e as Error).message);
@@ -85,6 +87,7 @@ export function DeliverablesPage() {
   };
   useEffect(() => {
     void load();
+    return onKernelEvent((m) => void (m?.type === "sync.applied" && load()));
   }, []);
   // 搜索（第 48 批）：按文件名或事项名筛，在本机内存里做（名称已还原）
   const q = query.trim().toLowerCase();
@@ -118,7 +121,7 @@ export function DeliverablesPage() {
         for (const e of [...t.split.files, ...t.split.process, ...t.split.earlier]) {
           const all = [e.latest, ...e.older];
           const hit = all.find((x: any) => x.artifact_version_id === selectedId);
-          if (hit) return { row: hit as PreviewRow, versions: all as PreviewRow[], task: taskGroupLabel(t, (iso) => whenText(fmtWhen(iso))) };
+          if (hit) return { row: hit as PreviewRow, versions: all as PreviewRow[], task: taskGroupLabel({ ...t, first_doc: firstDoc(t) }, (iso) => whenText(fmtWhen(iso))) };
         }
     return null;
   }, [selectedId, groups]);
@@ -150,46 +153,24 @@ export function DeliverablesPage() {
       setDownloadingId(null);
     }
   };
-  const submit = async (r: any) => {
-    if (isWord(r.filename)) return nav(docHref(r.artifact_version_id, r.filename));
-    setBusyId(r.artifact_version_id);
-    setErr("");
-    try {
-      await api.submitReview(r.artifact_version_id);
-      nav(`/review/${r.artifact_version_id}`);
-      void load();
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setBusyId(null);
-    }
-  };
   // 行尾“更多”：复核页（宽窗口时点行是预览，复核页从这里去）、这次任务
   const rowMenu = (r: any): MenuItem[] => [
     ...(wide ? [...(isWord(r.filename) ? [{ label: "打开稿子", onSelect: () => nav(docHref(r.artifact_version_id, r.filename)) }] : []), ...(r.status === "approved" ? [{ label: "查看签发记录", onSelect: () => nav(signHref(r.artifact_version_id, r.filename)) }] : isWord(r.filename) ? [] : [{ label: "打开复核页", onSelect: () => nav(`/review/${r.artifact_version_id}`) }])] : []),
     ...(r.run_id ? [{ label: "看这次任务", onSelect: () => nav(`/run/${r.run_id}/${r.matter_id}`) }] : []),
+    ...(/\.(docx|md|markdown|txt)$/i.test(r.filename) ? [{ label: "存进知识库…", onSelect: () => saveToKb({ source: { artifact_version_id: r.artifact_version_id } }) }] : []),
     { label: "打开事项", onSelect: () => nav(`/matter/${r.matter_id}`) },
   ];
   const stages = visibleStages(counts);
   const total = count("all");
   const emptyText = q ? `没有找到“${query.trim()}”` : EMPTY_TEXT[filter];
-  // 按复核状态筛选（第 67 批收成一条安静的分段；第三轮去掉流程箭头，只当筛选标签用）：全部 | 草稿 · 待复核 · 已签发（· 已退回）
+  // 按复核状态筛选：全部 | 草稿 · 待复核 · 已签发（· 已退回），带份数，含义在悬停提示
   const flow = (
-    <div className="dl-flow" role="tablist" aria-label="按复核流程筛选">
-      <button role="tab" aria-selected={filter === "all"} className={`dl-flow-step dl-flow-all${filter === "all" ? " on" : ""}`} onClick={() => choose("all")}>
-        <span className="dl-flow-label">全部</span>
-        <span className="dl-flow-n">{rows === null ? "–" : total}</span>
-      </button>
-      <span className="dl-flow-div" aria-hidden="true" />
-      {stages.map((s) => (
-        <span key={s.key} className="dl-flow-seg">
-          <button role="tab" aria-selected={filter === s.key} title={`${s.label}：${s.note}`} className={`dl-flow-step dl-flow-${s.key}${filter === s.key ? " on" : ""}${rows !== null && counts[s.key] === 0 ? " zero" : ""}`} onClick={() => choose(s.key)}>
-            <span className="dl-flow-label">{s.label}</span>
-            <span className="dl-flow-n">{rows === null ? "–" : counts[s.key]}</span>
-          </button>
-        </span>
-      ))}
-    </div>
+    <FilterChips<Filter>
+      label="按签发进度筛选"
+      items={[{ key: "all", label: "全部", n: rows === null ? null : total }, ...stages.map((s) => ({ key: s.key, label: s.label, n: rows === null ? null : counts[s.key], tone: STAGE_TONE[s.key], hint: `${s.label}：${s.note}` }))]}
+      value={filter}
+      onChange={choose}
+    />
   );
   return (
     <main className={`main dlws-main${ws ? " is-ws" : ""}`}>
@@ -250,12 +231,12 @@ export function DeliverablesPage() {
                       {files > 0 && <span className="dl-matter-meta">{files} 份</span>}
                     </div>
                     {/* 同一种任务跑了几次：最新一次照常列出，更早的收成一行（第三轮，独立评审 #2） */}
-                    {foldEarlierRuns(g.tasks, (t) => (t.run_id ? taskGroupLabel({ ...t, started_at: null }, () => "") : ""), (t) => t.files.map((e) => t.titles.names.get(String(e.latest.display))?.title ?? String(e.latest.display))).map(({ task, earlier, renewed }) => {
+                    {foldEarlierRuns(g.tasks, (t) => (t.run_id ? `${taskGroupLabel({ ...t, first_doc: firstDoc(t), started_at: null }, () => "")}|${t.about ?? ""}` : ""), (t) => t.split.files.length > 0 && t.split.files.every((e) => e.replaced)).map(({ task, earlier }) => {
                       const renderTask = (t: typeof task) => (
                         <div key={t.run_id ?? "none"} className="dl-task">
                           <TaskHead
-                            label={taskGroupLabel(t, (iso) => whenText(fmtWhen(iso)))}
-                            subject={t.titles.shared}
+                            label={taskGroupLabel({ ...t, first_doc: firstDoc(t) }, (iso) => whenText(fmtWhen(iso)))}
+                            subject={t.titles.shared || (t.about ?? "")}
                             // 组头写这次任务一共几份文件（复核 RB16B-11：状态筛选之后只显示一部分时说清）
                             count={t.split.files.length > 0 && fileCount(t.files) < fileCount(t.split.files) ? taskCountText(fileCount(t.files), fileCount(t.split.files)) : null}
                           >
@@ -281,8 +262,7 @@ export function DeliverablesPage() {
                                     onOpen={open}
                                     onDownload={(r) => void download(r)}
                                     downloadingId={downloadingId}
-                                    onSubmit={(r) => void submit(r)}
-                                    busyId={busyId}
+                                    onEdit={(r) => nav(editHref(r.artifact_version_id, r.filename))}
                                     selectedId={wide ? selectedId : null}
                                     versionsInline={!wide}
                                     menu={rowMenu}
@@ -300,7 +280,7 @@ export function DeliverablesPage() {
                         <Fragment key={task.run_id ?? "none"}>
                           {renderTask(task)}
                           {earlier.length > 0 && (
-                            <EarlierRuns runs={earlier.length} files={earlier.reduce((n, t) => n + fileCount(t.files), 0)} renewed={renewed} defaultOpen={!!selectedId && earlier.some((t) => [...t.files, ...t.process].some((e) => [e.latest, ...e.older].some((x: any) => x.artifact_version_id === selectedId)))}>
+                            <EarlierRuns runs={earlier.length} files={earlier.reduce((n, t) => n + t.files.length, 0)} defaultOpen={!!selectedId && earlier.some((t) => [...t.files, ...t.process].some((e) => [e.latest, ...e.older].some((x: any) => x.artifact_version_id === selectedId)))}>
                               {earlier.map(renderTask)}
                             </EarlierRuns>
                           )}
@@ -321,8 +301,6 @@ export function DeliverablesPage() {
                 versions={picked.versions}
                 taskLabel={picked.task}
                 onDownload={(r) => void download(r)}
-                onSubmit={(r) => void submit(r)}
-                busy={busyId === picked.row.artifact_version_id}
                 downloading={downloadingId === picked.row.artifact_version_id}
               />
             ) : (
@@ -334,23 +312,13 @@ export function DeliverablesPage() {
   );
 }
 
-/** 窗口够宽（≥ 1100px）才在成果页右侧预览；窄了仍点开进复核页。 */
-function useWide(): boolean {
-  const q = "(min-width: 1100px)";
-  const [w, setW] = useState(() => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(q).matches);
-  useEffect(() => {
-    if (typeof window.matchMedia !== "function") return;
-    const m = window.matchMedia(q);
-    const on = () => setW(m.matches);
-    m.addEventListener("change", on);
-    return () => m.removeEventListener("change", on);
-  }, []);
-  return w;
-}
+/** 窗口够宽（≥ 1100px）才在成果页右侧预览；窄了仍点开进签发页。 */
+const useWide = (): boolean => !useNarrow("(max-width: 1099.98px)");
 
 type Filter = DeliverableFilter;
+const STAGE_TONE = { draft: "neutral", pending_review: "warning", approved: "success", rejected: "danger" } as const;
 const EMPTY_TEXT: Record<Filter, string> = {
-  draft: "没有还没复核的草稿",
+  draft: "没有草稿",
   pending_review: "没有等签发的文件",
   rejected: "没有被退回的文件",
   approved: "还没有签发的文件",
@@ -367,27 +335,35 @@ function TaskHead({ label, count, subject = "", children }: { label: string; cou
   const when = i > 0 ? label.slice(i + 3) : "";
   return (
     <div className="dl-task-head">
-      <span className="dl-task-name">{name}</span>
-      {subject && (
-        <span className="dl-task-subject" title={`这次任务针对：${subject}`}>
-          {subject}
+      <span className="dl-task-label" title={subject ? `写的是：${subject}` : undefined}>
+        {/* 是哪一笔紧跟着做的是什么；地方不够时先让时间，不让它（V57 第八轮界面评审） */}
+        <span className="dl-task-what">
+          <span className="dl-task-name">{name}</span>
+          {subject && <span className="dl-task-subject">{subject}</span>}
         </span>
-      )}
-      <span className="dl-task-meta">{[when, count].filter(Boolean).join(" · ")}</span>
+        <span className="dl-task-meta">{[when, count].filter(Boolean).join(" · ")}</span>
+      </span>
       <span className="dl-task-actions">{children}</span>
     </div>
   );
 }
 
+/** 这次任务交出的第一份文书的短名。 */
+const firstDoc = (t: { split: { files: readonly { latest: any }[] }; titles: ReturnType<typeof taskTitles> }): string | null => {
+  const e = t.split.files[0];
+  return e ? (t.titles.names.get(String(e.latest.display))?.title ?? String(e.latest.display)) : null;
+};
+
 /** 更早几次运行（第三轮）：默认收起的一行“更早 N 次运行（M 份）· 已有新版”，展开是那几次的任务行与文件。选中的文件在里面时默认展开。 */
-function EarlierRuns({ runs, files, renewed, defaultOpen, children }: { runs: number; files: number; renewed: boolean; defaultOpen: boolean; children: ReactNode }) {
+function EarlierRuns({ runs, files, defaultOpen, children }: { runs: number; files: number; defaultOpen: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(defaultOpen);
+  if (files === 0) return null;
   return (
     <div className={`dl-earlier${open ? " open" : ""}`}>
       <button className="dl-proc-toggle dl-earlier-toggle" aria-expanded={open} title="同一种任务后来又运行过，最新一次在上面；更早的文件仍在，没有删除" onClick={() => setOpen((v) => !v)}>
         <span className="dl-proc-chev" aria-hidden="true">{Icon.chevron()}</span>
         更早 {runs} 次运行（{files} 份）
-        {renewed && <span className="dl-earlier-note">· 已有新版</span>}
+        <span className="dl-earlier-note">· 已有新版</span>
       </button>
       {open && <div className="dl-earlier-body">{children}</div>}
     </div>
@@ -415,14 +391,15 @@ export function MatterDeliverables({ matterId }: { matterId: string }) {
       .finally(() => setDownloadingId(null));
   };
   const [reload, setReload] = useState(0);
+  useEffect(() => onKernelEvent((m) => (m?.type === "sync.applied" ? setReload((n) => n + 1) : undefined)), []);
   useEffect(() => {
     setLoadErr("");
     api
       .listArtifacts(matterId)
       .then(async (a) => {
         const titles = a.artifacts.map((x: any) => `${x.title ?? ""}\n${x.filename ?? ""}`).join("\n");
-        const map = titles.includes("〔") ? await restoreTokens(matterId, titles).catch(() => new Map<string, string | null>()) : new Map<string, string | null>();
-        setRows([...a.artifacts].sort((x: any, y: any) => String(y.created_at).localeCompare(String(x.created_at))).map((x: any) => ({ ...x, display: fileListName(x, (t) => restoredPlain(t, map)), save_name: restoredPlain(String(x.filename ?? ""), map) })));
+        const map = hasTokens(titles) ? await restoreTokens(matterId, titles).catch(() => new Map<string, string | null>()) : new Map<string, string | null>();
+        setRows(withoutAnswers([...a.artifacts] as any[]).sort((x: any, y: any) => String(y.created_at).localeCompare(String(x.created_at))).map((x: any) => ({ ...x, display: fileListName(x, (t) => restoredPlain(t, map)), save_name: restoredPlain(String(x.filename ?? ""), map) })));
       })
       .catch((e) => setLoadErr((e as Error).message));
   }, [matterId, reload]);
@@ -439,7 +416,7 @@ export function MatterDeliverables({ matterId }: { matterId: string }) {
         const p = packOpen ? deliveryPackage(t.rows) : null;
         return (
           <div key={t.run_id ?? "none"} className="dl-task">
-            <TaskHead label={taskGroupLabel(t, (iso) => whenText(fmtWhen(iso)))} subject={titles.shared} count={fileCount(sp.files) > 0 ? `${fileCount(sp.files)} 份文件` : null}>
+            <TaskHead label={taskGroupLabel({ ...t, first_doc: firstDoc({ split: sp, titles }) }, (iso) => whenText(fmtWhen(iso)))} subject={titles.shared || (t.about ?? "")} count={fileCount(sp.files) > 0 ? `${fileCount(sp.files)} 份文件` : null}>
               {t.run_id && (
                 <button className="btn-link" onClick={() => nav(`/run/${t.run_id}/${matterId}`)}>
                   看这次任务

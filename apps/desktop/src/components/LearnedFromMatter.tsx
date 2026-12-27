@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { learnedApi, type LearnedItem } from "../api-learned.ts";
 
-const KIND: Readonly<Record<string, string>> = { style: "写法", point: "办案要点", method: "方法" };
+const KIND: Readonly<Record<string, string>> = { style: "写法", point: "办案要点", method: "技能" };
 
 export function LearnedFromMatter({ matterId }: { matterId: string }) {
   const [items, setItems] = useState<LearnedItem[]>([]);

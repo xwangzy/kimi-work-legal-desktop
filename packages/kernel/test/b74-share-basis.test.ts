@@ -18,7 +18,9 @@ import { join } from "node:path";
 import { TEAM_BASIS, liveTaskIdentity, makeKernel, type TestKernel } from "./helpers.ts";
 import type { Kernel } from "../src/index.ts";
 import { kapMatterPolicy } from "../src/index.ts";
-import { AI_SUBPROCESSORS, LEGACY_TEAM_NOTICE_VERSION, SHARE_SYNC_SERVICE, basisNoticeStale, dataFlowsFor, noticeCovered, subprocessorsFor } from "../src/services/ai-authorization.ts";
+import { AI_SUBPROCESSORS, LEGACY_TEAM_NOTICE_VERSION, SHARE_SYNC_SERVICE, dataFlowsFor, noticeCovered, subprocessorsFor, CORE_SUBPROCESSORS } from "../src/services/ai-authorization.ts";
+/** D-513：测试内核没接外部数据库，记录与事项详情按核心清单（只列模型推理三家）。 */
+const REC = CORE_SUBPROCESSORS.version;
 import { aiAuthorizedOf, authorizationStateOf } from "../src/egress/gate-host.ts";
 import { normalizeShareBasis, SHARE_BASIS_AUDIT_ACTION } from "../src/services/share-basis.ts";
 
@@ -37,9 +39,6 @@ test("D-323 纯函数：团队与只有我同一份 AI 次处理者清单；旧�
   assert.doesNotMatch(JSON.stringify(AI_SUBPROCESSORS), /加密副本|同事之间同步/, "AI 次处理者里不再有同步的加密副本");
   assert.equal(LEGACY_TEAM_NOTICE_VERSION, "sp-2026-11-team");
   assert.deepEqual([noticeCovered("sp-2026-11"), noticeCovered("sp-2026-11-team"), noticeCovered("sp-2025-01"), noticeCovered(null), noticeCovered("")], [true, true, false, false, false]);
-  assert.equal(basisNoticeStale({ basis_notice_version: "sp-2026-11-team", collab_scope: "team" }), false);
-  assert.equal(basisNoticeStale({ basis_notice_version: "sp-2026-11-team", collab_scope: "personal" }), false);
-  assert.equal(basisNoticeStale({ basis_notice_version: "sp-2025-01", collab_scope: "team" }), true);
   const relay = dataFlowsFor("team", 2).find((f) => f.key === "zr_relay")!;
   assert.deepEqual([relay.label, relay.text, relay.when], ["中软", SHARE_SYNC_SERVICE.role, "on_team_share"]);
   assert.match(SHARE_SYNC_SERVICE.role, /^同事之间同步的服务方：保存加密副本，打不开内容；负责人删除事项后 7 天内清除，备份里的旧副本再过 14 天内清除$/);
@@ -57,12 +56,12 @@ test("D-323 内核：按旧团队清单记录的事项照常可用 AI（事项�
   const tk = await makeKernel({}, "b74sb-firm");
   kernels.push(tk.kernel);
   const team = (await tk.inv("matters.create", { title: "旧团队清单", stance: "原告", collab_scope: "team", basis: FULL, basis_source: "engagement_terms", basis_ref: REF, share_basis: { basis: "engagement_team" } })).matter;
-  assert.equal(team.basis_notice_version, AI_SUBPROCESSORS.version, "新记录按同一份清单");
+  assert.equal(team.basis_notice_version, REC, "新记录按同一份清单");
   // 第 73 批留下的记录（团队清单版本）
   tk.kernel.db.run(`UPDATE matters SET basis_notice_version = ? WHERE matter_id = ?`, [LEGACY_TEAM_NOTICE_VERSION, team.matter_id]);
   const g = (await tk.inv("matters.get", { matter_id: team.matter_id })).matter;
   assert.deepEqual([g.basis_state, g.basis_reconfirm], ["valid", false]);
-  assert.equal(g.subprocessors.version, AI_SUBPROCESSORS.version);
+  assert.equal(g.subprocessors.version, REC);
   assert.equal(kapMatterPolicy(tk.kernel.db, team.matter_id).basisComplete, true, "宿主事项策略同一口径");
   const est = await tk.inv("runs.estimate", { matter_id: team.matter_id, scenario: "a1.agent_task", goal: "审一下" });
   assert.notEqual(est.data_where.reconfirm, true, JSON.stringify(est.data_where));
@@ -81,7 +80,7 @@ test("D-323 内核：按旧团队清单记录的事项照常可用 AI（事项�
   assert.equal(gs.authorization_history.length, histBefore, "转团队共享不追加 AI 授权记录");
   assert.ok(gs.authorization_history.every((h: any) => h.current_version), "原来的授权仍是当前清单");
   const aa = await tk.inv("ai_authorization.get", { matter_id: solo.matter_id });
-  assert.equal(aa.subprocessors.version, AI_SUBPROCESSORS.version);
+  assert.equal(aa.subprocessors.version, REC);
   assert.deepEqual(aa.data_flows.map((f: any) => [f.key, f.when]), [["colleagues", "on_team_share"], ["zr_relay", "on_team_share"], ["ai_forward", "on_ai_use"]]);
   assert.equal(aa.share_basis.basis, "client_consent", "授权卡另带共享依据一行");
   const est2 = await tk.inv("runs.estimate", { matter_id: solo.matter_id, scenario: "a1.agent_task", goal: "审一下" });
@@ -181,6 +180,8 @@ async function folderPair(): Promise<void> {
     `INSERT OR IGNORE INTO devices (device_id, tenant_id, member_id, role, sign_pub_pem, enc_pub_pem, cert_json, status, key_epoch_at_issue) VALUES (?,?,?,?,?,?,?, 'active', 1)`,
     [bobDev.device_id, bobDev.tenant_id, bobDev.member_id, bobDev.role, bobDev.sign_pub_pem, bobDev.enc_pub_pem, bobDev.cert_json],
   );
+  // 乙的同事名单里有甲的姓名；没登记姓名的只写“本所律师”，不露账号编号（D-838 起）
+  fB.kernel.db.run(`INSERT INTO users (user_id, tenant_id, display_name) VALUES (?,?,'沈砚') ON CONFLICT(user_id) DO UPDATE SET display_name = excluded.display_name`, [`usr_${FF}_test-lawyer`, fB.kernel.identity.tenantId]);
 }
 const xA = async () => {
   await fA.inv("sync.export", { share_dir: share });
@@ -208,7 +209,7 @@ test("共享文件夹：依据随事项段到同事电脑（只读、记录人�
   assert.ok(im.segmentsApplied >= 1, JSON.stringify(im).slice(0, 400));
   const gB = (await fB.inv("matters.get", { matter_id: mid })).matter;
   assert.deepEqual([gB.share_basis.basis, gB.share_basis.ref, gB.share_basis.recorded_by], ["engagement_team", "委托合同 YF-2026-018", `usr_${FF}_test-lawyer`]);
-  assert.ok(gB.share_basis.recorded_by_name, "记录人按姓名显示");
+  assert.equal(gB.share_basis.recorded_by_name, "沈砚", "记录人按姓名显示");
   assert.ok(!anyFileContains(share, "YF-2026-018"), "共享介质上只有密文");
   assert.ok(!anyFileContains(share, solo.matter_id), "个人事项零字节出本机");
   // 同事（一起办）改不了
@@ -267,7 +268,7 @@ test("去向记录来源：同事任务的预写记录同步过来后不被本�
   const st = await fB.inv("kernel.status");
   assert.equal(st.egress_gate?.unresolved ?? 0, 0, "侧栏不再说“有联网记录需要核对”");
   const recs = (await fB.inv("egress.records", { matter_id: mid })).records;
-  assert.ok(recs.length === 2 && recs.every((r: any) => r.foreign === true && r.by_name), JSON.stringify(recs));
+  assert.ok(recs.length === 2 && recs.every((r: any) => r.foreign === true && r.by_name === "沈砚"), JSON.stringify(recs));
   const sum = await fB.inv("egress.summary", { run_id: live.rid });
   assert.equal(sum.foreign, true);
   assert.equal(sum.unresolved, 0);

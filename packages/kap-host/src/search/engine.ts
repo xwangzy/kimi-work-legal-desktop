@@ -27,6 +27,8 @@ export const MAX_FILE_BYTES = 256 * 1024 * 1024;
 /** 输出上限：上游只读 10 MiB（MAX_OUTPUT_BYTES），超出即判截断——略多写一点后停止检索。 */
 export const MAX_OUTPUT_BYTES = 10 * 1024 * 1024 + 64 * 1024;
 const BINARY_SNIFF = 64 * 1024;
+/** 切行之后每行在堆上的开销（切片字符串对象加数组槽位，取整偏大）。 */
+const LINE_HEAP_BYTES = 48;
 const MAX_IGNORE_FILE_BYTES = 1024 * 1024;
 
 export interface SearchDirEntry {
@@ -312,6 +314,8 @@ export interface RunSearchContext {
   pathClass: "posix" | "win32";
   fs: SearchFs;
   io: SearchIo;
+  /** 一份文件切行最多可占的堆（字节）。给出时先估算、放不下就如实报错：V8 的后台线程先撞上堆上限时会让整个宿主进程退出，不能靠事后兜底。 */
+  heapBudget?: number;
 }
 
 /** 运行一次检索；返回退出码（0 有结果、1 无结果、2 出错）。 */
@@ -632,6 +636,15 @@ class Searcher {
           // 多行模式整份读入：首 64 KiB 有 NUL 已在上面跳过；更靠后的 NUL 之前的完整行全部检索、行内容模式不附警告（实测 rg 15；复核 B 处置复核 N-03）
           bytes = bytes.subarray(0, this.spec.multiline ? bytes.lastIndexOf(0x0a, nul) + 1 : searchableBeforeNul(bytes, nul));
         }
+      }
+    }
+    if (this.ctx.heapBudget !== undefined) {
+      let lineCount = 1;
+      for (let i = bytes.indexOf(0x0a); i >= 0; i = bytes.indexOf(0x0a, i + 1)) lineCount += 1;
+      if (bytes.length + lineCount * LINE_HEAP_BYTES > this.ctx.heapBudget) {
+        this.ctx.io.err(`rg: ${display}: 宿主内检索内存超限：这份文件有 ${lineCount} 行，未检索，结果不完整（请缩小搜索范围，或在 Bash 中逐行或分块处理）\n`);
+        this.error = true;
+        return;
       }
     }
     let text = decodeText(bytes);

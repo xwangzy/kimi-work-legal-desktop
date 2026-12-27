@@ -25,7 +25,7 @@ export const MODE_HINTS: Record<RunMode, string> = {
   auto: "在本次用量上限内自己做完；开始时你同意过的检索不再逐条问；结果仍是草稿",
 };
 export const PREAUTH_LABELS: Record<string, string> = {
-  search_generalized: "去掉当事人名称后检索（改成“某公司 / 某人”再发出）",
+  search_generalized: "去掉当事人名称后检索（改为“某公司 / 某人”再发出）",
   fetch_allowlisted: "打开官方网站（法院、政府等）",
   connector_readonly: "只读查看律所系统",
 };
@@ -69,7 +69,7 @@ export const RUN_STATUS_LABELS: Record<string, string> = {
   succeeded: "已完成",
   partial: "部分完成",
   failed: "失败",
-  cancelled: "已取消",
+  cancelled: "已停止",
   expired: "已过期",
   timed_out: "已超时",
 };
@@ -80,6 +80,8 @@ export const RUN_STATUS_LABELS: Record<string, string> = {
  * - TERMINAL_STATUSES：不会再自动推进的状态（与 domain SETTLED_RUN_STATUSES 相同 = 终态 + reconciling）。
  *   reconciling 是“需要你处理、未结束”：任务页据此停止快速轮询并显示核实卡，侧栏徽标显示“待核实”。
  */
+/** 事项的 analysis_as_of：法条按这一天的版本核，缺省今天。 */
+export const AS_OF_LABEL = "按哪天的法律";
 export const RUN_TERMINAL_STATUSES: readonly string[] = ["succeeded", "partial", "failed", "cancelled", "expired", "timed_out"];
 export const RUN_NEEDS_LAWYER_STATUSES: readonly string[] = ["reconciling"];
 export const TERMINAL_STATUSES: readonly string[] = [...RUN_TERMINAL_STATUSES, ...RUN_NEEDS_LAWYER_STATUSES];
@@ -89,7 +91,7 @@ export const SCENARIO_LABELS: Record<string, string> = {
   "s1b.draft_compare": "回稿比对",
   "s2.case_file": "整理案卷",
   "s6.redaction": "对外脱敏",
-  "a1.agent_task": "自由描述",
+  "a1.agent_task": "按你写的做",
 };
 
 /** 成果在列表里的名称：Agent 产出的文件用文件名（同一任务可能有多份），其余用类别名。 */
@@ -216,7 +218,7 @@ export function destLabelOf(r: { destination_kind: string; destination_host?: st
 export const CITE_STATE_LABELS: Record<string, string> = {
   source_verified: "来源已核",
   version_verified: "版本已核",
-  support_pending: "支持待判",
+  support_pending: "合不合用待你定",
   lawyer_confirmed: "律师已确认",
   intercepted: "已拦截",
   unverified_offline: "未核实（离线）",
@@ -354,25 +356,39 @@ export const PARSE_FLAG_TEXT: Record<string, string | ((n: string) => string)> =
   scanned_pages: (n) => `${n} 页是扫描件（文字是识别出来的）`,
   ocr_low_quality_pages: (n) => `${n} 页识别不清，请核对原件`,
   unreadable_pages: (n) => `${n} 页没有读出文字`,
-  ocr_mock_engine: "文字识别为演示引擎，结果不可信",
   ocr_unavailable: "本机文字识别不可用，扫描页没有读出文字",
+  converted_from: (ext) => `由 .${ext} 自动转换，版面可能与原文件略有出入`,
 };
 
 /** 这份材料的文字有识别出来的部分（扫描页、图片、识别不清或没读出的页）：材料表上给“重新识别”（第 79 批 D-406）。 */
 export function canReocr(flags: readonly string[]): boolean {
-  return flags.some((f) => /^(?:image_ocr|scanned_pages|ocr_low_quality_pages|unreadable_pages|ocr_mock_engine|ocr_unavailable)(?::|$)/.test(f));
+  return flags.some((f) => /^(?:image_ocr|scanned_pages|ocr_low_quality_pages|unreadable_pages|ocr_unavailable)(?::|$)/.test(f));
 }
 
+/** 扫描件里认不准、或校验对不上的一处。 */
+export interface Unclear {
+  text: string;
+  context: string;
+  issue: string | null;
+  page_no: number;
+}
+/** 一处写成一句：“第 1 页“…12.50 万元…”里的“12.50””；校验对不上的写明为什么。 */
+export const unclearLine = (u: Unclear): string => `第 ${u.page_no} 页“${u.context.trim()}”${u.context.trim() === u.text.trim() ? "" : `里的“${u.text.trim()}”`}${u.issue ? `：${u.issue}` : ""}`;
+
 /** 材料表“读取”列里的短说明（第 79 批 D-406）：只写文字识别相关的几项，完整说明放悬停提示；没有识别相关的项时为空。 */
-export function ocrShortNote(flags: readonly string[]): string {
+/** unclear：知道是哪几个字的，直接写出来，不只说“这一页识别不清”（V57 产品负责人第四轮：全对的一页也叫人整页核，几次以后就没人看了）。 */
+export function ocrShortNote(flags: readonly string[], unclear: readonly Unclear[] = []): string {
   const out: string[] = [];
+  const known = new Set(unclear.map((u) => u.page_no)).size;
   for (const f of flags) {
     const [key, arg = ""] = f.split(":", 2) as [string, string?];
-    if (key === "ocr_low_quality_pages") out.push(`${arg} 页识别不清`);
+    if (key === "ocr_low_quality_pages") {
+      if (unclear.length > 0) out.push(`${unclear.length} 处认不准：${unclear.slice(0, 2).map((u) => `“${u.text.trim().slice(0, 20)}”`).join("")}${unclear.length > 2 ? "等" : ""}`);
+      if (Number(arg) > known) out.push(`${unclear.length > 0 ? `另有 ${Number(arg) - known}` : arg} 页识别不清`);
+    }
     else if (key === "unreadable_pages") out.push(`${arg} 页没读出文字`);
     else if (key === "scanned_pages") out.push(`扫描件 ${arg} 页`);
     else if (key === "ocr_unavailable") out.push("本机识别不可用");
-    else if (key === "ocr_mock_engine") out.push("演示识别引擎");
   }
   if (out.length === 0 && flags.includes("image_ocr")) out.push("图片识别");
   return out.length > 0 ? `${out.join(" · ")}，请核对原件` : "";
@@ -418,6 +434,18 @@ export function clipTitle(title: string, max = 28): string {
  * 任务名（第 26 批）：场景卡发起的任务用卡名（内核快照里的 title）；律师自己描述的任务用描述的前 max 字；都没有时用场景名。
  * 不拿拼好的任务说明当标题（走查：执行页、首页“继续工作”的标题是“请审查这份买卖合同，我方立场以事项为准；”）。
  */
+/** 只交代身份或立场、没说要办什么的开头句：“我们代表买方（某公司）。”“我方是承租人。” */
+const STANDING_ONLY = /^(?:(?:我们?|我方|本所|客户)(?:是|代表|为|受)[^。；;]{1,60}|这是[^。；;，,]{1,40})[。；;]\s*/;
+/** 一段交代的短名（V56 第八轮界面评审小毛病 9）：跳过只说立场的开头，取第一句；第一句还长，在逗号处收住；都不行才截断。 */
+function shortAsk(text: string, max: number): string {
+  const rest = text.replace(STANDING_ONLY, "").trim();
+  const goal = [...rest].length >= 6 ? rest : text;
+  const first = goal.split(/[。！？!?；;]/)[0]!.trim();
+  if (first.length >= 6 && first.length <= max) return first;
+  const head = (first.length >= 6 ? first : goal).slice(0, max + 1);
+  const at = Math.max(head.lastIndexOf("，"), head.lastIndexOf("："));
+  return at >= 8 ? `${head.slice(0, at)}…` : clipTitle(goal, max);
+}
 export function runName(r: { title?: string | null; goal?: string | null; scenario?: string | null; input_snapshot?: unknown } | null | undefined, max = 30): string {
   const snap = r?.input_snapshot && typeof r.input_snapshot === "object" ? (r.input_snapshot as { title?: unknown; goal?: unknown }) : null;
   const title = String(r?.title ?? (typeof snap?.title === "string" ? snap.title : "")).trim();
@@ -426,7 +454,7 @@ export function runName(r: { title?: string | null; goal?: string | null; scenar
     .replace(/\s+/g, " ")
     .trim()
     .replace(/[；;，,、：:]+$/, "");
-  if (goal) return clipTitle(goal, max);
+  if (goal) return goal.length > max ? shortAsk(goal, max) : goal;
   return SCENARIO_LABELS[String(r?.scenario ?? "")] ?? "任务";
 }
 
@@ -501,4 +529,11 @@ export const RESEARCH_SOURCE_LABEL: Record<string, string> = { tianyancha: "天�
 export function resumeTitle(name: string): string {
   const base = name.replace(/（接着做）$/, "").trim() || "任务";
   return `${base.slice(0, 34)}（接着做）`;
+}
+
+/** 过程里“按《……》的技能处理”。查不到中文名的（只有内部名）写做的是哪一类，不把内部名露给律师（V56 第八轮界面评审 S15）。 */
+const PLAIN_SKILL: Readonly<Record<string, string>> = { "case-visuals": "按案件图示的方法处理", "amount-calc": "按计算方法处理", "litigation-budget": "按诉讼成本测算的方法处理", "citation-check": "按引用核对的方法处理", "issue-evidence-matrix": "按争点和证据整理的方法处理", "casefile-organize": "按案卷整理的方法处理" };
+export function skillLine(name: string): string {
+  const t = methodName(name);
+  return /[一-龥]/.test(t) ? `按《${t}》的技能处理` : (PLAIN_SKILL[t] ?? "按内置的方法处理");
 }

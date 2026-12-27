@@ -36,10 +36,10 @@ const L = (o: Partial<LocalOnboarding> = {}): LocalOnboarding => ({ tourSeen: fa
 const V = (o: { progress?: OnboardProgress | null; account?: { supported: boolean; completed_at?: string | null; dismissed_at?: string | null; steps_supported?: boolean; steps?: string[]; tour_seen_at?: string | null } | null; local?: LocalOnboarding; onHome?: boolean }) =>
   onboardVerdict({ progress: o.progress === undefined ? P() : o.progress, account: o.account ?? { supported: true }, local: o.local ?? L(), onHome: o.onHome ?? true, loginRequired: false });
 
-test("五步：建事项 → 加材料 → 选法律方法 → 发起任务 → 复核并交付成果；只看真实数据", () => {
+test("五步：建事项 → 加材料 → 选法律方法 → 发起任务 → 核对并交付成果；只看真实数据", () => {
   const steps = onboardSteps(P());
   assert.deepEqual(steps.map((s) => s.key), ["matter", "material", "method", "task", "deliver"]);
-  assert.deepEqual(steps.map((s) => s.title), ["建一个事项", "加材料", "选法律方法", "发起任务", "复核并交付成果"]);
+  assert.deepEqual(steps.map((s) => s.title), ["建一个事项", "加材料", "选法律技能", "发起任务", "核对并交付成果"]);
   assert.equal(doneCount(steps), 0);
   assert.equal(nextStep(steps)!.key, "matter");
   // 发起过任务但没用法律方法：第 4 步打勾、第 3 步没有；有成果但没签发 / 导出：第 5 步不打勾
@@ -52,7 +52,7 @@ test("五步：建事项 → 加材料 → 选法律方法 → 发起任务 → 
   assert.deepEqual(onboardSteps(old).map((s) => s.done), [true, true, true, true, true]);
   // 文案不出现研发用语；五步里没有设备级的备份
   for (const s of onboardSteps(P(), "team_member")) {
-    assert.doesNotMatch(`${s.title}${s.body}`, /执行域|出站闸门|令牌|Agent|计点|点数|Skill|技能/);
+    assert.doesNotMatch(`${s.title}${s.body}`, /执行域|出站闸门|令牌|Agent|计点|点数|Skill/);
     assert.doesNotMatch(`${s.title}${s.body}`, /备份|恢复包/);
   }
 });
@@ -71,8 +71,8 @@ test("“去做”去到真实位置，并在目标旁弹情境提示；提示�
   assert.deepEqual(onboardAction("deliver", P()), { kind: "home", hint: "composer#deliver-first" });
   assert.match(src("components/GuideCoach.tsx"), /data-tour="\$\{anchor\.split\("#"\)\[0\]\}"/, "“锚点#说法”按锚点找目标");
   assert.match(src("components/Composer.tsx"), /data-tour="composer"/);
-  assert.match(src("components/Composer.tsx"), /data-tour="composer-add"\s+className=\{`tool tool-plus/);
-  assert.match(src("pages/Home.tsx"), /data-tour="scenarios"/);
+  assert.match(src("components/Composer.tsx"), /"data-tour", "composer-add"/);
+  assert.match(src("components/AreaPicker.tsx"), /data-tour="scenarios"/);
   assert.match(src("components/Sidebar.tsx"), /data-tour=\{`nav-\$\{it\.key\}`\}/);
   for (const k of Object.keys(HINT_TEXT)) assert.ok(HINT_TEXT[k]!.length > 0 && HINT_TEXT[k]!.length <= 40, k);
 });
@@ -162,10 +162,10 @@ test("界面：首页不再嵌上手清单；App 挂上手宿主（OPEN_GUIDE �
   // 自动导览只在取到账号级状态之后判定一次（免得老律师新电脑先弹一下）
   assert.match(host, /if \(autoTried\.current \|\| !verdict\.autoTour \|\| acct === null\) return;/);
   // 只在 Work 的首页、事项、成果、方法库、期限页显示；执行、复核、问答、设置页让位
-  assert.match(host, /const COACH_PAGES: ReadonlySet<Route\["page"\]> = new Set\(\["home", "matters", "matter", "deliverables", "methods", "reminders", "run", "review"\]\);/);
+  assert.match(host, /const COACH_PAGES: ReadonlySet<Route\["page"\]> = new Set\(\["home", "matters", "matter", "deliverables", "methods", "reminders", "review"\]\);/, "任务页不显示：圆点会压住停止与发送键（V57）");
   // 复评 P2-11：任务执行与复核页只显示收起的圆点；复评 P1-10：收成圆点用向下箭头（× 只留给“不再显示”）
   // 第二轮评审 N10：成果页也只留圆点（展开的浮标盖住预览右下角）
-  assert.match(host, /const COMPACT_PAGES: ReadonlySet<Route\["page"\]> = new Set\(\["run", "review", "deliverables", "matter"\]\);/);
+  assert.match(host, /const COMPACT_PAGES: ReadonlySet<Route\["page"\]> = new Set\(\["review", "deliverables", "matter", "matters", "methods", "reminders"\]\);/);
   // 第三轮复核 R5 / R8：“开始第一件工作”等导览卸载后再聚焦输入框；上面开着弹窗时 Esc 不连带收起上手面板
   assert.match(host, /if \(then === "compose"\) setTimeout\(focusComposer, 80\)/);
   assert.match(host, /if \(panelClosesOnEscape\(e, !!document\.querySelector\("\.modal-mask"\)\)\) setOpen\(false\);/);

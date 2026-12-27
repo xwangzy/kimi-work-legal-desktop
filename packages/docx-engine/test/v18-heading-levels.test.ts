@@ -51,22 +51,6 @@ test("缺省层级与旧入参：正文 XML 逐字节相同（level 1 与不写 
   assert.equal(styleOf(a, "二、分析意见"), "KwlHeading1");
 });
 
-test("应用内预览认本产品的标题样式：标题居中、一二三级标题各有层级（此前都排成普通段落）", async () => {
-  const { renderDocxHtml } = await import("../src/render-html.ts");
-  const buf = createDocx("案情分析备忘录", [
-    { heading: "四、争点与证据强弱", paragraphs: ["本部分按争点逐一分析。"] },
-    { heading: "（一）付款条件是否成就", level: 2, paragraphs: ["合同约定验收合格后付款。"] },
-    { heading: "1. 验收是否完成", level: 3, paragraphs: ["材料显示已签署验收单。"] },
-  ]);
-  const { html } = renderDocxHtml(buf);
-  assert.match(html, /<h2 class="kwl-title">[^<]*案情分析备忘录/);
-  // V41 第 67 批：段落带上样式里的对齐与首行缩进（style 属性），层级不变
-  assert.match(html, /<h2(?: style="[^"]*")?>[^<]*四、争点与证据强弱<\/h2>/);
-  assert.match(html, /<h3(?: style="[^"]*")?>[^<]*（一）付款条件是否成就<\/h3>/);
-  assert.match(html, /<h4(?: style="[^"]*")?>[^<]*1\. 验收是否完成<\/h4>/);
-  assert.match(html, /<p(?: style="[^"]*")?>[^<]*本部分按争点逐一分析。<\/p>/);
-});
-
 test("落款后接附页（标题 + 一段说明 + 表）：落款照样右对齐，附页另起一页（V18 第 43 批真实回归：起诉状落款被排成正文）", () => {
   const buf = createDocx("民事起诉状", [
     { heading: "事实与理由", paragraphs: ["被告未按约付款。", "此致", "宁波市鄞州区人民法院", "附：本诉状副本1份。", "具状人：杭州某某幕墙工程有限公司（盖章）", "法定代表人：（签名）", "日期：      年    月    日"] },

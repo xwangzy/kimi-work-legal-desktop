@@ -135,7 +135,7 @@ test("事项阶段、事件时点、地域：校验、读写、清空；签发�
   assert.equal((await inv("review.completeness", { artifact_version_id: id2 })).completeness.artifact_citations.timing, 0);
 });
 
-test("待办：增改删与完成；校验；AI 完成的任务推出“待你复核”，提交复核后变“待签发”；结案后只读", { timeout: 120_000 }, async () => {
+test("待办：增改删与完成；校验；AI 完成的任务推出“待你复核”，送签发后变“待签发”；结案后只读", { timeout: 120_000 }, async () => {
   const t2 = await makeKernel({}, "todo-firm");
   try {
     const { inv, kernel } = t2;
@@ -208,7 +208,7 @@ test("待办：增改删与完成；校验；AI 完成的任务推出“待你�
 });
 
 test("Agent 的事项口径带上阶段、事件时点与地域（没填的不写）", async () => {
-  const src = readFileSync(repo("packages/kernel/src/executor/executor.ts"), "utf8");
+  const src = ["executor", "prompt-text"].map((f) => readFileSync(repo(`packages/kernel/src/executor/${f}.ts`), "utf8")).join("\n");
   assert.ok(src.includes("分析截止日=${asOf}${facts}\\n"), "A1 任务的事项口径");
   assert.ok(src.includes("分析截止日=${ctxM.asOf}${ctxM.facts}；场景"), "S1 默认路径的事项口径");
 });

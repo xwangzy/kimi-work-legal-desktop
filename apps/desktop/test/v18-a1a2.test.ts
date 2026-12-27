@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileCount, fileNameKey, fileTypeLabel, isPrimaryFile, splitTaskFiles } from "../src/lib/deliverables.ts";
 import { artifactOptionOrder, currentFiles } from "../src/lib/run-pane.ts";
 import { artifactName, fileListName } from "../src/lib/labels.ts";
@@ -145,7 +145,7 @@ test("结束后要露在外面的问题：没完成与只完成一部分的步�
   // 失败那一步带原因时保留（原因就是要给律师看的说明）
   assert.deepEqual(problemSteps([step("失败", "t", { icon: "fail", detail: "AI 服务连不上" })]).map((s) => s.title), ["AI 服务连不上"]);
   // 读材料、查条文这类工具步骤失败不单列（助手会换个办法接着做）
-  assert.deepEqual(problemSteps([step("阅读材料", "t", { icon: "fail" }), step("查看条文原文（3 条）", "t", { icon: "fail" })]), []);
+  assert.deepEqual(problemSteps([step("阅读材料", "t", { icon: "fail" }), step("查看条文原文", "t", { icon: "fail" })]), []);
 });
 
 test("三处共用一个分组函数；成果页计数按文件；执行页结束后过程收成一行、运行中排法不变", () => {
@@ -161,8 +161,8 @@ test("三处共用一个分组函数；成果页计数按文件；执行页结�
   assert.match(rv, /processSummary\(allSteps, run\?\.created_at\)/);
   assert.match(rv, /aria-expanded=\{processOpen\}/);
   const row = read("components/ArtifactRow.tsx");
-  // 旧版与过程文件不给“提交复核”：只有最新版那一行带 onSubmit
-  assert.equal(row.split('"提交复核"').length - 1, 1);
+  // 旧版与过程文件不给“打开修改”：只有最新版那一行带 onEdit
+  assert.equal(row.split("onEdit(r)").length - 1, 1);
 });
 
 test("时间线：复核人回看——都已处理是一条完成步骤；有没落实的是一条未完成步骤，会进顶部“没做完的事”（V18 第 43 批）", async () => {

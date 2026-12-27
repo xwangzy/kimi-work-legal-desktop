@@ -2,8 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { agoText, draftText, inboxGroups, starterCards, STARTERS } from "../src/lib/home-inbox.ts";
-import { exactOwn, ownOptions } from "../src/lib/intent-options.ts";
+import { agoText, draftText, inboxGroups } from "../src/lib/home-inbox.ts";
 import { CONFIRM_FIRST, quickAsks, quickLead, servedDefault, sideMustPick } from "../src/lib/quick-start.ts";
 import { pendingOptions } from "../src/lib/pending-options.ts";
 import { SCENARIOS } from "../src/lib/scenarios.ts";
@@ -11,12 +10,12 @@ import { SCENARIOS } from "../src/lib/scenarios.ts";
 const now = Date.parse("2026-12-15T10:00:00Z");
 const draft = { artifact_version_id: "av1", matter_id: "m", matter_title: "甲诉乙", filename: "答辩状（草稿）.docx", kind: "draft", version: 2, created_at: "2026-12-15T09:40:00Z", ai: 5, others: 0, requests: [{ by: "u2", name: "周时雨", by_name: "周时雨", n: 3 }], fresh: false, opened: true, saved_by: "u2", saved_by_name: "周时雨" };
 
-test("一份稿子一行：AI 改动、同事意见并在一起；新完成写多久前；打开过未处理完的变浅", () => {
+test("一份稿子一行：AI 改动、同事意见并在一起；新完成写多久前；没打开过的标出来", () => {
   assert.equal(draftText(draft, now), "20 分钟前 · AI 改了 5 处待你看 · 周时雨提了 3 条意见");
   assert.equal(draftText({ ...draft, ai: 0, requests: [], fresh: true, saved_by_name: null }, now), "新完成 · 20 分钟前");
   const [g] = inboxGroups({ today: "2026-12-15", drafts: [draft], decide: [], dates: [] }, {}, now);
   assert.equal(g!.rows[0]!.text, "答辩状 第 2 版");
-  assert.equal(g!.rows[0]!.dim, true);
+  assert.equal(g!.rows[0]!.fresh, false, "打开过的字色不变、不加点，它一样等着处理");
   assert.equal(g!.rows[0]!.to, "/doc/av1");
   assert.equal(agoText("x"), "");
 });
@@ -59,18 +58,15 @@ test("超过三项、逐项填写或长文本的不在一行里问；多方与�
   assert.equal(quickAsks({ fields: [] }, [f("a"), f("b"), f("c"), f("d")]).tooMany, true);
   assert.equal(quickAsks({ fields: [] }, [f("a", "list")]).tooMany, true);
   assert.equal(quickAsks({ fields: [f("side")] }, [f("a")]).ask.length, 2);
+  // 正在填的那一项留着（V56 P1：打一个字框就消失）；顺序照卡片，不因为填了就跳位置
+  const all = [f("side"), f("a"), f("b")];
+  assert.deepEqual(quickAsks({ fields: all }, [all[2]!], null, new Set(["a"])).ask.map((x) => x.key), ["side", "a", "b"]);
+  assert.deepEqual(quickAsks({ fields: all }, [], null, new Set(["a", "b"])).ask.map((x) => x.key), ["side", "a", "b"]);
   assert.equal(sideMustPick(2, "原告"), false);
   assert.equal(sideMustPick(3, "原告"), true);
   assert.equal(sideMustPick(2, "反诉被告"), true);
 });
 
-test("从这里开始：最近用过的在前、同一方法不重复、按业务线补足四个；缺省方法都在目录里", () => {
-  for (const ids of Object.values(STARTERS)) for (const id of ids) assert.ok(SCENARIOS.some((c) => c.id === id), id);
-  const r = starterCards([{ scenario: "a1.agent_task", skill: "contract-review" }, { scenario: "a1.agent_task", skill: "contract-review" }], SCENARIOS, "litigation");
-  assert.equal(r.length, 4);
-  assert.equal(r[0]!.skill, "contract-review");
-  assert.equal(new Set(r.map((c) => c.skill ?? c.id)).size, 4);
-});
 
 test("重新估价不丢“快一点”", () => {
   assert.deepEqual(pendingOptions({ fast: true }), { fast: true });
@@ -84,18 +80,9 @@ test("登记过送达的，收到日期直接带出来；文书类型对不上�
   assert.equal(servedDefault("contract-review", f, sv), null);
 });
 
-test("一句话入口也认自己的与知识库里的方法：写明是谁的，停用的不进；说出名字的直接用，先于同名内置", () => {
-  const b = (title: string) => ({ title, purpose: "写一页纸的意见", base_skill: null, steps: [], checks: [] });
-  const own = { mine: [{ item_id: "li_1", status: "active", body: b("短篇意见") }, { item_id: "li_2", status: "paused", body: b("旧做法") }], shared: [{ item_id: "le_3", body: b("付款抗辩"), library: { scope: "firm" } }] } as never;
-  assert.deepEqual(ownOptions(own).map((o) => [o.id, o.title]), [["my-li_1", "短篇意见（律师自己的做法）"], ["my-le_3", "付款抗辩（本所的做法）"]]);
-  assert.equal(exactOwn("按短篇意见", own), "li_1");
-  assert.equal(exactOwn("写一份付款抗辩", own), "le_3");
-  assert.equal(exactOwn("旧做法", own), null);
-});
-
 test("知识库里等我批准的进“待我决定”，点了去那个知识库", () => {
   const v = { today: "2026-12-16", drafts: [], dates: [], decide: [{ kind: "library", matter_id: "mat_9", matter_title: "知识库〈商事组〉", entry_id: "le_1", type: "method", text: "付款抗辩", from: "甲", at: "2026-12-15T00:00:00Z", due: null }] } as never;
   const r = inboxGroups(v)[0]!.rows[0]!;
-  assert.equal(r.text, "甲提交了一条方法，请你批准");
+  assert.equal(r.text, "甲提交了一条技能，请你批准");
   assert.equal(r.to, "/library/mat_9");
 });

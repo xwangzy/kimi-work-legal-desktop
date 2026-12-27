@@ -68,7 +68,7 @@ test("缺陷 2：occurrence 按全文（含表格格子）先后计数；歧义�
     assert.equal(t.rows[0]![1], "35,162.36");
     assert.equal(t.rows[1]![2], "6×36,000.00×2");
     // 旧的从 0 起写法不再静默当“第一处”：退回并说明从 1 起
-    const r3 = await s.call("docx.edit_draft", { artifact_version_id: r1.artifact_version_id, patches: [{ anchor: "35,162.36", proposed_text: "36,000.00", occurrence: 0 }] });
+    const r3 = await s.call("docx.edit_draft", { artifact_version_id: r2.artifact_version_id, patches: [{ anchor: "35,162.36", proposed_text: "36,000.00", occurrence: 0 }] });
     assert.equal(r3.status, "not_applied");
     assert.equal(r3.conflicts[0].reason, "occurrence_out_of_range");
     assert.match(r3.conflicts[0].fix, /从 1 起/);

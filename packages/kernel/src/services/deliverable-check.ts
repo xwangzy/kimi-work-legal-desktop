@@ -7,7 +7,7 @@
  *
  * 只报能确定的问题（宁可漏报不误报），每条给出位置、原文片段与改法；纯函数（法规核验经传入的法规库离线完成）。
  */
-import { REPEALED_REASON_PREFIX, UNKNOWN_SOURCE_REASON } from "./artifact-citations.ts";
+import { EXTERNAL_MISSING_PREFIX, REPEALED_REASON_PREFIX, UNKNOWN_SOURCE_REASON } from "./artifact-citations.ts";
 import { UNKNOWN_SOURCE_FIX } from "../tools/tools/citations.ts";
 import { blocksOfSections, equationIssues } from "./amount-check.ts";
 import type { Lawdb } from "@zr-legal/lawdb";
@@ -16,10 +16,14 @@ import { cnToInt } from "../tools/tools/cn-numerals.ts";
 import { checkArtifactCitations } from "./artifact-citations.ts";
 import { termIssues } from "./term-check.ts";
 import { REPEAT_FIX, repeatIssues } from "./repeat-check.ts";
-import { CASE_NOT_IN_MATERIALS_FIX, CASE_PLACEHOLDER_FIX, CASE_QUOTE_FIX, COURT_QUOTE_FIX, QUOTE_COLUMN_FIX, caseProvenance, caseQuoteIssues, courtQuoteIssues, placeholderCaseRefs, quoteColumnIssues, type CaseIndex } from "./case-provenance.ts";
+import { CASE_EXTERNAL_QUOTE_FIX, CASE_NOT_IN_MATERIALS_FIX, CASE_PLACEHOLDER_FIX, CASE_QUOTE_FIX, COURT_QUOTE_FIX, QUOTE_COLUMN_FIX, caseProvenance, caseQuoteIssues, courtQuoteIssues, placeholderCaseRefs, quoteColumnIssues, type CaseIndex } from "./case-provenance.ts";
 import { topicArticleIssues } from "./topic-article.ts";
 import { claimsConsistencyIssues, type ClaimsIssue } from "./claims-consistency.ts";
 import { preservationAmountIssues } from "./preservation-check.ts";
+import { matrixIssues } from "./matrix-check.ts";
+import { gradeWordIssues } from "./grade-words.ts";
+import { basisColumnIssues } from "./basis-column.ts";
+import { CLIENT_NAME } from "./outbound.ts";
 
 export interface DeliverableSection {
   heading?: string;
@@ -29,7 +33,7 @@ export interface DeliverableSection {
   table?: { columns?: unknown[]; rows?: unknown[][] } | null;
 }
 
-export type DeliverableIssueKind = "internal_term" | "foreign_word" | "markdown" | "numbering" | "cross_ref" | "amount_words" | "citation" | "table_sum" | "note_to_lawyer" | "equation" | "term" | "prediction" | "repeat" | "claims";
+export type DeliverableIssueKind = "internal_term" | "vague_basis" | "foreign_word" | "markdown" | "numbering" | "cross_ref" | "amount_words" | "citation" | "table_sum" | "note_to_lawyer" | "equation" | "term" | "prediction" | "repeat" | "claims" | "matrix";
 
 export interface DeliverableIssue {
   kind: DeliverableIssueKind;
@@ -70,9 +74,11 @@ const MAX_ISSUES = 30;
 export const UI_TERM_RE = /审查工作台|任务页|开始面板|风险卡\s*(?:序号|编号|第?\s*\d{1,3}(?![\d年月日号元万%．.]))|(?:提交|对应|用于|见|在|于)(?:了)?\s*(?:\d{1,3}\s*张\s*)?(?:工作台(?:的)?)?风险卡|工作台(?:中|里|上)?(?:逐(?:项|张|条|卡)(?:接受|处理|确认)|(?:处理|接受)[^。；\n]{0,6}卡|生成(?:修订稿|清洁稿))|可在工作台生成|(?:到|在|进入|(?:未|另行)?提交(?:到|至)?)\s*事实时间线|(?<![《〈])事实时间线(?:中|里|上)?(?:逐条)?(?:确认|查看|核对)|(?<![《〈])事实时间线(?:中|里|上)?(?:原|尚|目前|暂|现)?(?:无|没有|未有)(?:经)?律师(?:确认|核对)/g;
 
 /** 工具名、内部编号、工具参数名与系统用语：不该出现在给律师、客户或法院的文书里。 */
-const INTERNAL_PATTERNS: { re: RegExp; fix: string; status?: true }[] = [
+const INTERNAL_PATTERNS: { re: RegExp; fix: string; status?: true; outward?: true }[] = [
+  // 核对清单、对照表是给律师看的，写“争点页第 5 项”律师看得懂；递交、发出的文书里不能有
+  { re: /争点页|论点卡|论点确认卡/g, fix: "删去界面名称：对外文书直接写意见，不写它是在哪里定的", outward: true },
   { re: /mcp__legal__\w+/g, fix: "删去工具名，改用律师的说法" },
-  { re: /\b(?:riskcards|facts|outline|materials|citations|law|calc|docx|xlsx|table|rules)[._](?:submit|list|get|search|get_version|get_article|verify|interest|deadline|labor|court_fee|render_report|render_table|revise|read_excerpt|fill|propose)\b/g, fix: "删去工具名，改用律师的说法（如“经法规库核验”“经计算复核”）" },
+  { re: /\b(?:riskcards|facts|outline|materials|citations|law|calc|docx|xlsx|table|rules)[._](?:submit|list|get|search|get_version|get_article|verify|interest|deadline|labor|court_fee|ledger|sum|compare|render_report|render_table|revise|read_excerpt|fill|propose)\b/g, fix: "删去工具名，改用律师的说法（如“经法规库核验”“经计算复核”）" },
   // V14 第 39 批：前缀补全到 domain/ids.ts 的全部编号（代理词附表 D 整列是事实编号 fct_…）
   { re: /\b(?:docv|psv|artv|art|run|mat|est|approval|usr|ten|pv|mem|anc|lsv|tplv|att|top|rev|apr|dlv|usg|egr|qac|qam|rkc|fct|otl|rtb|rtc|tdo|cbt|rrs|ftp)_[0-9a-f][0-9a-f-]{5,}/g, fix: "删去内部编号，用文件名、条款号或事实本身称呼" },
   // 案件进展汇报（同批评分）：给客户管理层的正文里是“快照002”“材料记载，待核实”
@@ -85,18 +91,30 @@ const INTERNAL_PATTERNS: { re: RegExp; fix: string; status?: true }[] = [
   // V55 第三轮（m25 连续两轮）：复算表用语进了答辩书——“除以12复现”“可以按……复现”“其算术本身一致”
   { re: /(?:除以|乘以|[×÷]|可以?按|可用)[^。；\n]{0,80}?复现|算术本身一致/g, fix: "改用律师的说法：“该数额系以……合计除以十二得出”，不写“复现”“算术本身一致”" },
   // V55 第四轮（m25）：起草思路写进了答辩书——“答辩亦不以此另作抗辩”“答辩按剔除加班费的口径作备位计算”“算术与工资台账一致”
-  { re: /(?:答辩|本(?:答辩|文|代理意见)|正文)(?:亦|也|均|仍)?(?:不以此|按[^。；，]{2,24}口径)[^。；]{0,12}(?:抗辩|计算|处理)|作备位计算|备位(?:复核|计算|口径|赔偿金|金额)|(?<![母子分总集团市])(?:按|采用|以)公司口径|算术(?:上)?(?:与|同)[^。；]{2,12}一致/g, fix: "删去讲“答辩怎么写”的话，直接写给仲裁庭或法庭的意见：“即使……，也应按……计算，为……元”；不以某点抗辩的，不写出来" },
+  { re: /(?:答辩|本(?:答辩|文|代理意见)|正文)(?:亦|也|均|仍)?(?:不以此|按[^。；，]{2,24}口径)[^。；]{0,12}(?:抗辩|计算|处理)|作备位计算|备位(?:复核|计算)|(?<![母子分总集团市])(?:按|采用|以)公司口径|算术(?:上)?(?:与|同)[^。；]{2,12}一致/g, fix: "删去讲“答辩怎么写”的话，直接写给仲裁庭或法庭的意见：“即使……，也应按……计算，为……元”；不以某点抗辩的，不写出来" },
   { re: /(?:本所|本公司|系统)?工作底线|必查项(?:目)?/g, fix: "这是做事的内部说法：依据栏写条文或材料，正文直接写事项（如“违约金、解除、争议解决三项”）" },
+  // V56 新案 M（清单里“现有材料中未出现该代号发言”“说理参考中曾出现的……”“对应事实2、3、4”）
+  // V56 新案 O（清单里“本条配偶代号闵栩与财务材料中……代号……不一致”“统一社会信用代码（代号）”）；“产品代号、项目代号”是真有的说法，不算
+  { re: /(?:配偶|姓名|人名|保证人|当事人|证件号?|信用代码|身份证号?|账号|手机号?)代号|[（(]\s*代号\s*[）)]/g, fix: "删去“代号”两个字，直接写姓名、号码；同一个人的不同称呼（某总、某经理）不是两个人，不要列成不一致" },
+  { re: /该代号|此代号|(?:用|以)代号(?:表示|代替|称呼)|说理参考|起草前的推演|(?:对应|见|挂)\s*(?:已确认)?事实\s*\d+(?:\s*[、,，和]\s*\d+)+/g, fix: "删去系统内部的说法：直接写人名或称谓；理由、事实写内容本身，不写“说理参考”“事实2、3”" },
   { re: /演示数据|演示库|演示法规|SKILL\.md|rubric|quality=ok/gi, fix: "删去系统内部用语" },
+  // V56 K 组评分（四件都有）：核对清单与附表里留着“calc.ledger对比口径已算”“工具已算”“按工具返回”“start=2025-12-31”“助手更正被退回”“争点页第9项”“供复核回链”“提纲a1确认稿”
+  { re: /(?<![检量器刀计])工具(?:已算(?!入)|返回|算得|算出|给出|结果)|\b(?:start|end|from|to|base|rate|days|principal|amount)\s*[=＝]\s*\d|无拦截项|工具提示|事实时间线共\s*\d+\s*项|由系统登记|(?:助手|AI)\s*(?:更正|补充|已写|已算|填写|起草)|由\s*(?:助手|AI)\s*(?:更正|补充|填写|起草|计算)|提纲\s*[aA]?\d*\s*确认稿|供[^。；，\n]{0,6}回链|退位(?:测算|计算)|系统核对(?:提示|结果)|开工(?:要点|推演)(?:已|里|中|载明|写明)/g, fix: "删去讲系统怎么处理的话：数写算式与依据，律师的决定直接写结论；提醒律师的，写进给律师的最终答复" },
   { re: /检索命中|命中词|(?:并非|不是|排除|属于?)误报/g, fix: "删去检查过程的说法，只写核对结论（条款怎么写的、有没有问题）" },
   // 第 76 批 L 回归（审合同三卡的意见书都有）：方法里的内部叫法“本所覆盖层”、材料的“文本快照”进了给客户法务看的意见书
   // 第三轮评分（L-cr3、L-cr6）：方法改写前的说法也有“无适用的特别覆盖规则”“本次未适用本所覆盖规则”
   { re: /本所覆盖层|覆盖层|(?:本所|特别|特殊|适用的?)覆盖规则|(?:文本|材料)快照/g, fix: "改用律师的说法：本所的审查规则写“本所审查规则”（没有适用的不写）；材料写材料名称，不写“快照”" },
+  // V56 新案评分：核对清单写“由命令行Python按差额算出”，对照表写“Word 文本未分页”，意见书写“（邮件中以称呼‘祝总’指代）”
+  { re: /(?:由|用|经|通过)\s*(?:命令行|Python|脚本)[^。；，\n]{0,14}(?:计算|算出|算得|核算|复算|得出)|(?:(?:Word|文档|材料)\s*)?文本未分页|以称呼[“「]?[^，。；”」]{1,8}[”」]?(?:指代|代称)/g, fix: "改用律师的说法：算出来的数写算式；材料没有页码的只写第几条、第几段；人直接写姓名，不解释材料里怎么称呼" },
+  // V56 新案评分（尽调）：方法和修改轮的说法进了报告——“按股权收购通用模块核查”“（补充F15法律依据）”“（D1补充）”“（与F05处理方案对应）”“不直接等同于厂长代号”
+  { re: /(?:按|依|以)[^。；，\n]{0,10}(?:通用|必查|核查)模块(?:逐项)?(?:核查|展开|审查)|[（(]\s*(?:补充\s*[A-Z]\d{1,3}[^（）()]{0,12}|[A-Z]\d{1,3}\s*(?:的)?补充|(?:与|同|对应)\s*[A-Z]\d{1,3}\s*(?:处理方案|条款建议|发现)?(?:相)?对应)\s*[)）]|(?:厂长|经理|股东|员工|监事|董事|法定代表人|同一人|姓名)的?代号/g, fix: "删去这类安排工作用的说法：核查范围直接写查了哪些方面；补充的内容写进它所属的那一条，不加“补充”标签；人直接写姓名" },
+  // V56 新案评分（第二轮）：“方法规定……照填”“正文按规则写……”“工作台审查意见”“合同第 89 段”“检索词包括……”“依本事项称呼对应关系”
+  { re: /方法(?:规定|要求)[^。；\n]{0,20}(?:照填|照写|填写)|正文按(?:规则|要求)(?:写|处理)|工作台(?:的)?审查意见|(?:合同|协议|原文|材料)第\s*\d{2,3}\s*段|检索词(?:包括|为|有|：)|依(?:据)?本事项(?:的)?称呼对应(?:关系)?|第\s*\d{1,2}\s*条补改/g, fix: "删去讲工作过程的话：合同的位置写第几条第几款，没有条号的写所在标题和那一段开头几个字；其余只写结论与依据" },
   // 第 57 批全量验收：任务提示里【开工前已知】的份数、条数被写进庭审提纲与研究备忘录（“本次指定材料为 0 份”“本事项现有律师确认事实 0 条”）；
   // 引用核验的内部结论进了备忘录（“来源与适用版本已核，条文原文已对照”逐段挂）
   { re: /本次指定(?:的)?材料(?:为|共)?\s*\d+\s*份|(?:本事项)?(?:现有)?(?:律师)?已?确认(?:的)?事实(?:为|共)?\s*(?:\d+\s*条|零)|待确认(?:的)?事实(?:为|共)?\s*\d+\s*条/g, fix: "删去这句：份数、条数是系统给你安排工作用的信息，不是案情；要说明事实尚未经律师确认的，直接写“以下事实出自材料，尚待确认”" },
   // 第 57 批全量验收（尽调清单、接案记录、交割清单、企业法务审核）：界面动作、系统状态与方法里的填表指令进了成果
-  { re: /需补勾|补勾后|律师导入的|代号按(?:材料|原文|原件)(?:原样)?保留|系统未做冲突判断|条文正文未采集|[（(][^（）()]{0,12}必填[）)]|工具结果|卡的类型|判断依据来源/g, fix: "改用律师的说法或删去：材料没有提供的写“尚未提供”，系统状态、界面操作与填表说明不写进文件（需要律师做什么，写在最终答复里）" },
+  { re: /补勾(?!画)|(?:没有|未|本次未)勾选(?:的)?(?:文件|材料|该)|(?:到|在)事实页(?:上)?(?:确认|处理|勾)|事项内已有（本次未读）|律师导入的|代号按(?:材料|原文|原件)(?:原样)?保留|系统未做冲突判断|条文正文未采集|[（(][^（）()]{0,12}必填[）)]|工具结果|卡的类型|判断依据来源/g, fix: "改用律师的说法或删去：材料没有提供的写“尚未提供”，系统状态、界面操作与填表说明不写进文件（需要律师做什么，写在最终答复里）" },
   // 第 58 批（根因复盘，法律意见书、尽调）：正式文书回避写代号，把签字人写成“同一自然人”、关键主体写成角色称呼，读者对不上是谁
   // 第 58 批（庭审提纲）：解释代号的话（“受托方住所为原告同一代号地址的3幢”）——还原后读者看到的是“同一代号地址”
   { re: /同一代号|代号地址|代号相同|相同代号|代号一致的(?:地址|主体|人)/g, fix: "直接写出地址或主体（照抄代号，导出时系统还原为原文），用“与原告住所为同一门牌”这类说法表达关系，不提“代号”" },
@@ -127,10 +145,10 @@ const INTERNAL_PATTERNS: { re: RegExp; fix: string; status?: true }[] = [
   // 同批：报告与发现表多处“9,941,513.13559633元”——计算器原始浮点直接抄进文书。元保留到分，万元最多四位小数
   { re: /\d(?:[\d,，]*\d)?\.\d{3,}\s*元|\d(?:[\d,，]*\d)?\.\d{5,}\s*万元/g, fix: "金额保留到分（元两位小数；万元最多四位小数）：照计算结果四舍五入后写，同一金额在报告、表格、答复里写法一致" },
   // 第 78 批盲评 T2 第五轮：尽调报告第十一、十二节留了“内置法规库未收录”“外部检索有记录、未检出及调用失败均为 0 项”“固定对照组”
-  { re: /内置法规库|法规库未收录|(?:有记录|未检出)[、及和]*(?:未检出|调用失败)[^。；]{0,6}均为\s*0\s*项|调用失败均为|固定对照组/g, fix: "改用律师的说法：查不到原文的规定在引用处写“（原文待核）”；检索统计与核对方法只写在给律师的最终答复里，不写进文件" },
+  { re: /内置法规库|法规库未收录|(?:有记录|未检出)[、及和]*(?:未检出|调用失败)[^。；]{0,6}均为\s*0\s*项|调用失败均为|固定对照组/g, fix: "改用律师的说法：查不到原文的规定，内部文件在引用处写“（原文待核）”，交给法庭或对方的文书不引它；检索统计与核对方法只写在给律师的最终答复里，不写进文件" },
   { re: UI_TERM_RE, fix: "改用律师的说法（问题序号、事实清单）：文件里不写产品界面上的名称；修订稿怎么生成、下一步在哪里处理，写在给律师的答复里，不写进文件" },
   // 第 76 批第四轮重跑 m08：核对清单“任务说明亦采用该日”没报（同表“任务说明；”报了）——补“亦 / 也 / 同样 / 采用 / 记载 / 显示”
-  { re: /(?:称呼|全名|姓名|自然人|当事人|住所|地址|信用代码|证件号?|身份证号?|账号|电话|手机号?|联系方式)(?:与全名|和全名)?代号|代号(?:说明|一致|不一致|对应|形态|原样)|原样保留代号|(?:买方|卖方|甲方|乙方|人员|员工|签字人|签字栏)[^。；，,]{0,4}代号|代号照(?:材料|原样)|照材料保留代号|其余代号|不另作代号|按任务说明|(?:律师|本次|原)任务说明|任务说明(?:中|里|亦|也|同样|采用|记载|显示|所载|载明|所述|所列|所给|提供|指定|写明|列明|要求|[；;，,。:：]|$)|本机(?:离线)?法规库|开工前已知|任务信息|任务金额|任务口径|解析文本|已按(?:独立)?复核(?:意见)?(?:调整|修改|改正)/g, fix: "删去这句关于代号、任务说明的话本身（导出时系统还原真名，不需要解释）：正文直接写当事人的名称或称呼；确有依据的写材料名称；律师没有说过的，不得写成“律师指示”“律师确认”“律师的说明载明”。两个称呼是否同一人、材料里没有写明的，不下结论，在最终答复里请律师核实" },
+  { re: /(?:称呼|全名|姓名|自然人|当事人|住所|地址|信用代码|证件号?|身份证号?|账号|电话|手机号?|联系方式)(?:与全名|和全名)?代号|代号(?:说明|一致|不一致|对应|形态|原样)|原样保留代号|(?:买方|卖方|甲方|乙方|人员|员工|签字人|签字栏)[^。；，,]{0,4}代号|代号照(?:材料|原样)|照材料保留代号|其余代号|不另作代号|(?:不同|访谈|材料|上述|各)(?:的)?代号|代号(?:称呼|与(?:主体|登记|人员|姓名))|按任务说明|(?:律师|本次|原)任务说明|任务说明(?:中|里|亦|也|同样|采用|记载|显示|所载|载明|所述|所列|所给|提供|指定|写明|列明|要求|[；;，,。:：]|$)|本机(?:离线)?法规库|开工前已知|任务信息|任务金额|任务口径|解析文本|已按(?:独立)?复核(?:意见)?(?:调整|修改|改正)/g, fix: "删去这句关于代号、任务说明的话本身（导出时系统还原真名，不需要解释）：正文直接写当事人的名称或称呼；确有依据的写材料名称；律师没有说过的，不得写成“律师指示”“律师确认”“律师的说明载明”。材料已经写明是谁的（写着外号，括号里注了姓名、职务），直接写这个人，不列成待核实；要核实的是他说的事，不是他是谁。两个称呼是否同一人、材料里没有写明的，才在最终答复里请律师核实" },
 ];
 
 /**
@@ -316,8 +334,12 @@ export function dropRepeatedTitle<T extends { heading?: unknown; paragraphs?: un
   const first = sections[0];
   if (!name || !first) return sections as T[];
   const ps = first.paragraphs;
-  const inBody = Array.isArray(ps) && bare(ps[0]) === name;
-  const inHead = bare(first.heading) === name;
+  // 同一份文书换个全称又写一遍也算（V56 新案：标题“劳动仲裁答辩书”，正文第一行又是“劳动人事争议仲裁答辩书”）
+  const KIND = /(?:答辩书|答辩状|起诉状|上诉状|申请书|代理词|代理意见|意见书|催告函|律师函|报告|备忘录)$/;
+  const within = (short: string, long: string): boolean => [...long].reduce((i, c) => (c === short[i] ? i + 1 : i), 0) === short.length;
+  const same = (t: string): boolean => t === name || (t.length >= 4 && t.length <= 24 && KIND.exec(t)?.[0] !== undefined && KIND.exec(t)?.[0] === KIND.exec(name)?.[0] && (within(t, name) || within(name, t)));
+  const inBody = Array.isArray(ps) && same(bare(ps[0]));
+  const inHead = same(bare(first.heading));
   if (!inBody && !inHead) return sections as T[];
   return [{ ...first, ...(inHead ? { heading: "" } : {}), ...(inBody ? { paragraphs: (ps as unknown[]).slice(1) } : {}) }, ...sections.slice(1)];
 }
@@ -439,10 +461,36 @@ export function isInternalDocument(title: string): boolean {
 }
 
 /** 这处引用的规范是不是律师作为材料导入了官方文本（材料文件名里有这部规范的名称；书名号、空白不计）。纯函数。 */
-function inMaterials(raw: string, titles: readonly string[]): boolean {
+export function inMaterials(raw: string, titles: readonly string[]): boolean {
   const norm = (s: string) => s.replace(/[《》〈〉\s]/g, "").replace(/\.[A-Za-z0-9]{1,5}$/, "");
   const name = norm(/《([^》]+)》/.exec(raw)?.[1] ?? raw.replace(/第[^第]*$/, ""));
   return name.length >= 3 && titles.some((t) => norm(t).includes(name));
+}
+
+/** 引的是不是规范性文件：《客户情况说明》第 7 条、《采购合同》第 5 条是案卷里的东西，不该说“法规库里没有原文”（V56 第十轮界面评审 U8）。 */
+export function citesLaw(raw: string, titles: readonly string[]): boolean {
+  const name = /《([^》]+)》/.exec(raw)?.[1]?.replace(/[（(][^）)]*[）)]\s*$/, "").trim();
+  return !(name && /(?:说明|合同|协议|协议书|函|通知书|清单|目录|台账|明细|笔录|记录|章程|报告|报价单|订单|备忘录|承诺书|保证书|确认书|声明|授权书|手册|制度|证明|发票|收据|对账单|邮件|截图|判决书|裁定书|裁决书|调解书|起诉状|答辩状|上诉状|申请书|代理词|意见书)$/.test(name)) && !inMaterials(raw, titles);
+}
+
+/**
+ * 不点名的依据和说死的结论（V57 D-715）。这两句原来在十个方法的自检里各写一遍，只靠助手自觉；能认出来的就由系统查。
+ * 合同、章程、决议、制度里“依照相关法律法规”是条款用语，不查；引号里是转述别人的话，不查；同一句已经点了法名的不查。
+ */
+const NOT_VAGUE_DOC = /合同|协议|章程|决议|制度|手册|办法|条款清单/;
+const VAGUE_BASIS = /(?:根据|依据|依照|按照)(?:我国|国家)?(?:现行)?(?:的)?(?:相关|有关)的?(?:法律|法规|司法解释|规定)[^，。；]{0,12}/;
+const TOO_SURE = /(?<!不|非|未)(?:必然|必定|必将|一定会?|肯定会?|势必)(?:能够?|会|将|要|得到|获得|予以|被|法院|仲裁庭|二审)*(?:胜诉|败诉|支持|改判|驳回|采信|采纳)|毫无疑问|毋庸置疑|无可争议/;
+export function vagueIssues(title: string, text: string): { text: string; fix: string }[] {
+  if (NOT_VAGUE_DOC.test(title) && !/意见|分析|报告|说明|答辩|起诉|代理|申请/.test(title)) return [];
+  const out: { text: string; fix: string }[] = [];
+  for (const raw of text.split(/(?<=[。；\n])/)) {
+    const s = raw.replace(/“[^”]*”/g, "");
+    const v = VAGUE_BASIS.exec(s);
+    if (v && !/《|第[零〇一二三四五六七八九十百\d]+条|民法典|法释|[公民刑诉讼劳动合同]法/.test(s.replace(v[0], ""))) out.push({ text: v[0], fix: "写出是哪部法、哪一条；说不出的删掉这半句，直接写事实和理由" });
+    const a = TOO_SURE.exec(s);
+    if (a) out.push({ text: a[0], fix: "改成说理由，不预测裁判结果（如“这一请求有合同第 × 条和签收单支持”）" });
+  }
+  return out;
 }
 
 export function checkDeliverable(title: string, sections: readonly DeliverableSection[], opts: { lawdb?: Lawdb; asOf?: string; docx?: Buffer; table?: boolean; materialTitles?: readonly string[]; caseIndex?: CaseIndex } = {}): DeliverableCheck {
@@ -464,7 +512,8 @@ export function checkDeliverable(title: string, sections: readonly DeliverableSe
   };
 
   for (const p of paras) {
-    for (const { re, fix, status } of INTERNAL_PATTERNS) {
+    for (const { re, fix, status, outward } of INTERNAL_PATTERNS) {
+      if (outward && isInternalDocument(title)) continue;
       // 第 76 批第四轮重跑（L-cr4 37 条、m08 14 条）：审合同、上诉状等方法要求写“核验状态”列、“法律依据与核验状态”一节，
       // 检查又把这一列、这一节里的“来源与适用版本已核”报成内部用语，白耗一轮修改，m08 改完还丢了“支持与否待律师确认”。
       // 核验状态写在专门的列与节里是方法要的内容；挂在正文段落、别的列里才是逐段挂核验状态
@@ -477,6 +526,7 @@ export function checkDeliverable(title: string, sections: readonly DeliverableSe
         push({ kind: "internal_term", where: p.where, text: m[0], fix });
       }
     }
+    for (const v of vagueIssues(title, p.text)) push({ kind: "vague_basis", where: p.where, ...v });
     FOREIGN_RE.lastIndex = 0;
     for (const m of p.text.matchAll(FOREIGN_RE)) {
       const word = (m[1] ?? m[2])!;
@@ -528,6 +578,9 @@ export function checkDeliverable(title: string, sections: readonly DeliverableSe
   for (const p of paras) {
     const m = /。[。，,；;]|[，,；;]。|，，|；；/.exec(p.text);
     if (m) push({ kind: "internal_term", where: p.where, text: snippet(p.text, m.index, m[0].length), fix: "这里有改写拼接留下的断句（标点连写）：读通整句，删去多余的半句或标点，前后文意要连得上" });
+    // 主语和对象写成同一个人（V57 新案劳动仲裁：“答辩人对答辩人于该日单方解除劳动合同的事实无异议”，三轮改稿都没人看出来）
+    const self = /(?<!被)(答辩人|被答辩人|被申请人|申请人|被上诉人|上诉人|原告|被告|本公司|我方)对\1(?!的?(?:代理|股东|员工|关联))[^，。；]{0,40}?(?:无异议|有异议|不予认可|予以认可|认可|否认|承认)/.exec(p.text);
+    if (self) push({ kind: "internal_term", where: p.where, text: snippet(p.text, self.index, self[0].length), fix: `“${self[1]}对${self[1]}……”是自己对自己表态，读不通：写清是对哪一方说的哪件事表态，或者直接写这件事` });
   }
   // 条号与主题对照（第 65 批，D-283）：“民事诉讼法第一百条 + 保全”这类照抄司法解释里的母法旧条号、改号法律凭记忆写旧号——引用核验只核条号存在，这里核“讲的是不是这件事”
   for (const p of paras) for (const t of topicArticleIssues(p.text)) push({ kind: "citation", where: p.where, text: t.text, fix: t.fix });
@@ -540,11 +593,15 @@ export function checkDeliverable(title: string, sections: readonly DeliverableSe
     // 检查本身出错不影响其他检查
   }
   // 案号溯源（第 61 批，D-258）：案号须能在本事项材料、任务说明或律师作答里找到；占位案号与归到判决名下却对不上原文的引文一并报回
+  const externalCases = new Set<string>();
   for (const p of paras) {
     for (const c of placeholderCaseRefs(p.text)) push({ kind: "citation", where: p.where, text: c.raw.slice(0, 60), fix: CASE_PLACEHOLDER_FIX });
     if (!opts.caseIndex) continue;
-    for (const c of caseProvenance(p.text, opts.caseIndex)) if (!c.source) push({ kind: "citation", where: p.where, text: c.raw.slice(0, 60), fix: CASE_NOT_IN_MATERIALS_FIX });
-    for (const q of caseQuoteIssues(p.text, opts.caseIndex)) push({ kind: "citation", where: p.where, text: `${q.caseNo}“${q.quote}”`.slice(0, 60), fix: CASE_QUOTE_FIX });
+    for (const c of caseProvenance(p.text, opts.caseIndex)) {
+      if (c.external) externalCases.add(c.key);
+      if (!c.source) push({ kind: "citation", where: p.where, text: c.raw.slice(0, 60), fix: CASE_NOT_IN_MATERIALS_FIX });
+    }
+    for (const q of caseQuoteIssues(p.text, opts.caseIndex)) push({ kind: "citation", where: p.where, text: `${q.caseNo}“${q.quote}”`.slice(0, 60), fix: q.external ? CASE_EXTERNAL_QUOTE_FIX : CASE_QUOTE_FIX });
     for (const q of courtQuoteIssues(p.text, opts.caseIndex)) push({ kind: "citation", where: p.where, text: `“${q.quote}”`.slice(0, 60), fix: COURT_QUOTE_FIX });
   }
   // 表格“原文摘录”类列逐格核对（第 61 批）：只放材料里的逐字原文
@@ -553,13 +610,20 @@ export function checkDeliverable(title: string, sections: readonly DeliverableSe
     for (const q of quoteColumnIssues(tables, opts.caseIndex)) push({ kind: "citation", where: q.where, text: q.text, fix: QUOTE_COLUMN_FIX });
   }
   // 法律用语与裁判结果预测（第 61 批，D-262）
-  for (const i of termIssues(title, paras, opts.asOf ? { asOf: opts.asOf } : {})) push(i);
+  // 逐字摘录合同原文的格与段除外（V56 真实任务 h6）：原合同写着《合同法》，检查却叫助手改掉，助手只好去改“原文摘录”
+  const own = paras.map(withoutOriginals).filter((p) => p.text.trim() !== "" || p.section < 0);
+  for (const i of termIssues(title, own, opts.asOf ? { asOf: opts.asOf } : {})) push(i);
   // 重复表述（第 61 批真实复测 m25-r4：修改轮改写后原句没删，对外文书同一段两句重复）：只看正文段落
-  for (const r of repeatIssues(paras.filter((p) => / 段$/.test(p.where)))) push({ kind: "repeat", where: r.where, text: r.text, fix: REPEAT_FIX });
+  for (const r of repeatIssues(own.filter((p) => / 段$/.test(p.where)))) push({ kind: "repeat", where: r.where, text: r.text, fix: REPEAT_FIX });
   for (const i of numberingIssues(sections)) push(i);
   for (const i of headingNumberIssues(sections)) push(i);
   for (const i of crossRefIssues(sections, paras)) push(i);
   for (const i of tableSumIssues(sections)) push(i);
+  // 证据矩阵（V57 D-704）：缺口只看有没有证据，不看律师点没点确认；有反证的要写怎么答
+  for (const i of matrixIssues(sections)) push(i);
+  // 审合同的分级只有一套（V57 D-705）
+  for (const i of gradeWordIssues(title, own)) push(i);
+  for (const i of basisColumnIssues(title, sections)) push(i);
   // 算式复核（第 57 批，D-229）：写出来的算式（“810,000×0.0005×22＝8,910”、整格算式与右邻的结果格）逐条复算，两边不等的当场报回助手
   try {
     for (const e of equationIssues(blocksOfSections(sections)).slice(0, 8)) push({ kind: "equation", where: e.where, text: e.text.slice(0, 60), fix: e.fix });
@@ -567,33 +631,50 @@ export function checkDeliverable(title: string, sections: readonly DeliverableSe
     // 复算本身出错不影响文书生成
   }
 
+  let pendingLaws = 0;
   // 法条核验：条号超出范围、已改号、适用时点没有有效版本（编造或记错的条号）——与签发前的引用核验同一套判定
   if (opts.lawdb && opts.docx && opts.asOf) {
     try {
-      const c = checkArtifactCitations(opts.lawdb, `${title}.docx`, opts.docx, opts.asOf);
+      const c = checkArtifactCitations(opts.lawdb, `${title}.docx`, opts.docx, opts.asOf, {}, opts.caseIndex);
+      for (const it of c.items) if (it.kind === "outside" && it.reason?.startsWith(EXTERNAL_MISSING_PREFIX)) push({ kind: "citation", where: "引用", text: it.raw.slice(0, 60), fix: `${it.reason}；查不准的删去条号` });
       for (const it of c.items) if (it.kind === "wrong") push({ kind: "citation", where: "引用", text: it.raw.slice(0, 60), fix: `${it.reason ?? "条号或版本不对"}：用法规库查准后改正，查不准的删去条号` });
       // 已废止的法律、司法解释（第 57 批）：不是条号错，但把废止的规定当现行依据写进文书是实质错误——当场报回助手
-      for (const it of c.items) if (it.kind === "outside" && it.reason?.startsWith(`${REPEALED_REASON_PREFIX}已于`)) push({ kind: "citation", where: "引用", text: it.raw.slice(0, 60), fix: `${it.reason}；仍要引用的，在文书里写明适用旧法的依据（行为发生时间与时间效力规定）` });
+      for (const it of c.items) if (it.kind === "outside" && it.reason?.startsWith(`${REPEALED_REASON_PREFIX}已于`) && !saysRepealed(paras, it.raw)) push({ kind: "citation", where: "引用", text: it.raw.slice(0, 60), fix: `${it.reason}；仍要引用的，在文书里写明适用旧法的依据（行为发生时间与时间效力规定）` });
       // V32（主会话根因复盘 m47/m46）：法规库查不到的规范却写了条号——系统核不了“有没有这一条”，模型凭记忆写的条号可能根本不存在
       // （合规问答引《个人信息出境标准合同办法》“第十五条”，该办法只有十三条）。律师把这部规范的官方文本作为材料导入了的不报。
       for (const it of c.items) if (it.kind === "outside" && it.reason === UNKNOWN_SOURCE_REASON && !inMaterials(it.raw, opts.materialTitles ?? [])) push({ kind: "citation", where: "引用", text: it.raw.slice(0, 60), fix: UNKNOWN_SOURCE_FIX });
       // 第 61 批（D-261）：引用写明的版本不是分析时点适用的版本，或该版本库里没有——当场报回，由助手写明适用旧法的依据或改引现行版本
       for (const it of c.items) if (it.kind === "outside" && /^(?:所引是|所引“)/.test(it.reason ?? "")) push({ kind: "citation", where: "引用", text: it.raw.slice(0, 60), fix: `${it.reason}；不需要改的（行为时法），在文书或最终答复里写明适用旧版本的依据` });
+      // 库里有这部法律、文书却写“条文原文待核”（V56 真实任务：尽调报告三处写公司法、劳动合同法“具体条文原文待核”，两部都在本机法规库里）
+      for (const p of paras) {
+        const m = PENDING_LAW_RE.exec(p.text);
+        // 说的是旧版本的（“当时施行的旧《反不正当竞争法》”），库里可能只有现行版本
+        if (!m || /(?:旧|原|当时|修订前|修正前)[^。；，《]{0,8}$/.test(p.text.slice(0, m.index)) || opts.lawdb.findLawVersions(m[1]!).length === 0) continue;
+        push({ kind: "citation", where: p.where, text: m[0].slice(0, 60), fix: `《${m[1]}》法规库里有：先用 law.search 按这件事的关键词找条，再用 law.get_article 取原文，写出条号；确实没有对应条文的，删掉“待核”，只写结论` });
+        if (++pendingLaws >= 5) break;
+      }
     } catch {
       // 核验失败不影响文书生成；签发前还会再核
     }
   }
 
   const ok = issues.length === 0;
+  const externalNote = externalCases.size > 0 ? `。有 ${externalCases.size} 个案号出自外部检索记录，只有检索要旨、没有判决原文：只能概括，不能加引号，写明来源库与查询日，并在最终答复里请律师下载判决原文核对` : "";
   return {
     ok,
     placeholders,
     issues,
-    note: ok
+    note: (ok
       ? "交付前检查未发现问题（只查工具用语、夹杂英文、条款编号、互引、大小写金额、表格合计、写出来的算式、法条号、案号出处、法律用语与胜诉率预测，以及递交或发出的文书正文里给律师的标记这几类，不代替律师复核）"
-      : `交付前检查发现 ${issues.length} 处问题：Word 文书用 docx.edit_draft 在这份文书上逐处改正（不要整份重新生成），表格用 xlsx.edit_cells 在这份表格上逐格改正（不要整份重新生成）；确实不需要改的（如律师要求保留），在最终答复里说明理由`,
+      : `交付前检查发现 ${issues.length} 处问题：Word 文书用 docx.edit_draft 在这份文书上逐处改正（不要整份重新生成），表格用 xlsx.edit_cells 在这份表格上逐格改正（不要整份重新生成）；确实不需要改的（如律师要求保留），在最终答复里说明理由`) + externalNote,
   };
 }
+
+/** “《公司法》关于……的规定，具体条文原文待核”。 */
+const PENDING_LAW_RE = /《([^《》]{2,30}(?:法|典|条例|规定|解释))》[^《》。；\n]{0,60}?(?:条文|条号|原文|处罚规则|具体规则|具体规定)[^《》。；\n]{0,8}(?:待核|待查|待核实|待补)/;
+/** 点出这部旧规定已经废止、不能再用的，是在驳对方，不是拿它当依据（V56 真实任务：为过检查把“《……解释（二）》第二十九条已废止”改成了看不出指哪一条的说法）。 */
+const saysRepealed = (paras: readonly { text: string }[], raw: string): boolean =>
+  paras.some((p) => p.text.includes(raw) && /(?:已|早已|业已|均已|现已)[^。；]{0,24}(?:废止|失效)|不再适用|不能(?:再)?(?:作为|适用)|无从适用/.test(p.text));
 
 /** 合同正文里写给律师或客户的内部说明（发给对方前要人工删）。 */
 const PARTY_INTERNAL_RE = /首稿方案|待客户确认|待对方(?:书面)?确认|材料未(?:明确)?(?:约定|载明|提供)|见起草说明|起草说明(?:与待定事项)?》?中|本所|律师复核|经律师确认|请律师|手工计算|请复核|代号(?:记载|形式|表示|替代)|以(?:合同)?代号/;
@@ -605,11 +686,11 @@ const PARTY_INTERNAL_RE = /首稿方案|待客户确认|待对方(?:书面)?确�
 // V10 真实走查 V3 律师评分：对外意见书里出现“本意见不写尚未核实的具体救济天数”“不以电子文本长度代替页数”这类写作说明——讲的是本文怎么写，不是对客户的意见
 /** 上传文件的文件名式引用：书名号里以“02-”“07_”这类编号开头，或带文件扩展名。 */
 const UPLOAD_NAME_RE = /《\s*\d{1,3}\s*[-—_．.]\s*[^》]{2,40}》|《[^》]{1,60}\.(?:docx?|pdf|xlsx?|txt|jpe?g|png)》/g;
-const OUTWARD_INTERNAL_RE = /请律师|律师(?:核对|复核)|经律师确认|手工计算|请复核|识别质量|代号(?:记载|形式|表示|替代)|以(?:合同)?代号|未经你确认|本(?:意见|文|函)(?:书)?不(?:写|列|作|对)[^。；]{0,12}(?:未核实|尚未核实|未采集|未收录)|不以电子文本|法规库(?:未收录|没有)|原文未(?:采集|收录)/;
+const OUTWARD_INTERNAL_RE = /来源[：:][^）)。；]{0,12}律师确认|内部附页|(?:^|[（(【\[：:；。])\s*内部(?:复核|底稿|测算|核对)(?:附页|底稿|说明|用|表|稿)?\s*(?:[：:）)】\]]|$)|本版不(?:随|附)|据(?:原告|被告|委托人|当事人|客户|我方)(?:口头)?反馈|(?<!聘|延)请律师|律师(?:核对|复核)|经律师确认|手工计算|请复核|识别质量|代号(?:记载|形式|表示|替代)|以(?:合同)?代号|未经你确认|本(?:意见|文|函)(?:书)?不(?:写|列|作|对)[^。；]{0,12}(?:未核实|尚未核实|未采集|未收录)|不以电子文本|法规库(?:未收录|没有)|原文未(?:采集|收录)/;
 /** 对外文书：递交法院、仲裁机构的文书与律所出具给客户或对方的意见书、律师函；内部稿、备忘录、清单、说明不算。 */
 function isOutward(title: string): boolean {
-  if (/内部|备忘录|清单|起草说明|对照表|底稿|研究/.test(title)) return false;
-  return isCourtFiling(`${title}.docx`) || /法律意见|意见书|律师函|答复函|顾问答复/.test(title);
+  if (/内部|备忘录|清单|起草说明|对照表|底稿|研究|核对|复核意见/.test(title)) return false;
+  return isCourtFiling(`${title}.docx`) || /律师函|答复函/.test(title) || CLIENT_NAME.test(title);
 }
 
 /**
@@ -617,7 +698,7 @@ function isOutward(title: string): boolean {
  * 再审、保全、执行申请，以及催告函、催款函、律师函、通知函。标题里有“核对、清单、起草说明、对照表、内部、备忘录、分析、研究、底稿、说明”的是给律师的附件，不查；
  * 意见书、报告等律所文书判断不了是否原样外发，不查（宁缺毋滥）。
  */
-const SENT_LETTER = /催告函|催款函|律师函|通知函|告知函|催收函/;
+const SENT_LETTER = /催告函|催款函|律师函|通知函|告知函|催收函|[回复]函/;
 function isFiledOrSent(title: string): boolean {
   if (/核对|清单|起草说明|对照表|内部|备忘录|分析|研究|底稿|说明|意见书/.test(title)) return false;
   return isCourtFiling(`${title}.docx`) || SENT_LETTER.test(title);
@@ -758,6 +839,17 @@ function flatten(title: string, sections: readonly DeliverableSection[]): Para[]
     });
   });
   return out;
+}
+
+/** 去掉逐字摘录的原文：以“合同原文：”“原文：”起头的段，表格里“原文摘录”一类的列。摘的是对方文件里的话，不按我方用语检查。 */
+function withoutOriginals(p: Para): Para {
+  if (p.cells && p.columns) {
+    const quoted = p.columns.map((c) => /原文|摘录|现(?:稿|行)条款/.test(c));
+    if (!quoted.some(Boolean)) return p;
+    const cells = p.cells.map((c, i) => (quoted[i] ? "" : c));
+    return { ...p, cells, text: cells.join(" | ") };
+  }
+  return /^(?:合同|条款|现稿|协议)?原文(?:摘录)?(?:[（(][^（）()]{0,12}[）)])?[：:]/.test(p.text.trim()) ? { ...p, text: "" } : p;
 }
 
 /** 表格行（单元格用“ | ”连起来）里第 at 个字落在哪一格。 */
@@ -976,8 +1068,10 @@ export function tableSumIssues(sections: readonly DeliverableSection[]): Deliver
  */
 export function leftoverWording(title: string, sections: readonly DeliverableSection[], inSources: (word: string) => boolean): { where: string; text: string; problem: string; fix: string; judge?: boolean }[] {
   return checkDeliverable(title, sections)
-    .issues.filter((i) => i.kind === "repeat" || i.kind === "foreign_word")
+    .issues.filter((i) => i.kind === "repeat" || i.kind === "foreign_word" || i.kind === "vague_basis")
     .flatMap((i) => {
+      // 转述对方、一审的话不一定带引号：交复核人看
+      if (i.kind === "vague_basis") return [{ where: i.where, text: i.text, problem: `“${i.text}”：依据没有点名，或者把结果说死了`, fix: i.fix, judge: true }];
       if (i.kind === "repeat") return [{ where: i.where, text: i.text, problem: `“${i.text}”与前面一句说的是同一件事，改写后原句没有删干净`, fix: `${i.fix}。两句只差主体、对象或事项的（“不得向第三方披露”与“不得向关联方披露”），是两件事，都留下`, judge: true }];
       const word = /“([A-Za-z]+)”/.exec(i.fix)?.[1] ?? "";
       return word && !inSources(word) ? [{ where: i.where, text: i.text, problem: `正文里夹着英文“${word}”（“${i.text}”）`, fix: "改成对应的中文；确是专有名称的，写明是什么的名称", ...(/[A-Z]/.test(word) ? { judge: true } : {}) }] : [];

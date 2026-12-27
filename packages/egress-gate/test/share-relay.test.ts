@@ -145,3 +145,29 @@ test("V55 上交成员链：每行须是规范写法的成员事件、作者证�
     assert.equal(shareRelayAllowed(req(r)), "relay_chain_invalid", why);
   assert.equal(shareRelayAllowed(req()), "relay_chain_invalid");
 });
+
+test("V57 一起编辑的房间：四种请求形状固定、只带房间摘要与加密条目；夹带明文字段、超出大小的不发；固定路径", async () => {
+  const room = "ab".repeat(16);
+  const it = { i: "0".repeat(24), b: "QUJD" };
+  const at = { credential, matter_id: MID, room };
+  const put = { step: "live_put", ...at, gen: 1, kind: "log", items: [it] } as const;
+  const ok: ShareRelayRequest[] = [{ step: "live_peek", ...at }, { step: "live_new", ...at, expect: 1, next: 9 }, { ...put, items: [it] }, { step: "live_poll", ...at, gen: 1, after: 5, flash: 2, wait: true }];
+  for (const r of ok) assert.equal(shareRelayAllowed(r), null, r.step);
+  for (const bad of [{ ...put, title: "某某合同" }, { ...put, items: [{ ...it, text: "正文" }] }, { ...put, items: [{ i: "x", b: "QUJD" }] }, { ...put, items: [{ ...it, b: "明文" }] }, { ...put, items: [] }, { ...put, kind: "plain" }, { ...put, room: "../x" }, { ...ok[3], after: -1 }])
+    assert.match(String(shareRelayAllowed(bad)), /^relay_(request|live)_invalid$/);
+  const big = { i: "1".repeat(24), b: "A".repeat(2_800_000) };
+  assert.equal(shareRelayAllowed({ ...put, items: [big, { ...big, i: "2".repeat(24) }, { ...big, i: "3".repeat(24) }] }), "relay_live_too_large");
+  const seen: { url: string; init: RequestInit }[] = [];
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    seen.push({ url, init });
+    return new Response("{}", { status: 200 });
+  }) as unknown as typeof fetch;
+  for (const r of ok) assert.equal((await relayShare(r, { baseUrl: "https://relay.test", fetchImpl })).ok, true);
+  const p = `https://relay.test/v1/relay/matters/${MID}/live/${room}`;
+  assert.deepEqual(seen.map((s) => [s.init.method, s.url, s.init.body ?? null]), [
+    ["GET", p, null],
+    ["POST", `${p}/new`, '{"expect":1,"next":9}'],
+    ["POST", p, JSON.stringify({ gen: 1, kind: "log", items: [it] })],
+    ["GET", `${p}/1/5/2/wait`, null],
+  ]);
+});

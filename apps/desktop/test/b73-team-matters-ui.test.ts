@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
 import {
   addResultText,
@@ -457,7 +457,7 @@ test("开通同事之间同步（D-309）：三态 + 待确认 + 过期；到期
   assert.equal(carriedLine([]), null);
   assert.equal(carriedLine(null), null);
   assert.equal(relaxationText("support_upload:allow"), "律师可以把问题报告直接发给客服（每次确认；保存 7 天）");
-  assert.match(code("pages/Connections.tsx"), /import \{ relaxationText as relaxationLabel, TEAM_ROSTER_VISIBILITY_TEXT \} from "\.\.\/lib\/team-matters\.ts";/, "设置页与确认框同一套说法");
+  assert.match(code("pages/Connections.tsx"), /import \{ relaxationText as relaxationLabel \} from "\.\.\/lib\/team-matters\.ts";/, "设置页与确认框同一套说法");
   assert.equal(relayExpiringText(8), null);
   assert.equal(relayExpiringText(7), "同事之间同步 7 天后到期");
   assert.equal(relayExpiringText(0), "同事之间同步今天到期");
@@ -506,8 +506,8 @@ test("接线：两处新建表单都有“谁能看到”（完整弹窗在“�
   const mp = code("components/MatterPlace.tsx");
   assert.match(mp, /<ScopeField variant="place" scope=\{sc\.scope\}/);
   assert.match(mp, /onMore\(\{ title, stance, confidentiality: level, scope: sc\.scope, members: sc\.picked, basis: sc\.basis \}\)/);
-  assert.match(mp, /markPrefix\(\[m\.client_name, m\.counterparty\]\.filter\(Boolean\)\.join\(" \/ "\) \|\| `我方：\$\{stanceLabel\(m\.stance\)\}`, matterMark\(m, kind\)\)/);
-  assert.match(mp, /\{m\.title\}<MatterMarkBadge mark=\{matterMark\(m, kind\)\} \/><\/span>/);
+  // V57：选事项各处同一份列表，团队记号写在当事人前面
+  assert.match(code("components/MatterMenu.tsx"), /markPrefix\(\[m\.client_name, m\.counterparty\]\.filter\(Boolean\)\.join\(" \/ "\) \|\| stanceLabel\(m\.stance\), matterMark\(m, wsKind\)\)/);
   // 个人空间：ScopeField 不渲染（show = false 时返回 null）
   const tm = code("components/TeamMatter.tsx");
   assert.match(tm, /if \(!avail\.show\) return null;/);
@@ -585,7 +585,7 @@ test("接线：事项页胶囊、常驻“事项成员”标签、“⋯ → 和
 
 test("接线：侧栏事项行改 flex、长标题不挤掉尾部记号；事项列表可见标签替代悬停；输入框芯片与搜索带记号；个人空间不出现", () => {
   const sb = code("components/Sidebar.tsx");
-  assert.match(sb, /className=\{`sidebar-link sidebar-link-row\$\{activeMatter === m\.matter_id \? " active" : ""\}`\}/);
+  assert.match(sb, /className="sidebar-link sidebar-link-row"/);
   assert.match(sb, /<span className="sidebar-link-text">\{m\.title\}<\/span>\s*<MatterMarkBadge mark=\{matterMark\(m, ws\.kind\)\} \/>/);
   // 第 74 批（D-319）：到期提醒改为同时给成员、过期不消失（接线细节见 b74-relay-reminders）
   assert.match(sb, /relayExpiring: relayRemind && !relayRemind\.expired \? relayRemind\.days : null,/);
@@ -600,9 +600,9 @@ test("接线：侧栏事项行改 flex、长标题不挤掉尾部记号；事项
   assert.doesNotMatch(ml, /协作：/, "悬停串里不再重复");
   const c = code("components/Composer.tsx");
   assert.match(c, /<MatterMarkBadge mark=\{matterMark\(matter, wsKind\)\} \/> <Icon\.down \/>/);
-  assert.match(c, /markPrefix\(\[m\.client_name, m\.counterparty\]\.filter\(Boolean\)\.join\(" \/ "\) \|\| stanceLabel\(m\.stance\), matterMark\(m, wsKind\)\)/);
+  assert.match(code("components/MatterMenu.tsx"), /markPrefix\(\[m\.client_name, m\.counterparty\]\.filter\(Boolean\)\.join\(" \/ "\) \|\| stanceLabel\(m\.stance\), matterMark\(m, wsKind\)\)/);
   const sp = code("components/SearchPalette.tsx");
-  assert.match(sp, /searchGroups\(res, Date\.now\(\), marks\)/);
+  assert.match(sp, /searchGroups\(\{ \.\.\.res, material_texts: texts\?\.hits \?\? \[\], notes: known\?\.items \?\? \[\], laws: known\?\.laws \?\? \[\] \}, Date\.now\(\), marks, q\)/);
   assert.match(sp, /const mk = matterMark\(m, kind\);\s*if \(mk\) next\.set\(m\.matter_id, mk\);/);
   assert.match(sp, /if \(kind === "personal"\) return;/);
 });
@@ -668,7 +668,7 @@ test("端到端验收 P3-2～P3-4：已申请等确认不再给“去申请 →�
   const mt = code("pages/Matter.tsx");
   // 第 74 批（D-320）：负责人已删除（ownerDeleted）与被移出同样转只读
   assert.match(mt, /const viewOnly = !removedMe && !ownerDeleted && \(matter\.can_write === false \|\| \(matter\.can_write === undefined && matter\.my_role === "viewer"\)\);\s*const locked = closed \|\| viewOnly \|\| removedMe \|\| ownerDeleted;/);
-  assert.match(mt, /\{!locked && \(\s*<button className="btn-ghost" aria-expanded=\{composing\}/);
+  assert.match(mt, /\{!locked && \(\s*<button className="btn-ghost" onClick=\{\(\) => setAskFocus/);
   assert.match(mt, /\{matView === "list" && !locked && \(\s*<MaterialPicker/);
   assert.match(mt, /readOnly=\{locked\} disabled=\{busy\} onChanged=\{reload\}/);
   assert.match(mt, /你在这个事项里是“只看”：可以看材料、争点、期限、记录和成果，不能加材料、发起任务或改动。/);
@@ -711,7 +711,7 @@ test("验收修四项（内核 919fcafa）：授权卡按事项范围的数据�
   // 第二轮复评 T12（41c / 41d）：说明压到两行，不再贴一遍标准段落
   assert.match(consent, /"原来的授权只覆盖这台电脑，没覆盖同事之间同步；核实客户授权覆盖下面的范围后重新记录，记录前不会发给 AI。"/);
   // ③ 被移出：一条说明、事项头不写“团队共享 · n 人”、事项成员标签收起、写入口收起
-  assert.equal(REMOVED_ME_TEXT, "负责人已把你移出这个事项：之后同事的改动你不会再收到，你的改动也不会再同步给同事；你电脑上已有的内容保留，只能查看。");
+  assert.equal(REMOVED_ME_TEXT, "负责人已把你移出这个事项：之后同事的改动你不会再收到，你的改动也不会再同步给同事；你电脑上已有的内容保留，只能查看，不能再改、下载或导出。");
   assert.deepEqual(syncNotice("removed"), { text: REMOVED_ME_TEXT, enable: false });
   const mt = code("pages/Matter.tsx");
   assert.match(mt, /const removedMe = !!matter\.removed_me \|\| members\?\.removed_me === true \|\| members\?\.sync === "removed";/);
@@ -758,7 +758,7 @@ test("协调方口径 ①：被移出的事项在侧栏 / 列表 / 搜索不再�
   assert.match(css, /\.tag-removed \{ flex: none; white-space: nowrap; \}/);
   assert.match(css, /\.sidebar-link-row \.tag-removed \{ margin-left: 6px; \}/);
   // 侧栏、列表、输入框、首页浮层、搜索都走同一个判断
-  for (const f of ["components/Sidebar.tsx", "pages/Matters.tsx", "components/Composer.tsx", "components/MatterPlace.tsx", "components/SearchPalette.tsx"]) {
+  for (const f of ["components/Sidebar.tsx", "pages/Matters.tsx", "components/Composer.tsx", "components/MatterMenu.tsx", "components/SearchPalette.tsx"]) {
     assert.match(code(f), /matterMark\(/, f);
     assert.doesNotMatch(code(f), /isTeamShared\(/, `${f} 不再只看 collab_scope`);
   }
@@ -837,7 +837,7 @@ test("第二轮复评 T12：团队共享事项的授权卡固定列出“同事�
 });
 
 test("第二轮复评 T13：被移出的说法与“从我的电脑移除”；没有名额不打对勾、藏起“立即同步”；管理员看到同事没名额可去分配", () => {
-  assert.match(REMOVED_ME_TEXT, /之后同事的改动你不会再收到，你的改动也不会再同步给同事；你电脑上已有的内容保留，只能查看。$/);
+  assert.match(REMOVED_ME_TEXT, /之后同事的改动你不会再收到，你的改动也不会再同步给同事；你电脑上已有的内容保留，只能查看，不能再改、下载或导出。$/);
   assert.equal(removeLocalCopyLines().length, 3);
   assert.match(removeLocalCopyLines()[1]!, /负责人和其他同事电脑上的这个事项、中软那里的加密副本都不受影响/);
   const mt = code("pages/Matter.tsx");
@@ -901,8 +901,8 @@ test("第二轮复评 T8 / T14 / 跨页：同步状态一套词；规则没生�
 
 test("第 73 批收尾：被移出的事项页头不给要行动的提示；只读又没有材料时如实说一句", () => {
   const mh = code("components/MatterHeader.tsx");
-  assert.match(mh, /\{!removed && <details className="protect">/);
-  assert.match(mh, /\{!removed && !\(viewer && authzPending\) && matter\.authorization_history !== undefined/);
+  assert.match(mh, /\{!removed && <HeadPop/);
+  assert.match(mh, /const recorded = !removed && !\(viewer && authzPending\) && matter\.authorization_history !== undefined/);
   assert.match(mh, /\{!removed && !viewer && basis && !complete && !refused && level !== "L3b" && \(/);
   const mt = code("pages/Matter.tsx");
   assert.match(mt, /removed=\{removedMe \|\| ownerDeleted\}/);
@@ -987,10 +987,7 @@ test("D-311 实拍：在规则区确认 / 发布（如“关闭…”预置的�
 test("11c 第三轮：只读事项概览不留伪操作；材料表窄宽度不塌列；删除回执律师语言；小项", () => {
   // 1. 只读（被移出 / 只看 / 结案）概览
   const mt = code("pages/Matter.tsx");
-  assert.match(mt, /<MatterBoard\s+matter=\{matter\}\s+runs=\{runs\}\s+docs=\{docs\}\s+readOnly=\{locked\}/);
-  const bd = code("pages/Boards.tsx");
-  assert.match(bd, /const readOnly = lockedHere \|\| \(matter\.lifecycle \?\? "active"\) !== "active" \|\| !!matter\.is_sample;/);
-  assert.match(bd, /\{!readOnly && onDeadlines && \(\s*<button className="btn-link" onClick=\{onDeadlines\}>/, "去登记期限");
+  assert.match(mt, /<MatterProfile matter=\{matter\} docs=\{docs\} readOnly=\{locked \|\| \(matter\.lifecycle \?\? "active"\) !== "active" \|\| !!matter\.is_sample\}/);
   const ov = code("components/MatterOverview.tsx");
   assert.match(ov, /\{readOnly \? \(\s*<div className="stage-ro">/, "阶段只写当前值，不摆可点的阶段条");
   assert.match(ov, /\{!matter\.event_date && !readOnly && <span className="muted">/);
@@ -999,7 +996,7 @@ test("11c 第三轮：只读事项概览不留伪操作；材料表窄宽度不�
   assert.match(mt, /<div className="mat-table-wrap">\s*<table className="data mat-table">/);
   const css = src("styles-matter.css");
   assert.match(css, /\.mat-table-wrap \{ container-type: inline-size; container-name: mat; \}/);
-  assert.match(css, /@container mat \(max-width: 820px\) \{[\s\S]*\.mat-table td\.mat-name \.mat-name-text \{ display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; \}/);
+  assert.match(css, /@container mat \(max-width: 820px\) \{[\s\S]*\.mat-table td\.mat-name \.mat-name-text \{ display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; \}/);
   // 3. 删除回执
   assert.equal(receiptWhere("本机（本设备）"), "这台电脑");
   assert.equal(receiptWhere("中软共享中继（同步段与块的密文）"), "中软上的加密副本");

@@ -13,14 +13,19 @@
  */
 import { readBrief } from "../../services/argument-brief.ts";
 import { DomainError, sha256Hex } from "@zr-legal/domain";
+import { editOwnTable, type OwnTableOps } from "./edit-own-table.ts";
 import { createXlsx, readCreatedXlsx, type SheetSpec } from "@zr-legal/docx-engine";
 import { slog } from "@zr-legal/safe-log";
 import type { InvokeCtx } from "../registry.ts";
 import { confirmedView, latestOutline, submitOutline } from "../../services/argument-outlines.ts";
 import { proposeDraft } from "../../services/review-rules.ts";
-import { fillCells, tableForAgent } from "../../services/review-tables.ts";
+import { fillCells, getTable, tableForAgent, tableText } from "../../services/review-tables.ts";
+import { heldBack, outOfScope } from "../../services/run-materials.ts";
 import { acceptedText, changesDocument, listFacts, listRiskCards, submitFacts, submitRiskCards, riskCardProgress } from "../../services/review-cards.ts";
 import { latestOfLineage, sameFollowUpChain } from "../../services/artifact-lineage.ts";
+import { sheetTexts } from "../../services/table-learning.ts";
+import { tidyCell } from "../../services/text-tidy.ts";
+import { derivedFormulas } from "../../services/sheet-formulas.ts";
 import { checkDeliverable, factRefNos, qualityScrubNote, scrubQualityRows } from "../../services/deliverable-check.ts";
 import { calcOvertime, overtimeSheet, type CalcOvertimeParams } from "./labor-overtime.ts";
 import { FACT_COLUMNS, FACT_SHEET_NAME, factTableRows, unknownFactNote } from "../../services/fact-refs.ts";
@@ -60,15 +65,28 @@ export function taskMaterialScope(ctx: InvokeCtx): Set<string> | null {
   return selected.length > 0 ? new Set(selected) : null;
 }
 
+/** 敏感、全部化名的事项里，任务开始以后才放进来、还没核对姓名的材料（run-materials.ts 的 heldBack）。 */
+const lateOnes = (ctx: InvokeCtx, nameOnly = false): Map<string, string> => {
+  const s = scopeOf(ctx);
+  return s.runId ? heldBack(ctx.db, ctx.tokens, s.matterId, s.runId, { nameOnly }) : new Map();
+};
+
 /** 助手按材料编号读取或改写前的把关：不在本任务勾选范围内的拒绝，并说明该怎么办（给助手看的话）。 */
 export function assertMaterialInScope(ctx: InvokeCtx, documentVersionId: unknown): void {
   const scope = taskMaterialScope(ctx);
   const id = String(documentVersionId ?? "");
-  if (!scope || !id || scope.has(id)) return;
+  if (!id) return;
+  if (!scope || scope.has(id)) {
+    const late = lateOnes(ctx).get(id);
+    if (late) throw new DomainError("forbidden", `“${late}”是任务开始以后才放进来（或重新识别）的，里面还有像姓名的文字没有核对，这次不能读。不要绕开：在给律师的最终答复里写明任务中途放进来的这一份没有看、可能影响哪几处，请律师核对完姓名再追问。`, 403);
+    return;
+  }
   const name = ctx.db.get<{ filename: string }>(`SELECT filename FROM document_versions WHERE document_version_id = ? AND matter_id = ?`, [id, scopeOf(ctx).matterId])?.filename;
   // 不属于本事项或不存在的编号，交给各工具自己的校验（统一 404，不泄露对象是否存在）
   if (!name) return;
-  throw new DomainError("forbidden", `《${name}》没有勾选给本次任务，不能读取。需要用到它时不要绕开：在给律师的最终答复里写明“这份材料本次没有提供、可能相关”，请律师在追问时补勾这份材料，或勾选后重新发起任务`, 403);
+  const late = lateOnes(ctx, true).get(id);
+  if (late) throw new DomainError("forbidden", `“${late}”没有勾选给本次任务，不能读取，文件名里还有像姓名的文字没有核对，也不给你看。不要绕开，提问时也不要提出带上它：在给律师的最终答复里写明任务中途放进来的这一份没有看。`, 403);
+  throw new DomainError("forbidden", `《${name}》没有勾选给本次任务，不能读取。需要用到它时不要绕开：缺了它写不下去的，提问时给一项“带上《${name}》再继续”，律师选了就能读；不影响往下写的，在给律师的最终答复里写明“这份材料本次没有提供、可能相关”`, 403);
 }
 
 /** 本任务的材料目录：任务选定的材料（按快照顺序编号，与工作区 materials/NNN-文件名.txt 对应）；勾选了材料的任务，事项里没勾的只列文件名、不能读取。 */
@@ -76,6 +94,7 @@ export function materialsList(ctx: InvokeCtx) {
   const s = scopeOf(ctx);
   const selected = selectedMaterials(ctx);
   const bounded = selected.length > 0;
+  const held = lateOnes(ctx, bounded);
   const docs = ctx.db.all<{ document_version_id: string; filename: string; mime: string; created_at: string; superseded: number }>(
     `SELECT dv.document_version_id, dv.filename, dv.mime, dv.created_at,
             (SELECT COUNT(*) FROM document_versions n WHERE n.supersedes = dv.document_version_id) AS superseded
@@ -105,8 +124,8 @@ export function materialsList(ctx: InvokeCtx) {
       : 0;
     const quality = !p ? "unreadable" : low > 0 ? "partial" : flags.some((f) => /ocr/i.test(f)) ? "ocr" : "ok";
     // 勾选了材料的任务：没勾的只给文件名（让助手能提醒律师“事项里还有这份”），不给编号、字数与识别质量，也读不到
-    if (bounded && !index.has(d.document_version_id)) {
-      return { document_version_id: null, parse_version_id: null, filename: d.filename, in_this_task: false, not_provided: true as const, snapshot_index: null, chars: 0, page_count: null, quality: "not_provided", pages_with_issues: 0, superseded: d.superseded > 0 };
+    if ((bounded && !index.has(d.document_version_id)) || held.has(d.document_version_id)) {
+      return { document_version_id: null, parse_version_id: null, filename: held.get(d.document_version_id) ?? d.filename, in_this_task: false, not_provided: true as const, snapshot_index: null, chars: 0, page_count: null, quality: "not_provided", pages_with_issues: 0, superseded: d.superseded > 0 };
     }
     return {
       document_version_id: d.document_version_id,
@@ -151,7 +170,7 @@ export function materialsList(ctx: InvokeCtx) {
     note:
       "in_this_task=true 的材料已作为快照放在工作区 materials/ 目录（文件名以 snapshot_index 三位序号开头）。" +
       (bounded
-        ? "not_provided=true 的材料这次没有勾选给本任务（属于本事项，但发起任务时未选）：只知道文件名，不能读取，也不要据文件名推测内容；与任务明显相关的，在最终答复里点名提醒律师“这份本次没有提供”，需要时请律师在追问时补勾，或勾选后重新发起任务，交付件里的材料范围只写实际读过的。"
+        ? "not_provided=true 的材料这次没有勾选给本任务（属于本事项，但发起任务时未选）：只知道文件名，不能读取，也不要据文件名推测内容；与任务明显相关的，缺了它写不下去就提问，选项里给一项“带上《文件名》再继续”，律师选了这份就能读；不影响往下写的，在最终答复里点名提醒律师“这份本次没有提供”。交付件里的材料范围只写实际读过的。"
         : "本任务发起时没有勾选材料：本事项的材料都可用 materials.read_excerpt 按 parse_version_id 读取，交付件里写明实际读了哪几份。") +
       "quality 为 partial/unreadable 的材料存在识别不全的页，结论中须如实说明未读取的范围。" +
       "amount_conflicts（这份材料里大写与小写金额对不上的各处）与 cross_material_conflicts（不同材料对同一天的付款写了不同金额）是系统按规则比出来的，只覆盖这两类：" +
@@ -160,19 +179,45 @@ export function materialsList(ctx: InvokeCtx) {
   };
 }
 
-export function riskcardsSubmit(ctx: InvokeCtx, p: { document_version_id?: string; cards: unknown[] }) {
-  return submitRiskCards({ db: ctx.db, blobs: ctx.blobs, ...(ctx.tokens ? { tokens: ctx.tokens } : {}), lawdb: ctx.lawdb }, scopeOf(ctx), p);
+/** 底线写得不容商量的说法。 */
+const FIRM_FLOOR = /不可(?:删除|接受|退让|让步|谈)|不(?:予|能)?接受|不得|必须|绝不|不予(?:支付|确认)|不能(?:退|让|少|低于)/;
+/**
+ * 级别与底线对不上的（V57 律师评审：审查意见写“使用权不得随合同期满终止”是底线，级别却只定“尽量争”，客户照级别取舍就会把它让掉）：
+ * 现在的条文已经低于这条底线，就是“必须改”；真能让的，底线就不该写成“必须、不得”。纯函数。
+ */
+export function floorMismatch(cards: readonly unknown[]): { index: number; nature: string; bottom_line: string }[] {
+  return cards.flatMap((x, i) => {
+    const c = (x ?? {}) as { nature?: unknown; bottom_line?: unknown };
+    const floor = String(c.bottom_line ?? "").trim();
+    return (c.nature === "should" || c.nature === "negotiable") && FIRM_FLOOR.test(floor) ? [{ index: i + 1, nature: c.nature === "should" ? "尽量争" : "可以让", bottom_line: floor.slice(0, 60) }] : [];
+  });
 }
+
+export function riskcardsSubmit(ctx: InvokeCtx, p: { document_version_id?: string; cards: unknown[] }) {
+  const r = submitRiskCards({ db: ctx.db, blobs: ctx.blobs, ...(ctx.tokens ? { tokens: ctx.tokens } : {}), lawdb: ctx.lawdb }, scopeOf(ctx), p);
+  const mismatch = floorMismatch(Array.isArray(p.cards) ? p.cards : []);
+  if (mismatch.length === 0) return r;
+  return {
+    ...r,
+    level_check: mismatch,
+    level_check_note: "这几条底线写了“必须、不得、不接受”，级别却是“尽量争”或“可以让”：现在的条文已经低于这条底线的，改成“必须改”（nature: must）；真的可以让的，把底线改成让得到的那一步。用 replaces 换掉对应的卡，意见书与清单里的级别跟着改。",
+  };
+}
+
+const HIDDEN_NOTE = "hidden 条来自这次没有勾选、或者中途放进来还没核对姓名的材料，内容不给你。与任务相关的，在最终答复里提醒律师，不要猜内容";
 
 export function riskcardsList(ctx: InvokeCtx, p: { document_version_id?: string; status?: string[]; this_task_only?: boolean }) {
   const s = scopeOf(ctx);
-  const cards = listRiskCards(ctx.db, s.matterId, {
+  const every = listRiskCards(ctx.db, s.matterId, {
     ...(p.document_version_id ? { document_version_id: p.document_version_id } : {}),
     ...(p.status ? { status: p.status } : {}),
     ...(p.this_task_only && s.runId ? { run_id: s.runId } : {}),
   });
+  const out = outOfScope(ctx.db, s.matterId, s.runId, ctx.tokens);
+  const cards = every.filter((c) => !c.document_version_id || !out.has(c.document_version_id));
   return {
     progress: riskCardProgress(cards),
+    ...(every.length > cards.length ? { hidden: every.length - cards.length, hidden_note: HIDDEN_NOTE } : {}),
     cards: cards.map((c) => ({
       card_id: c.card_id,
       document_version_id: c.document_version_id,
@@ -203,24 +248,37 @@ export function riskcardsList(ctx: InvokeCtx, p: { document_version_id?: string;
   };
 }
 
+/** 填表任务这次勾了哪几份（V56：试填、只填新行）；问表与没勾材料的任务不限。 */
+function fillScope(ctx: InvokeCtx): { mode: unknown; only: ReadonlySet<string> | null } {
+  const { runId } = scopeOf(ctx);
+  try {
+    const snap = JSON.parse((runId && ctx.db.get<{ input_snapshot: string | null }>(`SELECT input_snapshot FROM runs WHERE run_id = ?`, [runId])?.input_snapshot) || "{}");
+    const mode: unknown = snap?.skill_args?.mode ?? null;
+    const ids: unknown = snap?.document_version_ids;
+    return { mode, only: snap?.skill === "tabular-review" && mode !== "问表" && Array.isArray(ids) && ids.length > 0 ? new Set(ids.map(String)) : null };
+  } catch {
+    return { mode: null, only: null };
+  }
+}
+
 export function tableGet(ctx: InvokeCtx, p: { table_id?: string }) {
-  return tableForAgent(ctx.db, scopeOf(ctx).matterId, String(p.table_id ?? ""));
+  const s = scopeOf(ctx);
+  const { mode, only } = fillScope(ctx);
+  // “问这张表”是律师指定的整张表；别的任务里来查表的，没勾选的那几份不给
+  const out = only || mode === "问表" ? new Set<string>() : outOfScope(ctx.db, s.matterId, s.runId, ctx.tokens);
+  const mine = out.size > 0 ? new Set(ctx.db.all<{ id: string }>(`SELECT document_version_id AS id FROM document_versions WHERE matter_id = ?`, [s.matterId]).flatMap((d) => (out.has(d.id) ? [] : [d.id]))) : only;
+  // 连着列头整张先认：两个字的人名、出生年月单独一格认不出来（隐私第八轮 N1、第九轮 P2）
+  const t = tableForAgent(ctx.db, s.matterId, String(p.table_id ?? ""), mine);
+  if (!ctx.tokens) return t;
+  const values = ctx.tokens.tokenizeCells(s.matterId, [tableText(getTable(ctx.db, s.matterId, t.table_id))], t.cells.map((c) => c.value ?? ""));
+  return { ...t, cells: t.cells.map((c, i) => (c.value ? { ...c, value: values[i]! } : c)) };
 }
 
 export function tableFill(ctx: InvokeCtx, p: { table_id?: string; cells?: unknown[] }) {
   // 问这张表的任务不改表（v9.4 第 21 批，复核 Q3-08：方法写了“不改表”，内核同样把关）
-  const s = scopeOf(ctx);
-  if (s.runId) {
-    const snap = ctx.db.get<{ input_snapshot: string | null }>(`SELECT input_snapshot FROM runs WHERE run_id = ?`, [s.runId])?.input_snapshot;
-    let mode: unknown = null;
-    try {
-      mode = JSON.parse(snap ?? "{}")?.skill_args?.mode;
-    } catch {
-      mode = null;
-    }
-    if (mode === "问表") throw new DomainError("forbidden", "这是“问这张表”的任务：只依据表里的格子回答，不改表（要填表请律师点“让助手填表”）", 403);
-  }
-  return fillCells({ db: ctx.db, blobs: ctx.blobs, ...(ctx.tokens ? { tokens: ctx.tokens } : {}) }, scopeOf(ctx), p);
+  const { mode, only } = fillScope(ctx);
+  if (mode === "问表") throw new DomainError("forbidden", "这是“问这张表”的任务：只依据表里的格子回答，不改表（要填表请律师点“让助手填表”）", 403);
+  return fillCells({ db: ctx.db, blobs: ctx.blobs, ...(ctx.tokens ? { tokens: ctx.tokens } : {}) }, { ...scopeOf(ctx), only }, p);
 }
 
 export function outlineSubmit(ctx: InvokeCtx, p: { doc_kind?: string; title?: string; arguments?: unknown[] }) {
@@ -344,8 +402,11 @@ export function factsSubmit(ctx: InvokeCtx, p: { facts: unknown[] }) {
 
 export function factsList(ctx: InvokeCtx, p: { confirmed_only?: boolean }) {
   const s = scopeOf(ctx);
-  const rows = listFacts(ctx.db, s.matterId, p.confirmed_only ? { status: ["confirmed"] } : { status: ["proposed", "confirmed"] });
+  const every = listFacts(ctx.db, s.matterId, p.confirmed_only ? { status: ["confirmed"] } : { status: ["proposed", "confirmed"] });
+  const out = outOfScope(ctx.db, s.matterId, s.runId, ctx.tokens);
+  const rows = every.filter((f) => !f.document_version_id || !out.has(f.document_version_id));
   return {
+    ...(every.length > rows.length ? { hidden: every.length - rows.length, hidden_note: HIDDEN_NOTE } : {}),
     facts: rows.map((f) => ({
       fact_id: f.fact_id,
       ref: `事实 ${f.no}`,
@@ -391,20 +452,26 @@ export function registerToolArtifact(
  * 单元格归一（xlsx.render_table 与 xlsx.edit_cells 共用）：null/undefined 为空格；有限数字照写；
  * 长整数（第 35 批，文档工程审查 E-02）：身份证号、银行账号按数字传时，超过双精度的整数在到这里之前已经变了（…4517 成了 …4500），
  * 写进去就是错号——lost=true 由调用方拒收并说明改按文字传；16 位账号虽未失真，但 Excel 只保留 15 位有效数字、显示成科学计数，按文字写；
- * 其余转文字并截到 MAX_CELL 字。
+ * 其余转文字并截到 MAX_CELL 字。对象不是一格的内容（V56 真实任务：要递交的证据目录里出现了 {"__probe_invalid__":true}）：
+ * 是 {text} / {value} 这类包了一层的取里面的，几段文字的连起来，别的 odd=true 由调用方拒收。
  */
-function normalizeCell(c: unknown): { value: string | number | null; lost: boolean } {
+function normalizeCell(c: unknown): { value: string | number | null; lost: boolean; odd?: boolean } {
   if (c === null || c === undefined) return { value: null, lost: false };
   if (typeof c === "number" && Number.isFinite(c)) {
     if (Number.isInteger(c) && Math.abs(c) >= 1e11) return { value: String(c), lost: !Number.isSafeInteger(c) };
     return { value: c, lost: false };
   }
-  return { value: String(typeof c === "object" ? JSON.stringify(c) : c).slice(0, MAX_CELL), lost: false };
+  if (typeof c === "object") {
+    const inner = Array.isArray(c) ? (c.every((x) => typeof x === "string" || typeof x === "number") ? c.join("；") : undefined) : ((c as Record<string, unknown>).text ?? (c as Record<string, unknown>).value);
+    return typeof inner === "string" || typeof inner === "number" ? normalizeCell(inner) : { value: null, lost: false, odd: true };
+  }
+  return { value: String(c).slice(0, MAX_CELL), lost: false };
 }
 
 /** 整格就是一个金额：“58,290.40元”“418,637.93”。没有千分位也没写“元”的（案号、天数、比例）不动。 */
 const YUAN_CELL = /^\s*[-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*元\s*$/;
 const COMMA_CELL = /^\s*[-−]?\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?\s*$/;
+const DECIMAL_CELL = /^\s*[-−]?\d{1,9}\.\d{1,4}\s*$/;
 const cellYuan = (v: string): number => Number(v.replace(/[,\s元]/g, "").replace("−", "-"));
 
 /**
@@ -416,12 +483,21 @@ export function amountsAsNumbers(cols: readonly string[], body: (string | number
   return cols.map((head, ci) => {
     const cells = body.map((r) => r[ci] ?? null).filter((v) => v !== null && String(v).trim() !== "");
     const texts = cells.filter((v): v is string => typeof v === "string");
+    // “数值（万元，另注明者除外）”：这一列写的就是数，带小数点的文字也转（V56 新案 l6：整张测算表都是文字）；写成“××元”的单位不同，不动
+    const inWan = /[（(]\s*(?:人民币)?万元[^）)]{0,12}[）)]/.test(head);
+    if (inWan) {
+      for (const r of body) {
+        const v = r[ci];
+        if (typeof v === "string" && (COMMA_CELL.test(v) || DECIMAL_CELL.test(v))) r[ci] = cellYuan(v);
+      }
+      return head;
+    }
     const inYuan = /[（(]\s*(?:人民币)?元\s*[）)]/.test(head);
     const whole = texts.length > 0 && texts.some((t) => YUAN_CELL.test(t)) && texts.every((t) => YUAN_CELL.test(t) || COMMA_CELL.test(t)) && (inYuan || texts.length === cells.length);
     if (!whole && !inYuan) return head;
     for (const r of body) {
       const v = r[ci];
-      if (typeof v === "string" && (YUAN_CELL.test(v) || COMMA_CELL.test(v)) && Math.abs(cellYuan(v)) < 1e11) r[ci] = cellYuan(v);
+      if (typeof v === "string" && (YUAN_CELL.test(v) || COMMA_CELL.test(v) || (inYuan && DECIMAL_CELL.test(v))) && Math.abs(cellYuan(v)) < 1e11) r[ci] = cellYuan(v);
     }
     return inYuan ? head : `${head}（元）`;
   });
@@ -434,6 +510,7 @@ export function xlsxRenderTable(ctx: InvokeCtx, p: { title: string; sheets: { na
   if (sheets.length + computed.length === 0 || sheets.length + computed.length > MAX_SHEETS) throw new DomainError("validation", `sheets 须为 1–${MAX_SHEETS} 个`, 422);
   // 长数字见 normalizeCell
   const lost: string[] = [];
+  const odd: string[] = [];
   const usedNames = new Set<string>();
   const specs = sheets.map((sh, si) => {
     const cols = Array.isArray(sh.columns) ? sh.columns.map((c) => String(c).slice(0, 200)) : [];
@@ -443,7 +520,9 @@ export function xlsxRenderTable(ctx: InvokeCtx, p: { title: string; sheets: { na
     const cells0 = rows.map((r, ri) =>
       (Array.isArray(r) ? r : []).slice(0, cols.length).map((c, ci): string | number | null => {
         const n = normalizeCell(c);
-        if (n.lost) lost.push(`第 ${si + 1} 个表第 ${ri + 1} 行“${cols[ci] ?? `第 ${ci + 1} 列`}”`);
+        const where = `第 ${si + 1} 个表第 ${ri + 1} 行“${cols[ci] ?? `第 ${ci + 1} 列`}”`;
+        if (n.lost) lost.push(where);
+        if (n.odd) odd.push(where);
         return n.value;
       }),
     );
@@ -458,6 +537,7 @@ export function xlsxRenderTable(ctx: InvokeCtx, p: { title: string; sheets: { na
     usedNames.add(name.toLowerCase());
     return { name, rows: [amountsAsNumbers(cols, body), ...body] };
   });
+  if (odd.length > 0) throw new DomainError("validation", `表格有误，未生成：${odd.slice(0, 8).join("、")}传来的不是一格的内容。每一格只写文字或数字，没有内容的写空字符串。`, 422);
   if (lost.length > 0) throw new DomainError("validation", `表格有误，未生成：${lost.slice(0, 8).join("、")}是超长的数字（身份证号、账号一类），按数字传已失真，请改成文字（加引号）后重新提交`, 422, { problems: lost });
   for (const sh of computed) {
     let name = sh.name;
@@ -490,14 +570,21 @@ export function finishTable(ctx: InvokeCtx, title: string, specs0: SheetSpec[], 
   let cleaned = 0;
   const specs1 = specs0.map((sh) => {
     const head = scrubQualityRows([sh.rows[0] ?? []], true);
-    const body = scrubQualityRows(sh.rows.slice(1) as unknown[][]);
-    if (head.removed + body.removed === 0) return sh;
+    const body = scrubQualityRows(sh.rows.slice(1).map((r) => r.map((c) => (typeof c === "string" ? tidyCell(c) : c))) as unknown[][]);
     cleaned += head.removed + body.removed;
     return { ...sh, rows: [head.rows[0], ...body.rows] as typeof sh.rows };
   });
   const auto_cleaned = qualityScrubNote(cleaned);
   const facts = withFactSheet(ctx, specs1);
-  const specs = facts.specs;
+  // 说明里写出了算式的格子带上公式（V56，D-596）；内核自己算出的表本来就有，不动
+  const derived: string[] = [];
+  const specs = !tool.startsWith("xlsx.") ? facts.specs : facts.specs.map((sh) => {
+    if (sh.formulas || sh.name === FACT_SHEET_NAME) return sh;
+    const formulas = derivedFormulas(sh.rows);
+    if (Object.keys(formulas).length === 0) return sh;
+    derived.push(sh.name);
+    return { ...sh, formulas };
+  });
   const buf = createXlsx(specs);
   const stored = ctx.blobs.put(buf, scopeOf(ctx).matterId);
   const filename = `${safeTitle(title)}.xlsx`;
@@ -507,7 +594,7 @@ export function finishTable(ctx: InvokeCtx, title: string, specs0: SheetSpec[], 
     filename,
     sha256: stored.sha256,
     storage_uri: stored.storage_uri,
-    manifest: { tool, sheets: specs.map((s) => ({ name: s.name, rows: s.rows.length - 1, columns: s.rows[0]!.length })), text_chars: textChars, note: "Agent 经工具生成的表格（草稿）；导出时按事项令牌表还原代号", ...extraManifest, ...(facts.added ? { fact_sheet: "auto" } : {}) },
+    manifest: { tool, sheets: specs.map((s) => ({ name: s.name, rows: s.rows.length - 1, columns: s.rows[0]!.length })), text_chars: textChars, note: "Agent 经工具生成的表格（草稿）；导出时按事项令牌表还原代号", ...(derived.length > 0 ? { derived_formulas: derived } : {}), ...extraManifest, ...(facts.added ? { fact_sheet: "auto" } : {}) },
   });
   // 版本缩水检查（第 35 批）：同一任务里重出的同名表格比上一版明显变短，提示助手核对是否漏了行
   const shrink = reg.reused ? null : shrinkCheck(ctx.db, scopeOf(ctx).runId, "agent_table", reg.filename, reg.artifact_version_id, textChars);
@@ -577,10 +664,9 @@ export function xlsxEditCells(
   if (!art) throw new DomainError("not_found", "找不到这份表格：artifact_version_id 用 xlsx.render_table（或上一次 xlsx.edit_cells）返回的那个", 404);
   // 追问可以在此前各轮的表格上改（D-185）：同一条追问链上的算本任务的表格；别的任务的仍不能动
   if (!sameFollowUpChain(ctx.db, art.run_id, s.runId)) throw new DomainError("forbidden", "只能修改本任务（含它所追问的此前各轮）里生成的表格；别的任务的表格与律师上传的 Excel 材料不能用本工具", 403);
-  if (art.run_id !== s.runId) {
-    const latest = latestOfLineage(ctx.db, s.matterId, art.kind, art.lineage);
-    if (latest && latest !== id) throw new DomainError("validation", `这份表格已有更新的版本：此前各轮的表格只能在最新版上改，否则其后的修改会丢。请改用成果编号 ${latest}`, 422, { latest_artifact_version_id: latest });
-  }
+  // 同一次任务里也一样（理由见 edit-draft.ts）
+  const latest = latestOfLineage(ctx.db, s.matterId, art.kind, art.lineage);
+  if (latest && latest !== id) throw new DomainError("validation", `这份表格已有更新的版本：只能在最新版上改，否则其后的修改会丢。请改用成果编号 ${latest}；行号在最新版里可能变了，先读一下再改`, 422, { latest_artifact_version_id: latest });
   if (art.kind !== "agent_table" || !art.filename.toLowerCase().endsWith(".xlsx")) {
     throw new DomainError("validation", "只能修改 xlsx.render_table 生成的表格；Word 文书用 docx.edit_draft", 422);
   }
@@ -610,14 +696,17 @@ export function xlsxEditCells(
   if (total > EDIT_CELLS_MAX_OPS) throw new DomainError("validation", `一次最多 ${EDIT_CELLS_MAX_OPS} 处修改；改动更多时说明这份表格要重做，用 xlsx.render_table 重新生成`, 422);
   const buf = ctx.blobs.read(art.storage_uri);
   if (sha256Hex(buf) !== art.sha256) throw new DomainError("hash_mismatch", "表格内容已变化（读取时复算 hash 不符），已停止", 412);
-  const read = readCreatedXlsx(buf);
-  if (!read) throw new DomainError("validation", "这份表格不是用表格工具生成的，不能逐格改，请用 xlsx.render_table 重新生成", 422);
   // 上一版系统附的“事实对照”先去掉，改完后按新的引用重新生成（不重复追加）
   const autoFacts = (art.manifest ?? "").includes('"fact_sheet":"auto"');
+  const draft = (JSON.parse(art.manifest || "{}") as { draft?: Record<string, unknown> }).draft;
+  const read = readCreatedXlsx(buf);
+  if (draft?.form === "original" || !read) return editByHand(ctx, id, art, buf, { edits, replaces, appends, deletes }, { total, autoFacts, draft });
+  // 按说明里的算式加的公式不算“算出来的表”：先去掉，改完重新认
+  const derivedNames = new Set((JSON.parse(art.manifest || "{}") as { derived_formulas?: string[] }).derived_formulas ?? []);
   // 每行补齐到表头列数（写入时末尾的空格不写，读回会短）
   const specs: SheetSpec[] = read.filter((sh) => !(autoFacts && sh.name === FACT_SHEET_NAME)).map((sh) => {
     const width = sh.rows[0]?.length ?? 0;
-    return { name: sh.name, rows: sh.rows.map((r) => Array.from({ length: width }, (_, i) => r[i] ?? null)), ...(sh.formulas ? { formulas: sh.formulas } : {}), ...(sh.dates ? { dates: sh.dates } : {}) };
+    return { name: sh.name, rows: sh.rows.map((r) => Array.from({ length: width }, (_, i) => r[i] ?? null)), ...(sh.formulas && !derivedNames.has(sh.name) ? { formulas: sh.formulas } : {}), ...(sh.dates ? { dates: sh.dates } : {}) };
   });
 
   const rejected: { op: CellOp; index: number; reason: string }[] = [];
@@ -690,10 +779,14 @@ export function xlsxEditCells(
       });
       return;
     }
-    const v = normalizeCell(e?.value);
+    const v = normalizeCell(typeof e?.value === "string" ? tidyCell(e.value) : e?.value);
     if (typeof v.value === "string" && /[（(]元[）)]/.test(header[ci]!) && (YUAN_CELL.test(v.value) || COMMA_CELL.test(v.value))) v.value = cellYuan(v.value);
     if (v.lost) {
       rejected.push({ op: "edits", index, reason: `新值${lostReason}` });
+      return;
+    }
+    if (v.odd) {
+      rejected.push({ op: "edits", index, reason: "新值不是一格的内容：只写文字或数字，清空写空字符串" });
       return;
     }
     sh.rows[r]![ci] = v.value;
@@ -704,7 +797,7 @@ export function xlsxEditCells(
   // 2. 替换文字（不含表头）
   replaces.forEach((x, index) => {
     const find = String(x?.find ?? "");
-    const to = String(x?.with ?? "");
+    const to = tidyCell(String(x?.with ?? ""));
     if ([...find].length < 2) {
       rejected.push({ op: "replace", index, reason: "find 至少 2 个字（太短容易误改别处）" });
       return;
@@ -778,7 +871,7 @@ export function xlsxEditCells(
         rejected.push({ op: "append_rows", index, reason: `“${sh.name}”已到 ${MAX_ROWS} 行上限，请分表` });
         return;
       }
-      const norm = cells.map(normalizeCell);
+      const norm = cells.map((c) => normalizeCell(typeof c === "string" ? tidyCell(c) : c));
       if (norm.some((n) => n.lost)) {
         rejected.push({ op: "append_rows", index, reason: `第 ${k + 1} 行里有格子${lostReason}` });
         return;
@@ -814,6 +907,47 @@ export function xlsxEditCells(
         ? `能定位的 ${applied} 处已写入新版本，${notFound} 处退回（见 rejected）：按原因改正后，用新的 artifact_version_id 只重交这几处。`
         : `${applied} 处已写入同名表格的新版本（旧版本保留）。`) +
       "后续再改用新的 artifact_version_id；quality_check 通过后不要为润色整份重新生成。",
+  };
+}
+
+/** 律师在编辑器里改过的表格：只换点到的几格，别的不动（见 edit-own-table.ts）。 */
+function editByHand(
+  ctx: InvokeCtx,
+  id: string,
+  art: { filename: string },
+  buf: Buffer,
+  ops: OwnTableOps,
+  o: { total: number; autoFacts: boolean; draft: Record<string, unknown> | undefined },
+): Record<string, unknown> {
+  const s = scopeOf(ctx);
+  if (o.total === 0) throw new DomainError("validation", `律师自己改过这份表格，“${FACT_SHEET_NAME}”不再自动重排：在答复里写明哪几条事实更正了，请律师核对这张表`, 422);
+  const r = editOwnTable(ctx, s.matterId, buf, ops, { norm: (v) => normalizeCell(typeof v === "string" ? tidyCell(v) : v), systemSheet: o.autoFacts ? FACT_SHEET_NAME : null, maxRows: MAX_ROWS, realNames: o.draft?.form === "original" });
+  const notFound = r.rejected.length;
+  slog.event("TOOLS_DOCX_EDIT_OUTCOME", { tool: "xlsx_edit_cells", status: r.applied === 0 ? "not_applied" : notFound > 0 ? "partial" : "applied", patches: o.total, applied: r.applied, not_found: notFound, ambiguous: 0, unknown_token: 0, other: 0 });
+  // 律师自己填的格子里可能有还没认出来的人名：先认一遍再交给助手（架构第十七轮 N2：原来的内容按“助手自己写的字”只换已知的名字，真名原样出了门）
+  // 连着列头整张先认一遍：两个字的人名、出生年月单独一格认不出来（隐私第七轮 M1、第九轮 P2）
+  const sheets = ctx.tokens ? sheetTexts(buf) : [];
+  const hide = (xs: string[]): string[] => (ctx.tokens ? ctx.tokens.tokenizeCells(s.matterId, sheets, xs) : xs);
+  const [reasons, befores] = [hide(r.rejected.map((x) => x.reason)), hide(r.changed.map((x) => x.before))];
+  const rejected = r.rejected.map((x, i) => ({ ...x, reason: reasons[i]! }));
+  const changed = r.changed.map((x, i) => ({ ...x, before: befores[i]! }));
+  if (!r.bytes) return { status: "not_applied" as const, applied: 0, rejected, note: "一处都没有改成，没有登记新版本：按 rejected 里的原因办；不要用 xlsx.render_table 整份重做，律师自己改的会丢" };
+  const stored = ctx.blobs.put(r.bytes, s.matterId);
+  const reg = registerToolArtifact(ctx, {
+    kind: "agent_table",
+    filename: art.filename,
+    sha256: stored.sha256,
+    storage_uri: stored.storage_uri,
+    manifest: { tool: "xlsx.edit_cells", edited_from: id, note: "在律师改过的表格上就地改了几格（旧版本保留）", ...(o.autoFacts ? { fact_sheet: "auto" } : {}), ...(o.draft ? { draft: { ...o.draft, by: undefined } } : {}) },
+  });
+  return {
+    status: notFound > 0 ? ("partial" as const) : ("applied" as const),
+    applied: r.applied,
+    changed: changed.slice(0, 40),
+    ...(notFound > 0 ? { rejected } : {}),
+    previous_artifact_version_id: id,
+    ...reg,
+    note: "律师自己改过这份表格：只动了 changed 里的这几格，他改的内容、格式、公式都在。表格没有修订痕迹，答复里逐格写明哪一格、原来是什么、改成了什么，请律师核对；没写进去的照 rejected 里的话告诉他。再改用新的 artifact_version_id",
   };
 }
 

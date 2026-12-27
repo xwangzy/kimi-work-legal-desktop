@@ -1,6 +1,6 @@
 /**
  * 真实模型集成测试（方案 §8.1；门控：content/ocr-models 模型存在才执行，缺失则跳过并打印提示）。
- * 用 @napi-rs/canvas + 系统中文字体渲染文字为图片，走 PP-OCRv5 mobile 真实识别：
+ * 用 @napi-rs/canvas + 系统中文字体渲染文字为图片，走 PP-OCRv6 small 真实识别：
  * 断言关键子串命中率（阈值放宽，合成图片与真实扫描有差异）；扫描 PDF 走完整解析进程路径。
  */
 import { test, before } from "node:test";
@@ -9,16 +9,12 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { createCanvas, GlobalFonts, loadImage } from "@napi-rs/canvas";
-import { PpuOcrEngine, ocrModelsAvailable, type OcrModelPaths } from "../src/ocr-engine.ts";
+import { PageOcrEngine, ocrModelPathsIn, ocrModelsAvailable } from "../src/ocr-engine.ts";
 import { runParseBatch } from "../src/worker-client.ts";
-import { makeImagePdf } from "../src/testing-pdf.ts";
+import { makeImagePdf } from "./support/testing-pdf.ts";
 
 const modelDir = fileURLToPath(new URL("../../../content/ocr-models", import.meta.url));
-const modelPaths: OcrModelPaths = {
-  det: join(modelDir, "ch_PP-OCRv5_det_mobile.onnx"),
-  rec: join(modelDir, "ch_PP-OCRv5_rec_mobile.onnx"),
-  dict: join(modelDir, "ppocrv5_dict.txt"),
-};
+const modelPaths = ocrModelPathsIn(modelDir);
 const HAS_MODELS = ocrModelsAvailable(modelPaths);
 
 const FONT_CANDIDATES = [
@@ -47,14 +43,14 @@ function renderTextPng(lines: string[]): Buffer {
   return c.toBuffer("image/png");
 }
 
-let engine: PpuOcrEngine;
+let engine: PageOcrEngine;
 
 before(() => {
   if (!HAS_MODELS) {
     console.warn("[ocr-integration] 模型缺失，跳过真实模型测试（先运行 npm run fetch-ocr-models）→", modelDir);
     return;
   }
-  engine = new PpuOcrEngine(modelPaths);
+  engine = new PageOcrEngine(modelPaths);
 });
 
 test("真实模型：中文文字图片识别（命中率 ≥ 60%）", { timeout: 180_000, skip: !HAS_MODELS && "模型缺失（npm run fetch:ocr-models）" }, async () => {

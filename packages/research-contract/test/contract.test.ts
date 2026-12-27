@@ -3,8 +3,12 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  buildResearchTask,
+import { articleLookupOnly,
+  buildFetchPlan,
+  COMPANY_CHECK_IDS,
+  normalizeArticle,
+  normalizeCaseNumber,
+  planCalls,
   describeRequest,
   emptyRecordNote,
   feeCostMicro,
@@ -40,15 +44,18 @@ test("请求（D-375）：自然人不能作为查询主体；多余字段、超
   assert.equal((validateResearchRequest(req({ subjects: [{ credit_code: "123" }] })) as any).reason, "research_subject_invalid");
 });
 
-test("请求：数据源按检索项选择；任务文本是固定模板（企业先核准全称）", () => {
+test("请求：数据源按检索项选择；检索计划只有接口名与参数，次数按计划算", () => {
   const v = validateResearchRequest(req({ law_queries: ["股东未届出资期限转让股权后的出资责任"] }));
   assert.ok(v.ok);
   const r = (v as { request: ResearchRequestV1 }).request;
   assert.deepEqual(sourcesOf(r), ["tianyancha", "yuandian_law"]);
   assert.deepEqual(sourcesOf({ ...r, subjects: [], checks: [] }), ["yuandian_law"]);
-  const task = buildResearchTask(r, ["tianyancha", "yuandian_law"]);
-  assert.match(task, /tianyancha_company_search 核准全称/);
-  assert.match(task, /华宇元典：法规检索“股东未届出资期限转让股权后的出资责任”/);
+  const plan = buildFetchPlan(r, ["tianyancha", "yuandian_law"]);
+  assert.deepEqual(plan.companies[0]!.checks.map((c) => [c.api, c.one]), [["工商信息-企业基本信息", true], ["司法风险-法律诉讼", false]]);
+  assert.deepEqual(plan.laws, ["股东未届出资期限转让股权后的出资责任"]);
+  assert.deepEqual(planCalls(plan), { tianyancha: 1 + 1 + 3, yuandian_law: 1 }, "核准全称 1 次，列表接口至多翻 3 页");
+  const lawOnly = buildFetchPlan(r, ["yuandian_law"]);
+  assert.deepEqual([lawOnly.companies, lawOnly.laws.length], [[], 1], "本所没开的库不进计划");
   assert.match(describeRequest(r), /企业：北京字节跳动科技有限公司（/);
 });
 
@@ -100,4 +107,43 @@ test("工具参数 → 请求：补版本号与缺省数组；主体名称经映
   assert.ok(validateResearchRequest(r).ok);
   assert.equal((validateResearchRequest(requestFromToolArgs({ purpose: "due_diligence", subjects: [{ name: "甲科技有限公司" }], checks: ["profile"], extra: 1 })) as any).reason, "research_request_invalid");
   assert.equal(requestFromToolArgs(null), null);
+});
+
+test("取条与核对案号（V57 D-691）：条号、案号写法归一；写错的说明怎么改；只有这两项也能查", () => {
+  assert.deepEqual(["585", "第585条", "第五百八十五条第二款", "第二条之一", "第1条第（一）项", "1010"].map(normalizeArticle), ["第五百八十五条", "第五百八十五条", "第五百八十五条", "第二条之一", "第一条", "第一千零一十条"]);
+  assert.equal(normalizeArticle("某条"), null);
+  assert.equal(normalizeCaseNumber("(2023) 虚02民终55号"), "（2023）虚02民终55号");
+  assert.equal(normalizeCaseNumber("2023虚02民终55号"), null);
+  const v = validateResearchRequest(req({ subjects: [], checks: [], articles: [{ law: "《民法典》", article: "585" }, { law: "民法典", article: "第五百八十五条" }], case_numbers: ["(2023)虚02民终55号"], as_of: "2023-06-01" }));
+  assert.ok(v.ok);
+  assert.deepEqual([v.request.articles, v.request.case_numbers, sourcesOf(v.request)], [[{ law: "民法典", article: "第五百八十五条" }], ["（2023）虚02民终55号"], ["yuandian_law"]]);
+  assert.match(describeRequest(v.request), /法条：《民法典》第五百八十五条（按 2023-06-01 适用的版本）｜案号：（2023）虚02民终55号/);
+  assert.match((validateResearchRequest(req({ articles: [{ law: "民法典", article: "abc" }] })) as any).message, /写成“第五百八十五条”/);
+  assert.match((validateResearchRequest(req({ case_numbers: ["那个案子"] })) as any).message, /不是完整案号/);
+  assert.equal((validateResearchRequest(req({ articles: Array.from({ length: 21 }, (_, i) => ({ law: "民法典", article: String(i + 1) })) })) as any).reason, "research_too_many_queries");
+});
+
+test("企业检查项的接口名与官方目录一致（写错一个字就报参数错误）", () => {
+  assert.equal(new Set(COMPANY_CHECK_IDS).size, 32);
+  const r = (validateResearchRequest(req({ checks: [...COMPANY_CHECK_IDS] })) as { request: ResearchRequestV1 }).request;
+  const apis = buildFetchPlan(r, ["tianyancha"]).companies[0]!.checks.map((c) => c.api);
+  for (const a of ["知识产权-企业商标信息", "知识产权-企业专利信息", "经营信息-行政许可", "司法风险-终本案件", "司法风险-司法协助", "关系发现-疑似实际控制人"]) assert.ok(apis.includes(a), a);
+});
+
+test("只取法条原文才算“查法条”（V57 D-694）：带企业、检索词、案号或夹带别的字的都不算", () => {
+  const ok = (articles: unknown[], more = {}) => articleLookupOnly({ purpose: "legal_research", articles, ...more });
+  assert.equal(ok([{ law: "中华人民共和国企业破产法", article: "第十八条" }, { law: "最高人民法院关于适用《中华人民共和国企业破产法》若干问题的规定（二）", article: "第四十一条" }], { as_of: "2026-12-24", case_queries: [] }), true);
+  assert.equal(ok([{ law: "公司法", article: "88" }]), true);
+  assert.equal(ok([]), false);
+  assert.equal(ok([{ law: "公司法", article: "第八十八条" }], { case_queries: ["违约金过高"] }), false);
+  assert.equal(ok([{ law: "公司法", article: "第八十八条" }], { case_numbers: ["（2023）虚01民初1号"] }), false);
+  assert.equal(ok([{ law: "公司法", article: "第八十八条" }], { subjects: [{ name: "云州启明装备有限公司" }] }), false);
+  for (const law of ["云州启明装备有限公司拖欠货款适用公司法", "我方是否违反合同法", "张某离婚案 民法典", "民法典;启明装备"]) assert.equal(ok([{ law, article: "第一条" }]), false, law);
+  assert.equal(ok([{ law: "公司法", article: "第八十八条（启明装备股权转让）" }]), false);
+});
+
+test("检索词里带着引号的（“背靠背”付款）去掉引号照查；网址、换行照拒", () => {
+  const v = validateResearchRequest(requestFromToolArgs({ purpose: "legal_research", case_queries: ["“背靠背”付款条款的效力", "「先履行」抗辩"] }));
+  assert.deepEqual(v.ok && v.request.case_queries, ["背靠背 付款条款的效力", "先履行 抗辩"]);
+  assert.equal(validateResearchRequest(requestFromToolArgs({ purpose: "legal_research", case_queries: ["看 https://x.example 上的要求"] })).ok, false);
 });

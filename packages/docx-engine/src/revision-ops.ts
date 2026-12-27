@@ -71,9 +71,3 @@ export interface AppliedRevision {
   /** 改到的页眉页脚部件（word/header1.xml 等），一条修改可能改到几个部件（首页页眉与默认页眉）。 */
   partNames?: string[];
 }
-
-export interface RevisionFailure {
-  opId: string;
-  status: "anchor_mismatch";
-  detail: string;
-}

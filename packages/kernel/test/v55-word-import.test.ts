@@ -162,6 +162,7 @@ test("两人各改出一版：改的不是同一段，另一版的改动叠上�
   const v = await k.inv("versions.merge_preview", { artifact_version_id: mine });
   assert.equal(v.others.length, 1);
   assert.equal(v.others[0].conflicts.length, 0);
+  assert.equal(v.others[0].base_id, A, "共同的上一版是两人都从它出发的那一版");
   const r = await k.inv("versions.merge", { artifact_version_id: mine });
   const n = await open(r.artifact_version_id);
   assert.equal(n.concurrent.length, 0, "不再需要取舍");
@@ -230,4 +231,20 @@ test("原有批注经 Word 存过一次（时间截到分钟）仍认得：不�
   const more = edit(back, "未举证", (t) => t.replace("未举证", "至今未举证"), "李某某", "补上时间");
   const w = await k.inv("imports.open", { artifact_version_id: B, filename: "又改过.docx", data_base64: b64(more) });
   assert.deepEqual(w.plan.comments.map((c: any) => c.text), ["补上时间"]);
+});
+
+test("合并时“我来写”：那一段署写的人，不署对方；各自合过一次再合，共同的上一版仍是两边都有的那一版", async () => {
+  const Z = "usr_test-firm_zhang";
+  k.kernel.db.run(`INSERT INTO users (user_id, tenant_id, display_name) VALUES (?,?,?) ON CONFLICT DO NOTHING`, [Z, "ten_test-firm", "张律师"]);
+  const A = putArtifact(k, M, answerDocx(), { ...who, lineage: "w8" });
+  const make = (u: string, n: string, t: string): string => putArtifact(k, M, editBlockText(answerDocx(), at(answerDocx(), "未举证"), t, { author: n }), { ...who, user: u, lineage: "w8", baseline: A, manifest: { draft: { form: "original", authors: { [n]: u }, by: u } } });
+  make(Z, "张律师", "张律师的写法。");
+  const mine = make(ME, "测试律师", "我的写法。");
+  const v = await k.inv("versions.merge_preview", { artifact_version_id: mine });
+  assert.equal(v.others[0].base_id, A);
+  const r = await k.inv("versions.merge", { artifact_version_id: mine, other_id: v.others[0].artifact_version_id, conflicts: { [v.others[0].conflicts[0].id]: { take: "text", text: "两个人商量后的写法。" } } });
+  const b = blockWith(await open(r.artifact_version_id), "两个人商量后的写法");
+  const wrote = b.changes.filter((c: any) => /商量/.test(c.after ?? ""));
+  assert.ok(wrote.length > 0);
+  assert.deepEqual([...new Set(wrote.map((c: any) => c.author_id))], [ME], "写的人是我，不是张律师");
 });

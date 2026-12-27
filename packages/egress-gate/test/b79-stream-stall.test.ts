@@ -42,7 +42,7 @@ class Authority implements GateAuthority {
   tokens(): void {}
 }
 
-type Mode = "heartbeat_only" | "slow_alive";
+type Mode = "heartbeat_only" | "slow_alive" | "done_then_open";
 
 function call(socket: string): Promise<{ status: number; text: string; aborted: boolean }> {
   return new Promise((resolve) => {
@@ -78,6 +78,8 @@ describe("流式只有心跳没有输出（第 79 批 D-407）", () => {
         open.add(res);
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.write('data: {"choices":[{"delta":{"content":"第一段"}}]}\n\n');
+        // 说完了但连接还开着：上游常这样
+        if (mode === "done_then_open") return void res.write('data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\ndata: [DONE]\n\n');
         let n = 0;
         const t = setInterval(() => {
           n += 1;
@@ -130,5 +132,27 @@ describe("流式只有心跳没有输出（第 79 批 D-407）", () => {
     assert.equal(r.aborted, false);
     assert.ok(r.text.includes("想12") && r.text.includes("[DONE]"));
     assert.equal(authority.records.filter((x) => x.phase === "end").at(-1)!.outcome, "sent");
+  });
+
+  test("读到结束标记就断开的，去向记成已发送，不记成失败、已中止（V56 第十一轮界面评审 V11）", async () => {
+    mode = "done_then_open";
+    const before = authority.records.length;
+    await new Promise<void>((resolve) => {
+      const data = JSON.stringify({ model: "legal/k3", stream: true, messages: [{ role: "user", content: "你好" }] });
+      const req = request({ socketPath: socket, path: "/m/m1/v1/chat/completions", method: "POST", headers: { "content-type": "application/json", authorization: "Bearer task-token-ok", "content-length": Buffer.byteLength(data) } }, (res) => {
+        let got = "";
+        res.on("data", (c: Buffer) => {
+          got += c.toString("utf8");
+          if (got.includes("[DONE]")) (req.destroy(), resolve());
+        });
+        res.on("error", () => {});
+      });
+      req.on("error", () => {});
+      req.end(data);
+    });
+    for (let i = 0; i < 50 && !authority.records.slice(before).some((x) => x.phase === "end"); i++) await new Promise((r) => setTimeout(r, 20));
+    const end = authority.records.slice(before).find((x) => x.phase === "end")!;
+    assert.equal(end.outcome, "sent");
+    assert.equal(end.reason, null);
   });
 });

@@ -59,3 +59,18 @@ test("两头起作用的多于三份：其余的也点名，不悄悄丢掉", ()
   const out = parseExhibitCheck(["有｜学校复函｜01", ...[...names, "值班日志"].map((n, i) => `两头｜${n}｜第${i}份里写着替对方说话的一句原话${i}｜不利`)].join("\n"), d, all);
   assert.match(out[0]!.problem, /还有“值班日志”/);
 });
+
+test("客户手里必然有的（回单、收据、合同、发票），案卷只装了汇总：照列，提醒去取，不整行撤下（V56 新案）", () => {
+  const d = [{ filename: "证据目录-某公司诉某酒店.xlsx", text: "证据2 | 银行转账回单（3张）、被告开具的收据（2张）及银行账户流水\n证据6 | 委托代理合同、律师费发票及付款凭证\n证据9 | 学信网查询记录" }, { filename: "提交前核对清单.xlsx", text: "核对项" }];
+  const m = [{ filename: "02-付款与退款凭证汇总.docx", text: "我司已付合计654,000.00元。收据一 No.0031877" }];
+  const out = parseExhibitCheck(
+    ["只被提到｜银行转账回单（3张）、被告开具的收据（2张）及银行账户流水｜说明称已核对基本户流水至12月15日，卷内未装流水", "另存｜委托代理合同、律师费发票及付款凭证｜02-付款与退款凭证汇总.docx，在客户处", "只被提到｜学信网查询记录｜核查报告说查询无结果"].join("\n"),
+    d,
+    m,
+  );
+  assert.deepEqual(out.map((i) => [i.key, i.must]), [[EXHIBIT_ABSENT, true], ["exhibit-fetch|all", false]]);
+  assert.doesNotMatch(out[0]!.problem, /回单|律师费/);
+  assert.match(out[1]!.problem, /银行转账回单[\s\S]*律师费发票/);
+  assert.match(out[1]!.fix, /目录照列/);
+});
+

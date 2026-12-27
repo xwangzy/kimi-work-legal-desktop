@@ -51,8 +51,10 @@ export interface KernelConfig {
   contentKeysExtra: string[];
   /** 正式安装包里从 content_keys 剔除的开发公钥把数。 */
   contentKeysRefused: number;
-  /** OCR 模型目录（§8.1：PP-OCRv5 mobile 三模型 + 字典；缺失时 OCR 路径如实报不可用）。 */
+  /** OCR 模型目录（§8.1：PP-OCRv6 small 检测、识别模型与字典；缺失时 OCR 路径如实报不可用）。 */
   ocrModelDir: string;
+  /** 文档引擎（ONLYOFFICE）文件夹；没有随包为 null（编辑器不可用，其余照常）。 */
+  officeDir: string | null;
   /** 签名法律 Agent profile 路径（§4.3：A1 任务注入 agentFiles；验签失败任务失败关闭）。 */
   agentProfileFile: string;
   /** 签名工具清单锁文件（v9 第 04 篇 §9 F3；审查 R-08：缺失或验签失败即不暴露任何法律工具）。 */
@@ -394,6 +396,7 @@ export function loadConfig(opts: KernelOptions = {}): KernelConfig {
   const workspaceDir = join(root, !explicit && !onboarding && activation ? (activation.workspace ?? activation.firm_slug) : firmSlug);
   const { lawdbFile, lawdbSignerPub, contentKeyDev, contentKeyRefused, contentKeysExtra, contentKeysRefused } = resolveLawdb(env, workspaceDir);
   const ocrModelDir = env.ZR_OCR_MODEL_DIR ?? firstExisting([repoContentPath("ocr-models")]) ?? join(workspaceDir, "ocr-models");
+  const officeDir = env.KWL_OFFICE_DIR ?? firstExisting([repoContentPath("..", "vendor-office")]) ?? null;
   const bundleDir = typeof __dirname !== "undefined" ? __dirname : undefined;
   const agentProfileFile =
     env.ZR_AGENT_PROFILE_FILE ??
@@ -436,6 +439,7 @@ export function loadConfig(opts: KernelOptions = {}): KernelConfig {
     contentKeysExtra,
     contentKeysRefused,
     ocrModelDir,
+    officeDir,
     agentProfileFile,
     syncShareDir: env.ZR_SYNC_SHARE_DIR || undefined,
     legacyMemberRows: env.ZR_MEMBER_LOG === "off" && !!process.env.NODE_TEST_CONTEXT && process.env.NODE_ENV !== "production",

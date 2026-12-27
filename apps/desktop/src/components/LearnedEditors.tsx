@@ -1,13 +1,16 @@
 /** 写办案要点、看改方法、改适用范围、提交到知识库的四个对话框（V55 06 §7、04 §6.1～6.3）。保存都由律师点；带案情的内核会拦，原话显示在这里。 */
 import { useEffect, useId, useState } from "react";
-import { learnedApi, libraryApi, type BasisType, type LearnedItem, type LibraryView, type MethodBody, type MethodDraft, type MethodItem, type PointItem, type StyleItem } from "../api-learned.ts";
-import { BASIS_TEXT, canSubmitTo, DOC_TYPES, firmBlocked, LIB_SCOPE, METHOD_LIMITS, methodProblem, moveStep, whoSees, type Scope } from "../lib/learned-page.ts";
+import { type ImportedMethod, learnedApi, libraryApi, type BasisType, type LearnedItem, type LibraryView, type MethodBody, type MethodDraft, type MethodItem, type PointItem, type SkillHint, type StyleItem } from "../api-learned.ts";
+import { methodName } from "../lib/labels.ts";
+import { BASIS_TEXT, canSubmitTo, DOC_TYPES, firmBlocked, LIB_SCOPE, METHOD_LIMITS, methodProblem, methodRows, moveStep, whoSees, type Scope } from "../lib/learned-page.ts";
 import { STANCE_OPTIONS } from "./NewMatter.tsx";
 import { Icon } from "./Icons.tsx";
 import { BusyLabel, ListSkeleton, LoadError } from "./Loading.tsx";
 import { Modal } from "./Modal.tsx";
 import { Select } from "./Select.tsx";
 
+/** 步骤框前面已经有编号，带进来的“1. ”“第一步：”不再重复 */
+const STEP_NO = /^\s*(?:(?:\d{1,2}|[一二三四五六七八九十]{1,3})\s*[.．、）)]\s*|第[\d一二三四五六七八九十]{1,3}步\s*[：:，,]?\s*)/;
 const msgOf = (e: unknown): string => (e as Error).message;
 
 /** 只露出“我方是哪一方”“哪类案件”，其余折叠。 */
@@ -129,7 +132,7 @@ export function PointEditor({ item, source, sources, onClose, onSaved }: { item?
         {from && from !== NO_SOURCE && !item && (
           <div className="lk-row-actions">
             <button type="button" className="btn-ghost btn-sm" disabled={!!busy || text.trim().length < 4} aria-busy={busy === "draft"} onClick={() => void draft()}>
-              <BusyLabel busy={busy === "draft"} busyText="正在改写…">让 AI 改成一般说法</BusyLabel>
+              <BusyLabel busy={busy === "draft"} busyText="正在改写…">让 AI 改为一般说法</BusyLabel>
             </button>
             {mine !== null && (
               <button type="button" className="btn-link" onClick={() => { setText(mine); setMine(null); setNote(null); }}>
@@ -163,15 +166,45 @@ export function PointEditor({ item, source, sources, onClose, onSaved }: { item?
 }
 
 /** 看改方法：从任务整理出来的草稿、已有方法改版都用它。 */
-export function MethodEditor({ draft, item, lead, baseTitle, onClose, onSaved }: { draft: MethodDraft | (MethodBody & { scope: Scope }); item?: MethodItem; lead?: string; baseTitle?: string | null; onClose: () => void; onSaved: (i: MethodItem) => void }) {
-  const [m, setM] = useState<MethodBody & { steps: MethodDraft["steps"] }>({ title: draft.title, purpose: draft.purpose, base_skill: draft.base_skill, steps: draft.steps.length > 0 ? draft.steps : [{ text: "", from: "" }], checks: draft.checks });
+export function MethodEditor({ draft, imported, item, lead, asks, baseTitle, onClose, onSaved }: { draft: MethodDraft | (MethodBody & { scope: Scope }); /** 从别处带进来的：要写来源、确认有权使用 */ imported?: Pick<ImportedMethod, "foreign" | "notes">; item?: MethodItem; lead?: string; /** 用过之后补的要求：勾选、改好，再写进来 */ asks?: SkillHint; baseTitle?: string | null; onClose: () => void; onSaved: (i: MethodItem) => void }) {
+  const [m, setM] = useState<MethodBody & { steps: MethodDraft["steps"] }>({ title: draft.title, purpose: draft.purpose, base_skill: draft.base_skill, steps: draft.steps.length > 0 ? draft.steps.map((x) => ({ ...x, text: x.text.replace(STEP_NO, "") })) : [{ text: "", from: "" }], checks: draft.checks });
   const [scope, setScope] = useState<Scope>(draft.scope);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const L = METHOD_LIMITS;
   const step = (i: number, text: string): void => setM({ ...m, steps: m.steps.map((s, j) => (j === i ? { text, from: s.from && s.text !== text && !s.from.includes("你改过") ? `${s.from}，你改过` : s.from } : s)) });
   const check = (i: number, text: string): void => setM({ ...m, checks: m.checks.map((s, j) => (j === i ? text : s)) });
-  const why = methodProblem(m);
+  const [source, setSource] = useState("");
+  // 一句话改（V55 R-30）：AI 给出改后的样子，先对照再决定要不要；不要就原样退回
+  const [ask, setAsk] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [askErr, setAskErr] = useState("");
+  const [before, setBefore] = useState<typeof m | null>(null);
+  const [said, setSaid] = useState(() => (asks?.asks ?? []).map((a) => ({ text: a.text, tasks: a.tasks, matter: a.matter_title, unsure: !!a.unsure, on: a.tasks > 1 && !a.unsure, used: false })));
+  const picked = said.filter((a) => a.on && !a.used && a.text.trim().length > 1);
+  /** 直接写成步骤或核对事项，不经过 AI。 */
+  const addSaid = (to: "steps" | "checks"): void => {
+    const texts = picked.map((a) => a.text.trim());
+    setM(to === "steps" ? { ...m, steps: [...m.steps.filter((s) => s.text.trim()), ...texts.map((text) => ({ text, from: "你每次补的要求" }))].slice(0, L.steps) } : { ...m, checks: [...m.checks.filter((c) => c.trim()), ...texts].slice(0, L.checks) });
+    setSaid(said.map((a) => (a.on ? { ...a, used: true } : a)));
+  };
+  const revise = async (text = ask.trim()): Promise<void> => {
+    setAsking(true);
+    setAskErr("");
+    try {
+      const r = await learnedApi.reviseMethod({ title: m.title, purpose: m.purpose, steps: m.steps.filter((s) => s.text.trim()).map((s) => ({ text: s.text, from: s.from })), checks: m.checks.filter((c) => c.trim()) }, text, { ...(item ? { item_id: item.item_id } : "source_matter_id" in draft && draft.source_matter_id ? { source_matter_id: draft.source_matter_id } : {}) });
+      setBefore(m);
+      setM({ ...m, title: r.title, purpose: r.purpose, steps: r.steps, checks: r.checks });
+      setAsk("");
+      if (text !== ask.trim()) setSaid(said.map((a) => (a.on ? { ...a, used: true } : a)));
+    } catch (e) {
+      setAskErr(msgOf(e));
+    } finally {
+      setAsking(false);
+    }
+  };
+  const [rights, setRights] = useState(false);
+  const why = methodProblem(m) ?? (imported && !source.trim() ? "请写明从哪里来" : imported && !rights ? "请确认你有权使用" : null);
   const headProblem = "problem" in draft ? draft.problem : null;
   const save = async (): Promise<void> => {
     setBusy(true);
@@ -179,16 +212,29 @@ export function MethodEditor({ draft, item, lead, baseTitle, onClose, onSaved }:
     try {
       const body = { title: m.title, purpose: m.purpose, base_skill: m.base_skill, steps: m.steps.filter((s) => s.text.trim()).map((s) => ({ text: s.text, from: s.from })), checks: m.checks.filter((c) => c.trim()), scope };
       const src = "from_run_id" in draft ? { from_run_id: draft.from_run_id, source_matter_id: draft.source_matter_id } : {};
-      onSaved((await learnedApi.saveMethod({ ...body, ...(item ? { item_id: item.item_id } : src) })).item);
+      onSaved((await learnedApi.saveMethod({ ...body, ...(item ? { item_id: item.item_id } : src), ...(imported ? { foreign: { ...imported.foreign, source: source.trim(), rights } } : {}) })).item);
     } catch (e) {
       setErr(msgOf(e));
       setBusy(false);
     }
   };
   return (
-    <Modal title={item ? `改方法〈${item.body.title}〉` : "存成我的方法"} onClose={() => !busy && onClose()} wide>
+    <Modal title={item ? `改技能〈${item.body.title}〉` : imported ? "把这个技能带进来" : "存成我的技能"} onClose={() => !busy && onClose()} wide>
       <div className="lk-form">
         {lead && <p className="lk-hint">{lead}</p>}
+        {imported && (
+          <section className="lk-import" aria-label="来源">
+            {imported.notes.length > 0 && <ul className="lk-notes">{imported.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+            <label className="field">
+              <span>从哪里来</span>
+              <input type="text" maxLength={120} value={source} placeholder="例如：自己在别的工具里写的；某律师分享，已同意我使用" onChange={(e) => setSource(e.target.value)} />
+            </label>
+            <label className="lifecycle-check">
+              <input type="checkbox" checked={rights} onChange={(e) => setRights(e.target.checked)} />
+              我有权使用这个技能。它只在我自己的任务里用，不能交给知识库。
+            </label>
+          </section>
+        )}
         <div className="lk-two">
           <label className="field">
             <span>名称</span>
@@ -199,7 +245,49 @@ export function MethodEditor({ draft, item, lead, baseTitle, onClose, onSaved }:
             <input type="text" maxLength={L.purpose} value={m.purpose} onChange={(e) => setM({ ...m, purpose: e.target.value })} />
           </label>
         </div>
-        <p className="lk-hint">{baseTitle ? `以内置方法〈${baseTitle}〉为底：你写的步骤优先，核验引用、交付前检查这些照旧。` : "没有用内置方法：只按你写的步骤做，核验引用、交付前检查这些照旧。"}</p>
+        <p className="lk-hint">{baseTitle ? `以内置技能〈${methodName(baseTitle)}〉为底：你写的步骤优先，核验引用、交付前检查这些照旧。` : "没有用内置技能：只按你写的步骤做，核验引用、交付前检查这些照旧。"}</p>
+        {said.some((a) => !a.used) && (
+          <fieldset className="lk-steps lk-said">
+            <legend>用过之后你补过的要求</legend>
+            <p className="lk-hint">留下以后每次都要的，改为一般说法，再写进来。{asks!.specific > 0 && `另有 ${asks!.specific} 条说的是具体案子，没有列。`}</p>
+            {said.map((a, i) => a.used ? null : (
+              <div key={i} className="lk-step">
+                <input type="checkbox" aria-label={`用第 ${i + 1} 条`} checked={a.on} onChange={(e) => setSaid(said.map((x, j) => (j === i ? { ...x, on: e.target.checked } : x)))} />
+                <input type="text" maxLength={200} aria-label={`第 ${i + 1} 条要求`} value={a.text} disabled={!a.on} onChange={(e) => setSaid(said.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} />
+                <span className="lk-hint" title={`最近一次在“${a.matter}”`}>{`说过 ${a.tasks} 次`}{a.unsure && "，可能是那件案子的事"}</span>
+              </div>
+            ))}
+            <div className="lk-act">
+              <button type="button" className="btn-ghost btn-sm" disabled={asking || picked.length === 0} onClick={() => addSaid("steps")}>加成步骤</button>
+              <button type="button" className="btn-ghost btn-sm" disabled={asking || picked.length === 0} onClick={() => addSaid("checks")}>加成核对事项</button>
+              {m.steps.some((s) => s.text.trim()) && <button type="button" className="btn-ghost btn-sm" disabled={asking || picked.length === 0} onClick={() => void revise(`把下面这些要求写进合适的步骤或核对事项里：${picked.map((a) => a.text.trim()).join("；")}`)}>让 AI 并进原来的步骤</button>}
+            </div>
+          </fieldset>
+        )}
+        <div className="lk-revise">
+          <label className="field">
+            <span>用一句话改</span>
+            <input type="text" maxLength={400} value={ask} disabled={asking} placeholder="例如：第二步前加一步，先核对签约主体有没有资质" onChange={(e) => setAsk(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && ask.trim().length > 1 && !asking) { e.preventDefault(); void revise(); } }} />
+          </label>
+          <button type="button" className="btn-ghost" disabled={asking || busy || ask.trim().length < 2 || !m.steps.some((s) => s.text.trim())} aria-busy={asking} onClick={() => void revise()}><BusyLabel busy={asking} busyText="正在改…">让 AI 改</BusyLabel></button>
+        </div>
+        {askErr && <p className="lk-err" role="alert">{askErr}</p>}
+        {before && (
+          <section className="lk-diff" aria-label="改了哪里">
+            <ul className="lk-rows">
+              {[...(before.title !== m.title ? [{ text: `名称：${m.title}`, mark: "new" as const }] : []), ...(before.purpose !== m.purpose ? [{ text: `用途：${m.purpose}`, mark: "new" as const }] : []), ...methodRows(before, m).filter((r) => r.mark !== "same")].map((r, i) => (
+                <li key={i} className={`is-${r.mark}`}>
+                  <span className="lk-k">{r.mark === "new" ? "新写的" : "去掉的"}</span>
+                  {r.mark === "gone" ? <del>{r.text}</del> : <ins>{r.text}</ins>}
+                </li>
+              ))}
+            </ul>
+            <div className="lk-act">
+              <button type="button" className="btn-link" onClick={() => setBefore(null)}>就这样改</button>
+              <button type="button" className="btn-link" onClick={() => { setM(before); setBefore(null); }}>退回改之前</button>
+            </div>
+          </section>
+        )}
         {headProblem && <p className="lk-warn" role="status">名称、用途或核对事项里有案情：{headProblem}</p>}
         <fieldset className="lk-steps">
           <legend>步骤</legend>
@@ -240,7 +328,7 @@ export function MethodEditor({ draft, item, lead, baseTitle, onClose, onSaved }:
         <div className="modal-actions">
           {why && <span className="lk-hint">{why}</span>}
           <button type="button" className="btn-ghost" disabled={busy} onClick={onClose}>取消</button>
-          <button type="button" className="btn-primary" disabled={busy || !!why} aria-busy={busy} onClick={() => void save()}>
+          <button type="button" className="btn-primary" disabled={busy || asking || !!why} aria-busy={busy} onClick={() => void save()}>
             <BusyLabel busy={busy} busyText="正在保存…">确认保存</BusyLabel>
           </button>
         </div>
@@ -328,11 +416,11 @@ export function SubmitDialog({ item, items, libraryId, onClose, onDone }: { item
         ) : (
           <>
             {item ? (
-              <p className="lk-quote">{item.kind === "method" ? `方法〈${item.body.title}〉` : item.body.text}</p>
+              <p className="lk-quote">{item.kind === "method" ? `技能〈${item.body.title}〉` : item.body.text}</p>
             ) : (
               <label className="field">
                 <span>交哪一条</span>
-                <Select aria-label="交哪一条" value={pick} placeholder="从你的要点和方法里选" options={(items ?? []).map((x) => ({ value: x.item_id, label: x.kind === "method" ? `方法〈${x.body.title}〉` : x.body.text, hint: x.kind === "method" ? "方法" : "办案要点" }))} onChange={setPick} />
+                <Select aria-label="交哪一条" value={pick} placeholder="从你的要点和技能里选" options={(items ?? []).map((x) => ({ value: x.item_id, label: x.kind === "method" ? `技能〈${x.body.title}〉` : x.body.text, hint: x.kind === "method" ? "技能" : "办案要点" }))} onChange={setPick} />
               </label>
             )}
             <label className="field">

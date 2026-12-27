@@ -10,6 +10,9 @@ export type AuthChoice = "authorized" | "pending" | "local_only";
 /** 四项依据怎么记下的（内核 basis_source）。 */
 export type BasisSource = "engagement_terms" | "confirmed" | null;
 
+/** “个人信息处理依据”这一项：要律师自己点的原话。记录里写“已确认”的就是这一句。 */
+export const OTHERS_TEXT = "对方、证人、员工等其他人的个人信息，在本案里处理有依据";
+
 /** 选“已取得”时记录的四项：委托/保密、个人信息、次处理者为已确认；敏感事项的特别条件仍待确认（须逐案确认）。 */
 export function basisForChoice(choice: AuthChoice, sensitiveMatter: boolean): MatterBasis {
   if (choice === "authorized") return { engagement: "confirmed", personal_info: "confirmed", sensitive: sensitiveMatter ? "pending" : "not_applicable", subprocessor: "confirmed" };
@@ -62,6 +65,8 @@ export interface AuthRecord {
   ref: string;
   /** 敏感个人信息已取得单独同意（只在敏感事项要求）。 */
   sensitive: boolean;
+  /** 对方、证人等其他人的个人信息另有处理依据：客户同意管不到他们，单列一句请律师点（V57 产品负责人评审：原来没问就记成“已确认”） */
+  others: boolean;
 }
 
 /**
@@ -69,30 +74,24 @@ export interface AuthRecord {
  * 否则不预选（不替律师选）。纯函数。
  */
 export function initialRecord(defaults: { engagement_terms?: boolean; default_ref?: string | null } | null | undefined, matter: { basis_source?: string | null; basis_ref?: string | null }): AuthRecord {
-  if ((matter.basis_source === "engagement_terms" || matter.basis_source === "separate_consent") && matter.basis_ref) return { kind: matter.basis_source, ref: matter.basis_ref, sensitive: false };
-  if (defaults?.engagement_terms && defaults.default_ref) return { kind: "engagement_terms", ref: defaults.default_ref, sensitive: false };
-  return { kind: null, ref: "", sensitive: false };
+  if ((matter.basis_source === "engagement_terms" || matter.basis_source === "separate_consent") && matter.basis_ref) return { kind: matter.basis_source, ref: matter.basis_ref, sensitive: false, others: false };
+  if (defaults?.engagement_terms && defaults.default_ref) return { kind: "engagement_terms", ref: defaults.default_ref, sensitive: false, others: false };
+  return { kind: null, ref: "", sensitive: false, others: false };
 }
 
-/** 能不能提交：选了依据类型、写了出处（不超长），敏感事项另勾了单独同意。纯函数。 */
+/** 能不能提交：选了依据类型、写了出处（不超长），点了其他人的个人信息那一句，敏感事项另勾了单独同意。纯函数。 */
 export function recordReady(r: AuthRecord, needSensitive: boolean): boolean {
   const ref = r.ref.trim();
-  return !!r.kind && ref.length > 0 && ref.length <= BASIS_REF_MAX && (!needSensitive || r.sensitive);
+  return !!r.kind && ref.length > 0 && ref.length <= BASIS_REF_MAX && r.others && (!needSensitive || r.sensitive);
 }
 
 /**
  * 当前清单覆盖得了的旧版本（第 74 批 D-323）：团队共享事项曾另记一份 sp-2026-11-team（多写了同事之间同步的加密副本），
  * 范围比现在的 sp-2026-11 宽——按它记的授权视为已覆盖，不要求重新确认（与内核 noticeCovered 同一口径）。
  */
-const NOTICE_COVERS: Readonly<Record<string, readonly string[]>> = { "sp-2026-11": ["sp-2026-11-team"], "sp-2026-12": ["sp-2026-11", "sp-2026-11-team"], "sp-2026-12b": ["sp-2026-12", "sp-2026-11", "sp-2026-11-team"] };
-
-/**
- * 第 78 批：清单 sp-2026-12 新增托管智能体与专业数据库服务方。按旧清单记的授权照常覆盖模型推理（不提示重新确认），
- * 但 L2 以上事项发起专业数据库检索须按新清单重新记录一次——事项页据此给一行提示（与内核 externalNoticeCovered 同一口径）。纯函数。
- */
-export function externalNoticeOutdated(m: { basis_notice_version?: string | null }, current: string | null | undefined): boolean {
-  return !!m.basis_notice_version && !!current && m.basis_notice_version !== current;
-}
+const NOTICE_COVERS: Readonly<Record<string, readonly string[]>> = { "sp-2026-11": ["sp-2026-11-team"], "sp-2026-12": ["sp-2026-11", "sp-2026-11-team"], "sp-2026-12c": ["sp-2026-12b", "sp-2026-12", "sp-2026-11", "sp-2026-11-team", "sp-2026-12b-core"],
+  // V56（D-513）：没接入外部服务时只列模型推理三家的核心清单；完整清单覆盖它。按核心清单记的到了接入后的完整清单，模型推理照常（发起检索时再补记）
+  "sp-2026-12b-core": ["sp-2026-12c", "sp-2026-12b", "sp-2026-12", "sp-2026-11", "sp-2026-11-team"] };
 
 /** 本事项的授权是否因次处理者清单更新而须重新确认（旧记录没有版本的不算；当前清单覆盖得了的旧版本不算）。纯函数。 */
 export function needsReconfirm(m: { basis_notice_version?: string | null }, current: string | null | undefined): boolean {

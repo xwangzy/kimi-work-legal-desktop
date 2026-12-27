@@ -45,7 +45,8 @@ export const READBACK_MODEL_FIELDS: Readonly<Record<string, ModelFieldRule>> = O
   "docx.render_report": () => true,
   "docx.edit_draft": () => true,
   "xlsx.render_table": () => true,
-  "xlsx.edit_cells": () => true,
+  // 律师自己改过的表格也能就地改了：原来那一格是他填的，不是助手写的（架构第十七轮 N2）
+  "xlsx.edit_cells": (k) => k !== "before",
   // 在原件上修订：只有改前改后的整段（changes）、被退回的原因（conflicts）、编号顺延与互引（numbering_changes）、条款标签提示与说明按模型写的处理——
   // 这些是助手交的修改加上它读过的正文段落；页眉页脚（header_footer、header_footer_text、header_footer_changes）不在材料文字里、助手未必读过，照常识别
   "docx.revise": (k) => REVISE_MODEL_FIELDS.has(k),

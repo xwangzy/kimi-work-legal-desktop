@@ -13,7 +13,7 @@ export interface UserCardMe {
 export function userCardText(me: UserCardMe | null, foot: { title: string; note: string }): { name: string; firm: string | null; avatar: string; tooltip: string } {
   const status = foot.note ? `${foot.title}：${foot.note}` : foot.title;
   if (!me) return { name: "正在连接…", firm: null, avatar: "我", tooltip: `设置 · ${status}` };
-  return { name: me.name ?? "本机", firm: me.firm ?? (me.edition === "trial" ? "试用版" : me.edition === "release" ? null : "开发形态"), avatar: (me.name ?? me.firm ?? "我").slice(0, 1), tooltip: `设置 · ${status}` };
+  return { name: me.name ?? "本机", firm: me.firm ?? (me.edition === "trial" ? "试用版" : me.edition === "release" ? null : "本机版"), avatar: (me.name ?? me.firm ?? "我").slice(0, 1), tooltip: `设置 · ${status}` };
 }
 
 /**
@@ -27,6 +27,8 @@ export function sidebarFoot(s: {
   execOk: boolean | null;
   pendingJoins: number;
   /** 管理员电脑：同事之间同步还有几天到期（7 天内）。 */
+  /** 先前连得上、现在没有应答（内核正在重启或已退出） */
+  lost?: boolean;
   relayExpiring?: number | null;
   /** 第 74 批（D-319）：已过期（管理员：去续期；成员：请提醒管理员）。 */
   relayExpired?: boolean;
@@ -36,14 +38,17 @@ export function sidebarFoot(s: {
   relayPending?: "enable" | "renew" | null;
   /** 第 74 批 FX9（M2）：这台电脑持有律所根、还没导出过整机恢复包（团队 / 律所空间）。 */
   firmRootUnbacked?: boolean;
+  /** 设置里有没有“团队”这一页（没登录、空间类型读不出时没有）：没有就指到“备份与安全”，不把人带到空页 */
+  teamPage?: boolean;
 }): {
   title: string;
   note: string;
   tone: "dot-off" | "dot-warn" | "dot-ok";
   href: string;
 } {
+  if (s.gate === null && s.lost) return { title: "没连上本机服务", note: "内容还在，正在重连", tone: "dot-warn", href: "/connections/support" };
   if (s.gate === null) return { title: "正在启动…", note: "", tone: "dot-off", href: "/connections/backup" };
-  if (s.unresolved > 0) return { title: "有联网记录需要核对", note: `${s.unresolved} 条因中断无法确认是否发出`, tone: "dot-warn", href: "/connections/backup" };
+  if (s.unresolved > 0) return { title: `有 ${s.unresolved} 条发送要你核对`, note: "发到一半中断，不确定有没有发出", tone: "dot-warn", href: "/connections/support" };
   // 第 72 批（D-304）：入组申请 = 团队里待确认的电脑，在“设置 · 团队 · 电脑待确认”处理
   if (s.pendingJoins > 0) return { title: `有 ${s.pendingJoins} 台电脑等你确认`, note: "", tone: "dot-warn", href: "/connections/team" };
   // 第 74 批（D-319）：律所版另一位管理员已发起、等你确认（比“几天后到期”更要紧：不确认就不生效）
@@ -58,7 +63,10 @@ export function sidebarFoot(s: {
   // 第 74 批 FX9（设计评分 P7-3）：侧栏只放一行短标题（原成员侧“本所同事之间同步 1 天后到期”在 1440 折两行、960 折三行），细节在团队页
   if (exp) return s.relayMember ? { title: exp, note: "请提醒管理员续期", tone: "dot-warn", href: "/connections/team" } : { title: exp, note: "到“设置 → 团队”续期", tone: "dot-warn", href: "/connections/team" };
   // 第 74 批 FX9（M2，设计评分第二轮）：律所根未备份——侧栏常显一行，直到导出（原为弹窗）
-  if (s.firmRootUnbacked) return { title: "恢复包还没导出", note: "到“设置 → 团队”导出恢复包", tone: "dot-warn", href: "/connections/team" };
+  if (s.firmRootUnbacked)
+    return s.teamPage === false
+      ? { title: "恢复包还没导出", note: "到“设置 → 备份与安全”导出恢复包", tone: "dot-warn", href: "/connections/backup" }
+      : { title: "恢复包还没导出", note: "到“设置 → 团队”导出恢复包", tone: "dot-warn", href: "/connections/team" };
   if (s.execOk === false) return { title: "本机运行 · 代码分析暂不可用", note: "其余功能正常", tone: "dot-warn", href: "/connections/backup" };
   return { title: "本机运行 · 防护正常", note: "", tone: "dot-ok", href: "/connections" };
 }

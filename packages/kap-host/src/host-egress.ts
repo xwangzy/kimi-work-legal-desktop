@@ -12,7 +12,8 @@
  * 这是**应用层路由**，不是隔离：同进程代码若直接使用原生 `net` 仍可直连（第 04 篇 §5.1 第②级的如实口径；
  * 强制版本是第⑤级 OS 出站规则）。宿主进程同时以 `NODE_USE_ENV_PROXY=1` + 黑洞代理拉起，使遵守代理的客户端失败关闭。
  */
-import { Agent, Dispatcher } from "undici";
+import { Agent, DecoratorHandler, Dispatcher } from "undici";
+import type { PathNames } from "./path-names.ts";
 import { egressDigest } from "./policy.ts";
 
 export const MODEL_HOST = "gate.kwl";
@@ -23,6 +24,8 @@ export interface ModelBinding {
   runId: string;
   /** 任务令牌（绑定 rid/aid/fence；闸门/内核逐次复核活性）。 */
   token: string;
+  /** 本事项目录的短名（path-names.ts）：模型请求出去、工具参数回来时各换一次。 */
+  names?: PathNames;
   /** 检索/抓取所依据的宿主裁决（“裁决:原因”，ASCII；闸门写进去向记录作关联，不作授权依据；审查 S4-03）。 */
   decision?: string;
 }
@@ -105,6 +108,31 @@ function normalizeHeaders(h: Dispatcher.DispatchOptions["headers"], strip: Reado
 
 /** 模型请求换了请求体缓冲：长度与分块头由 undici 按新请求体重新计算。 */
 const MODEL_STRIPPED_HEADERS = new Set([...STRIPPED_HEADERS, "content-length", "transfer-encoding"]);
+
+/** 模型的流式回复：工具参数里的短名换回真实目录，其余字节原样交给引擎。 */
+function revealing(handler: Dispatcher.DispatchHandler, names: PathNames): Dispatcher.DispatchHandler {
+  // DecoratorHandler 新旧两种处理器都认（全局 fetch 与 undici 各用一种）
+  const to: Dispatcher.DispatchHandler = new DecoratorHandler(handler);
+  let sse: ReturnType<PathNames["stream"]> | null = null;
+  return {
+    onRequestStart: (c, ctx) => to.onRequestStart?.(c, ctx),
+    onRequestUpgrade: (c, status, headers, socket) => to.onRequestUpgrade?.(c, status, headers, socket),
+    onResponseStart: (c, status, headers, message) => {
+      if (/^text\/event-stream/i.test(String(headers["content-type"] ?? ""))) sse = names.stream();
+      to.onResponseStart?.(c, status, headers, message);
+    },
+    onResponseData: (c, chunk) => {
+      const out = sse ? sse.push(chunk) : chunk;
+      if (out.length > 0) to.onResponseData?.(c, out);
+    },
+    onResponseEnd: (c, trailers) => {
+      const left = sse?.end();
+      if (left?.length) to.onResponseData?.(c, left);
+      to.onResponseEnd?.(c, trailers);
+    },
+    onResponseError: (c, err) => to.onResponseError?.(c, err),
+  };
+}
 
 async function collectBody(body: unknown): Promise<Buffer | null> {
   if (body == null) return null;
@@ -231,16 +259,17 @@ export class HostEgressDispatcher extends Dispatcher {
         if (!binding) return this.deny(opts, handler, host, path, "session_not_bound_or_run_not_live", sessionId);
         if (binding.matterId !== matterId) return this.deny(opts, handler, host, path, "matter_mismatch", sessionId);
         this.record({ route: "model", host, path: innerPath.slice(0, 200), matterId, runId: binding.runId, sessionId, reason: null });
+        const { names } = binding;
         // 出站闸门按事项取上下文：保留 /m/<事项> 前缀
         return gateAgent.dispatch(
           {
             ...opts,
             origin: `http://${MODEL_HOST}`,
             path: `${url.pathname}${url.search}`,
-            body,
-            headers: { ...headers, authorization: `Bearer ${binding.token}` },
+            body: names && body ? names.hide(body.toString("utf8")) : body,
+            headers: { ...headers, ...(names ? { "accept-encoding": "identity" } : {}), authorization: `Bearer ${binding.token}` },
           },
-          handler,
+          names ? revealing(handler, names) : handler,
         );
       })
       .catch((err: unknown) => this.deny(opts, handler, host, path, err instanceof EgressDenied ? err.message : "request_body_unreadable"));

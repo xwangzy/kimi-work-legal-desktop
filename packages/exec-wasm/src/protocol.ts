@@ -6,6 +6,8 @@ import type { ZoneKeysOfPurpose } from "@zr-legal/at-rest";
 /** 挂载：mountPoint 与宿主路径的 shell 形式相同（单一路径命名空间，v9 第 04 篇 §4.1）。 */
 export interface MountSpec {
   mountPoint: string;
+  /** 同一份文件系统另挂一处：给模型看的固定短名（V57，D-774）。 */
+  alias?: string;
   /** 宿主上的真实目录（W 进程经 --allow-fs-read 只读访问）。 */
   root: string;
   /** 材料快照只读；工作区可写——写入留在内存（OverlayFs），执行结束由宿主经文件 broker 校验后提交。 */

@@ -5,8 +5,10 @@
  * 没有没存的段时完全不介入：退出路径和原来一样。
  */
 const WAIT_MS = 2_500;
+/** 界面应了一声“正在存”之后最多再等多久：编辑器里的长文书合成一次要几秒。 */
+const SAVING_MS = 20_000;
 
-function createUnsavedGuard({ ipcMain, dialog, windows, fromAppMainFrame, waitMs = WAIT_MS }) {
+function createUnsavedGuard({ ipcMain, dialog, windows, fromAppMainFrame, waitMs = WAIT_MS, savingMs = SAVING_MS }) {
   const counts = new Map();
   const waiting = new Map();
   const passed = new WeakSet();
@@ -20,6 +22,11 @@ function createUnsavedGuard({ ipcMain, dialog, windows, fromAppMainFrame, waitMs
       if (!counts.has(id)) e.sender.once("destroyed", () => counts.delete(id));
       counts.set(id, n);
     } else counts.delete(id);
+  });
+  ipcMain.on("kwl:saving", (e, token) => {
+    if (!fromAppMainFrame(e)) return;
+    const w = waiting.get(token);
+    if (w && w.sender === e.sender.id) w.more();
   });
   ipcMain.on("kwl:saved", (e, token, left) => {
     if (!fromAppMainFrame(e)) return;
@@ -38,8 +45,13 @@ function createUnsavedGuard({ ipcMain, dialog, windows, fromAppMainFrame, waitMs
         resolve(left);
       };
       // 界面没有应答（卡住、崩溃）：按还剩报过的那么多算
-      const t = setTimeout(() => done(counts.get(id) ?? 0), waitMs);
-      waiting.set(token, { sender: id, done });
+      const late = () => done(counts.get(id) ?? 0);
+      let t = setTimeout(late, waitMs);
+      const more = () => {
+        clearTimeout(t);
+        t = setTimeout(late, savingMs);
+      };
+      waiting.set(token, { sender: id, done, more });
       win.webContents.send("kwl:save-now", token);
     });
 
@@ -55,7 +67,7 @@ function createUnsavedGuard({ ipcMain, dialog, windows, fromAppMainFrame, waitMs
         }
         if (win.isMinimized()) win.restore();
         win.show();
-        const r = await dialog.showMessageBox(win, { type: "warning", title: "还有没存上的内容", message: `有 ${left} 段还没有存上`, detail: "现在退出，这几段就没有了。可以先回去把它们复制出来，或等后台服务恢复后再试。", buttons: ["回去看看", "不要了，退出"], defaultId: 0, cancelId: 0, noLink: true });
+        const r = await dialog.showMessageBox(win, { type: "warning", title: "还有没存上的内容", message: `有 ${left} 处还没有存上`, detail: "现在退出，这几处就没有了。可以先回去把它们复制出来，或等后台服务恢复后再试。", buttons: ["回去看看", "不要了，退出"], defaultId: 0, cancelId: 0, noLink: true });
         if (r.response !== 1) return false;
         if (!win.isDestroyed()) counts.delete(win.webContents.id);
       }

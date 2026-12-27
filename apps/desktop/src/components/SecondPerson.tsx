@@ -128,7 +128,7 @@ export function ConfirmationDialog({ c, onClose, onDone }: { c: Confirmation; on
         <dt>为什么</dt>
         <dd>{c.action === "delete" ? REASON_WORD[c.reason] : "发起人没有写明，请向他核实"}</dd>
       </dl>
-      <p className="trust-line">{c.action === "release_isolation" ? "确认后立即撤销：名单外的同事可以再被加进这个事项，由它整理的要点和方法也可以提交到团队或本所。" : c.action === "delete" ? "确认后 14 天内，负责人可以删除这个事项的全部数据。删除后不能恢复。" : "确认后 14 天内，负责人可以解除保全。解除后这个事项的数据可以被删除。"}</p>
+      <p className="trust-line">{c.action === "release_isolation" ? "确认后立即撤销：名单外的同事可以再被加进这个事项，由它整理的要点和技能也可以提交到团队或本所。" : c.action === "delete" ? "确认后 14 天内，负责人可以删除这个事项的全部数据。删除后不能恢复。" : "确认后 14 天内，负责人可以解除保全。解除后这个事项的数据可以被删除。"}</p>
       {!c.title && <p className="trust-line">请打电话向{c.requested_by_name}问清是哪个事项，并请他念出编号核对（他在事项页“更多”里能复制）。</p>}
       <label className="cw-check trust-check">
         <input type="checkbox" checked={checked} disabled={busy} onChange={(e) => setChecked(e.target.checked)} />

@@ -202,7 +202,7 @@ test("检索 worker 的出错路径（复核 B 处置复核 N-01/N-07）：堆�
   const { work, codecs } = fixture({ sealed: true });
   writeFileSync(join(work, "big.txt"), codecs.work.seal(Buffer.from(`${"违约金条款 ".repeat(3_000_000)}\n`)));
   const zones = [{ name: "work", root: work, strict: true, chunkedOnly: true, keys: codecs.work.toWire() }];
-  // 400 万个短行：按行切分即需上百 MB 堆，16 MB 堆上限必然超限
+  // 400 万个短行：按行切分即需上百 MB 堆，16 MB 堆放不下——读完先估算、直接报错，不等 V8 撞上堆上限（那样偶尔会让整个进程退出）
   writeFileSync(join(work, "lines.txt"), codecs.work.seal(Buffer.from("违约\n".repeat(4_000_000))));
   const oom = spawnHostSearch(["--null", "-n", "--with-filename", "--", "违约", join(work, "lines.txt")], { cwd: work, pathClass: PC, zones, heapMb: 16 });
   let err = "";
@@ -210,7 +210,7 @@ test("检索 worker 的出错路径（复核 B 处置复核 N-01/N-07）：堆�
   oom.stderr.on("data", (c: string) => (err += c));
   oom.stdout.resume();
   assert.equal(await oom.wait(), 2);
-  assert.match(err, /内存超限|宿主内检索出错/);
+  assert.match(err, /lines\.txt: 宿主内检索内存超限：这份文件有 4000001 行/);
   // 宿主（本进程）照常：再跑一次正常检索
   const ok = spawnHostSearch(["--null", "-l", "--", "违约金", work], { cwd: work, pathClass: PC, zones });
   ok.stdout.resume();

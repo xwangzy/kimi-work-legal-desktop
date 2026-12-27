@@ -8,7 +8,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createDocx, extractParagraphs, readZipEntries, readZipText, writeZip } from "@zr-legal/docx-engine";
-import { acceptedOf, importBytes, liveTaskIdentity, makeKernel, type TestKernel } from "./helpers.ts";
+import { acceptedOf, endRuns, importBytes, liveTaskIdentity, makeKernel, type TestKernel } from "./helpers.ts";
 import { submitRiskCards } from "../src/services/review-cards.ts";
 
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -58,6 +58,7 @@ test("规范锚点：换行写成空格也能定位并生成修订稿；跨段�
   assert.equal(c1.anchor_text, "货款于交货后九十日内支付。", "锚点存视图里的规范原文");
   assert.equal(c1.anchor_quote, "货款于交货后 九十日内支付。", "Agent 原话另存");
   await tk.inv("riskcards.decide", { matter_id: matter.matter_id, card_id: c1.card_id, decision: "accept" });
+  endRuns(tk, matter.matter_id);
   const red = await tk.inv("riskcards.redline", { matter_id: matter.matter_id, document_version_id: doc.document_version_id });
   assert.equal(red.status, "applied", JSON.stringify(red));
   // V55 G0③：工作台只出内部修订稿；清洁稿与对外版由成果页在处理完修改并签发后导出
@@ -140,6 +141,7 @@ test("修订稿以文档为单位：两轮任务各接受一张卡，修订稿�
   const cards = (await tk.inv("riskcards.list", { matter_id: matter.matter_id, document_version_id: doc.document_version_id })).cards;
   assert.equal(cards.length, 2, "文档级列表包含两轮的卡");
   for (const c of cards) await tk.inv("riskcards.decide", { matter_id: matter.matter_id, card_id: c.card_id, decision: "accept" });
+  endRuns(tk, matter.matter_id);
   const red = await tk.inv("riskcards.redline", { matter_id: matter.matter_id, document_version_id: doc.document_version_id });
   assert.equal(red.status, "applied", JSON.stringify(red));
   const dl = await tk.inv("artifacts.download", { artifact_version_id: red.artifact_version_id });
@@ -170,6 +172,7 @@ test("跨任务去重；存量锚点（Agent 原话）在生成修订稿时重�
   // 模拟迁移 0022 之前的存量卡：锚点是 Agent 原话（多了空白）
   tk.kernel.db.run(`UPDATE risk_cards SET anchor_text = ? WHERE card_id = ?`, ["货款于交货后 九十日内支付。", list[0].card_id]);
   await tk.inv("riskcards.decide", { matter_id: matter.matter_id, card_id: list[0].card_id, decision: "accept" });
+  endRuns(tk, matter.matter_id);
   const red = await tk.inv("riskcards.redline", { matter_id: matter.matter_id, document_version_id: doc.document_version_id });
   assert.equal(red.status, "applied", JSON.stringify(red));
 });
@@ -185,6 +188,7 @@ test("在带修订痕迹的回稿上生成修订稿（复核 C-B14）：修改�
   });
   const c = (await tk.inv("riskcards.list", { matter_id: matter.matter_id })).cards[0];
   await tk.inv("riskcards.decide", { matter_id: matter.matter_id, card_id: c.card_id, decision: "accept" });
+  endRuns(tk, matter.matter_id);
   const red = await tk.inv("riskcards.redline", { matter_id: matter.matter_id, document_version_id: doc.document_version_id });
   assert.equal(red.status, "applied", JSON.stringify(red));
   const dl = await tk.inv("artifacts.download", { artifact_version_id: red.artifact_version_id });
@@ -231,6 +235,7 @@ test("“接受后”预览与修订稿同一口径（余项续复核 RC-B-01/02
   // 预览不登记成果
   assert.equal((await tk.inv("artifacts.list", { matter_id: matter.matter_id })).artifacts.filter((x: any) => x.kind === "revision_draft").length, 0);
   // 真正生成：多处那张被拦下；跳过它后两处都写进修订稿，“只确认原文”的那张不写空修订
+  endRuns(tk, matter.matter_id);
   const red = await tk.inv("riskcards.redline", { matter_id: matter.matter_id, document_version_id: doc.document_version_id });
   assert.equal(red.status, "preview");
   assert.deepEqual(red.conflicts.map((c: any) => c.card_id), [by("支付方式").card_id]);

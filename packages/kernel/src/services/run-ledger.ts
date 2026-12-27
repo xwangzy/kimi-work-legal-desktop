@@ -19,6 +19,8 @@ const CHARS_PER_TOKEN = 1.6;
 
 export interface RunLedger {
   calls: number;
+  /** 发出去了、中途断开、没有收到用量的次数：算费用时这几次不在里面，以网关结算为准 */
+  unmetered: number;
   input: number;
   cached: number;
   output: number;
@@ -36,7 +38,7 @@ export interface RunLedger {
 
 interface Call { uncached: number; cached: number; output: number; end: number; start: number; use: string }
 
-export function ledgerOfCalls(calls: readonly Call[], reread: number | null, mainTtl?: "1h"): RunLedger {
+export function ledgerOfCalls(calls: readonly Call[], reread: number | null, mainTtl?: "1h", unmetered = 0): RunLedger {
   const groups = new Map<string, Call[]>();
   for (const c of [...calls].sort((a, b) => a.start - b.start)) groups.set(c.use, [...(groups.get(c.use) ?? []), c]);
   let later = 0;
@@ -54,14 +56,17 @@ export function ledgerOfCalls(calls: readonly Call[], reread: number | null, mai
     }
   const input = calls.reduce((n, c) => n + c.uncached + c.cached, 0);
   const output = calls.reduce((n, c) => n + c.output, 0);
-  return { calls: calls.length, input, cached: calls.reduce((n, c) => n + c.cached, 0), output, hit_rate: later > 0 ? Math.round((hit / later) * 1000) / 1000 : null, expired_rewrites: expired, other_rewrites: other, output_share: input + output > 0 ? Math.round((output / (input + output)) * 1000) / 1000 : null, reread_tokens: reread };
+  return { calls: calls.length, unmetered, input, cached: calls.reduce((n, c) => n + c.cached, 0), output, hit_rate: later > 0 ? Math.round((hit / later) * 1000) / 1000 : null, expired_rewrites: expired, other_rewrites: other, output_share: input + output > 0 ? Math.round((output / (input + output)) * 1000) / 1000 : null, reread_tokens: reread };
 }
 
 export function runLedger(db: KernelDb, runId: string, mainTtl?: "1h"): RunLedger {
   const uses = new Map<string, string>();
+  let unmetered = 0;
   for (const e of db.all<{ request_id: string | null; note: string | null }>(`SELECT request_id, note FROM egress_records WHERE run_id = ? AND request_id IS NOT NULL`, [runId])) {
     try {
-      const u = (JSON.parse(e.note ?? "{}") as { use?: unknown }).use;
+      const note = JSON.parse(e.note ?? "{}") as { use?: unknown; usage_note?: unknown };
+      const u = note.use;
+      if (note.usage_note) unmetered += 1;
       if (typeof u === "string") uses.set(e.request_id!, u);
     } catch {
       // 老记录没有用途：按一个会话算
@@ -79,5 +84,5 @@ export function runLedger(db: KernelDb, runId: string, mainTtl?: "1h"): RunLedge
     if (Number.isFinite(n)) chars = (chars ?? 0) + n;
   }
   const reads = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM tool_operations WHERE run_id = ? AND tool = ?`, [runId, MATERIAL_READ_TOOL])!.n;
-  return ledgerOfCalls(calls, chars !== null ? Math.round(chars / CHARS_PER_TOKEN) : reads === 0 ? 0 : null, mainTtl);
+  return ledgerOfCalls(calls, chars !== null ? Math.round(chars / CHARS_PER_TOKEN) : reads === 0 ? 0 : null, mainTtl, unmetered);
 }

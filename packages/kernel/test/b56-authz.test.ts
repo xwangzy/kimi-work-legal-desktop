@@ -17,7 +17,9 @@ import { MatterTokenizer } from "@zr-legal/tokenizer";
 import { makeKernel, importText, liveTaskIdentity, type TestKernel } from "./helpers.ts";
 import { FirmGovernance, getFirmRootPrivateKey, kapMatterPolicy, keysDirOf } from "../src/index.ts";
 import { aiAuthorizedOf, authorizationStateOf, createGateAuthorizer } from "../src/egress/gate-host.ts";
-import { AI_SUBPROCESSORS, AUTHORIZATION_AUDIT_ACTION, NEEDS_REF_REASON } from "../src/services/ai-authorization.ts";
+import { AI_SUBPROCESSORS, AUTHORIZATION_AUDIT_ACTION, NEEDS_REF_REASON, CORE_SUBPROCESSORS } from "../src/services/ai-authorization.ts";
+/** D-513：测试内核没接外部数据库，记录与事项详情按核心清单（只列模型推理三家）。 */
+const REC = CORE_SUBPROCESSORS.version;
 import { buildMatterArchive } from "../src/services/matter-archive.ts";
 import { mintTaskToken, taskTokenKey } from "../src/identity.ts";
 
@@ -120,7 +122,7 @@ test("①逐项四项全确认但不写出处：模型出站、检索、抓取�
   await assert.rejects(tk.inv("matters.update", { matter_id: matter.matter_id, patch: { basis: FULL, basis_source: "confirmed" } }), /逐项记录同样须写明授权依据的出处/);
   const ok = await tk.inv("matters.update", { matter_id: matter.matter_id, patch: { basis: FULL, basis_source: "confirmed", basis_ref: REF } });
   assert.equal(ok.matter.basis_state, "valid");
-  assert.equal(ok.matter.basis_notice_version, AI_SUBPROCESSORS.version);
+  assert.equal(ok.matter.basis_notice_version, REC);
   const after = await enforcement(matter.matter_id);
   assert.deepEqual([after.model, after.search, after.fetch, after.kap, after.summary, after.estimate.block_kind ?? null], [true, "pass", true, true, true, null]);
 });
@@ -180,7 +182,7 @@ test("⑤授权记录：每次记录追加一条明文审计（不覆盖），ma
   const first = JSON.parse(rows[0]!.detail_hash);
   assert.equal(first.basis_ref, REF, "出处明文可读");
   assert.equal(first.basis_source, "engagement_terms");
-  assert.equal(first.basis_notice_version, AI_SUBPROCESSORS.version);
+  assert.equal(first.basis_notice_version, REC);
   // 审计行入签名链
   const signed = tk.kernel.db.all(`SELECT 1 FROM signed_events WHERE kind = 'audit_event' AND type = ? AND matter_id = ?`, [AUTHORIZATION_AUDIT_ACTION, matter.matter_id]);
   assert.equal(signed.length, 2);

@@ -39,11 +39,11 @@ test("给内核的标签含场景卡名与交付件名", () => {
   assert.match(l["scenario:s2.case_file"]!, /材料整理/, "任务表里的叫法也能搜到（走查发现）");
 });
 
-test("Ctrl / ⌘ + F 打开搜索、Ctrl / ⌘ + K 新建任务（第 47 批对照 Kimi Work；macOS 只认 ⌘、开通向导里不开）；侧栏有入口；组字时不当选择；Esc 不连带关掉底下的对话框", () => {
+test("Ctrl / ⌘ + K（或 F）打开搜索、Ctrl / ⌘ + N 新建任务（V56 与原厂 Kimi Code 默认键位一致；macOS 只认 ⌘、开通向导里不开）；侧栏有入口；组字时不当选择；Esc 不连带关掉底下的对话框", () => {
   const app = readFileSync(fileURLToPath(new URL("../src/App.tsx", import.meta.url)), "utf8");
   assert.match(app, /if \(!mod \|\| e\.shiftKey \|\| e\.altKey \|\| onboardingRef\.current\) return;/);
-  assert.match(app, /if \(key === "k"\) \{[\s\S]{0,260}nav\(newTaskHref\("\/", r\)\)/);
-  assert.match(app, /\} else if \(key === "f"\) \{\s*e\.preventDefault\(\);\s*setSearching\(true\);/);
+  assert.match(app, /if \(key === "n"\) \{[\s\S]{0,260}nav\(newTaskHref\("\/", r\)\)/);
+  assert.match(app, /\} else if \(key === "k" \|\| key === "f"\) \{\s*e\.preventDefault\(\);\s*setSearching\(true\);/);
   // 第 72 批（D-300 第 4 条）：平台改读 preload（lib/platform.ts），不再用已弃用的 navigator.platform
   assert.match(app, /const mod = isModKey\(e\);/);
   assert.match(readFileSync(fileURLToPath(new URL("../src/lib/platform.ts", import.meta.url)), "utf8"), /return p === "darwin" \? e\.metaKey && !e\.ctrlKey : e\.ctrlKey && !e\.metaKey;/);
@@ -55,4 +55,10 @@ test("Ctrl / ⌘ + F 打开搜索、Ctrl / ⌘ + K 新建任务（第 47 批对�
   assert.match(pal, /stopPropagation\(\);\s*onClose\(\)/);
   assert.match(pal, /api\s*\.searchTitles\(/);
   assert.doesNotMatch(pal, /restoreTokens|listArtifacts/, "不再在界面里批量取交付件并还原代号（复核 RC-A-05）");
+});
+
+test("材料正文命中：点开带着搜的词进事项的材料搜索（V56 产品评审 P2-17）", () => {
+  const g = searchGroups({ matters: [], runs: [], deliverables: [], material_texts: [{ document_version_id: "d1", matter_id: "m1", matter_title: "设备买卖欠款案", filename: "买卖合同.txt", snippet: "完成验收", hits: 1 }] }, Date.now(), new Set(), "验收");
+  assert.equal(g[0]!.kind, "material_text");
+  assert.deepEqual(g[0]!.items[0]!.focus, { matterId: "m1", q: "验收" });
 });

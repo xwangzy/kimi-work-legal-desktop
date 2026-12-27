@@ -44,25 +44,32 @@ test("加载验签 ok：status 与签名内容一致、重复构建确定", () =
   // V32 追加：+ 九民纪要 130 条、法释〔2014〕8号 7 条
   // V32 第三次追加：+ 财产保全规定（2016 原文本 + 2020 修正本，各 29 条）、技术合同解释 2020 修正本 47 条
   // 第 78 批：+ 首发管理办法（2020 修正本）、创业板与科创板首发注册办法（试行，2023-02-17 废止）、涉密信息系统集成资质管理办法共 4 部 269 条
-  assert.equal(st.laws_count, 53);
+  // V56 批：+ 行政诉讼法、行政诉讼法解释、工伤保险条例、女职工劳动保护特别规定、医疗期规定、工资支付暂行规定、最低工资规定、确立劳动关系通知共 8 部 398 条
+  // V56 批第二次（2026-12-23）：+ 人身损害赔偿解释、精神损害赔偿责任解释、公司法规定（二）（四）（五）、消费者权益保护法共 6 部 150 条
+  // V56 批第三次（同日）：+ 行政诉讼起诉期限解释、道路交通事故损害赔偿解释（2020 修正）与（二）共 3 部 49 条
+  // V57 批（2026-12-24）：+ 商标法两版（2019 修正、2026 修订）、行政处罚法、行政复议法及其实施条例、行政强制法、产品质量法、建设工程施工合同解释（二）、
+  // 生成式人工智能、算法推荐、深度合成、人脸识别、内容标识五部，共 12 部 13 个版本 699 条
+  // 同日第二次：+ 企业破产法与执行类七部，共 8 部 318 条
+  // 同日第三次：+ 广告法、绝对化用语执法指南、市场监管处罚程序与听证、电子商务法、网络安全法（2025 修正）、互联网广告、价格法、食品安全法、网络交易，共 10 部 668 条
+  // 同日第五次：+ 破产法规定、保险法与解释、民法典各编解释、证券法等 31 部 1,372 条；第六次：+ 会计法、税收征收管理法、特许经营两部办法 4 部 178 条
+  assert.equal(st.laws_count, 174); // V57 第九次 + 涉彩礼、医疗损害、物业、区分所有权、食品药品、道路交通安全法、交强险、个税、建筑法 12 部 411 条，道路运输条例换 2026 年文本；V57 第八次 + 延迟退休决定与办法、农民工工资支付条例、经济性裁减人员规定、拒执罪解释、善意文明执行意见 6 部 128 条
   // V23（2026-11-20）：+《律师法》2026 修正本、+ 劳动争议解释（一）第三十二条；V32：+ 上述 9 部共 10 个版本
-  assert.equal(st.versions_count, 56);
+  assert.equal(st.versions_count, 181);
   // V32：《律师法》两版换成国家法律法规数据库官方 Word 全文（60 + 65 条）
-  assert.equal(st.articles_count, 4943);
+  assert.equal(st.articles_count, 10914);
   assert.match(st.package_version, /^g0\./);
   // 覆盖说明按来源登记动态生成——V32 起演示种子与依据决定推定的条文全部替换；只收了部分条文的版本只剩法规目录那一条
   assert.deepEqual(
     st.source_breakdown.map((b) => [b.reliability, b.laws, b.articles]),
     [
-      ["official_text_collected", 52, 4914],
-      // 财产保全规定 2020 修正本：原文本 + 修正决定第十二项（只改第六条）合成，未取得修正本逐字全文
-      ["inferred_from_amendment_decision", 1, 29],
+      // 财产保全规定 2020 修正本原先按修改决定合成，V57 换成官网所附全文，“推定”一档没有了
+      ["official_text_collected", 173, 10914],
       ["official_metadata_only", 1, 0],
     ],
   );
-  assert.equal(st.source_breakdown[0]!.collected_until, "2026-12-16"); // V55 批采集日
+  assert.equal(st.source_breakdown[0]!.collected_until, "2026-12-26"); // V57 批采集日
   assert.equal(st.partial_versions, 1);
-  assert.match(st.source_coverage_note, /52 部（4914 条）按官方发布文本采集并与第二官方来源比对（采集截至 2026-12-16），1 部（29 条）依据修改决定推定.*1 部（0 条）只登记了目录信息/);
+  assert.match(st.source_coverage_note, /173 部（10914 条）按官方发布文本采集并与第二官方来源比对（采集截至 2026-12-26）.*1 部（0 条）只登记了目录信息/);
   assert.match(st.source_coverage_note, /1 个版本只收了部分条文/);
   assert.doesNotMatch(st.source_coverage_note, /演示数据/);
   assert.doesNotMatch(st.source_coverage_note, /G0 演示种子/);
@@ -125,8 +132,8 @@ test("S-07 随包法规库不含夹具的演绎文本；V23：《律师法》201
   assert.match(String(db.licenseNoteOf(rows[1]!.source_license_id)), /律师法 2017 修正本 60 条、2026 修正本 65 条取国家法律法规数据库官方 Word 文本/);
   db.close();
   const raw = new Database(BASE, { readonly: true });
-  assert.equal((raw.prepare(`SELECT COUNT(*) AS c FROM renumbering`).get() as { c: number }).c, 4);
-  assert.equal((raw.prepare(`SELECT COUNT(*) AS c FROM law_versions WHERE gazette_issue LIKE '%演绎%' OR total_articles = 68`).get() as { c: number }).c, 0);
+  assert.equal((raw.prepare(`SELECT COUNT(*) AS c FROM renumbering`).get() as { c: number }).c, 77);
+  assert.equal((raw.prepare(`SELECT COUNT(*) AS c FROM law_versions WHERE gazette_issue LIKE '%演绎%' OR (total_articles = 68 AND lsv_id LIKE 'lsv_lawyers%')`).get() as { c: number }).c, 0);
   assert.equal((raw.prepare(`SELECT COUNT(*) AS c FROM articles WHERE text LIKE '%演绎%'`).get() as { c: number }).c, 0);
   assert.equal((raw.prepare(`SELECT COUNT(*) AS c FROM source_registry WHERE citation_requirement LIKE '%演绎%'`).get() as { c: number }).c, 0);
   raw.close();
@@ -236,14 +243,14 @@ test("增量伪造（dev 私钥真签名、声明的合并 hash 与真实合并�
   // 回滚断言：逐表行数与关键内容未变、版本未变（用独立只读句柄复核文件真实状态）
   const raw = new Database(copy, { readonly: true });
   const n = (sql: string) => (raw.prepare(sql).get() as { c: number }).c;
-  assert.equal(n(`SELECT COUNT(*) AS c FROM laws`), 53);
-  assert.equal(n(`SELECT COUNT(*) AS c FROM law_versions`), 56);
-  assert.equal(n(`SELECT COUNT(*) AS c FROM articles`), 4943);
+  assert.equal(n(`SELECT COUNT(*) AS c FROM laws`), 174);
+  assert.equal(n(`SELECT COUNT(*) AS c FROM law_versions`), 181);
+  assert.equal(n(`SELECT COUNT(*) AS c FROM articles`), 10914);
   // V23：+《律师法》2026 修正本主题 2 个、合读提示 52 个；+ 38→41 迁移 2 组；+ 来源登记 amendment-decision-inferred-2026-11
   // V32：+ 数据出境两部规章与令第16号的合读提示 3 个、九民纪要每条一个“不是司法解释”提示 130 个；+ 来源登记 v32 两个
-  assert.equal(n(`SELECT COUNT(*) AS c FROM article_topics`), 360);
-  assert.equal(n(`SELECT COUNT(*) AS c FROM renumbering`), 4);
-  assert.equal(n(`SELECT COUNT(*) AS c FROM source_registry`), 11); // 第 78 批 + official-text-collected-2026-12-b78
+  assert.equal(n(`SELECT COUNT(*) AS c FROM article_topics`), 1580); // V57 第八次 + 55；V57 第七次 + 45；V57 第五次、第六次：+ 旧条号与合读提示 163 个；V57 第四次：+ 刑法罪名 482 个与修正提示 54 个、商业秘密规定与软件条例的旧条号提示 18 个、公司法 2018 年文本的主题与合读提示 18 个、批复的全文标记与民间借贷规定第一条合读 2 个；V57 第三次：+ 网络安全法旧条号、绝对化用语指南与处罚法、电商法第四十七条的合读提示 18 个；V57：+ 执行类规定的旧条号与合读提示 23 个；+ 商标法两版主题 44 个；V56：+ 公司法第 47、88、266 条合读 3 个；+ 确立劳动关系通知第三条与劳动合同法合读 1 个；第三次 + 公司法规定（二）（四）（五）30 个、行政诉讼法解释 3 个、人身损害赔偿解释 2 个
+  assert.equal(n(`SELECT COUNT(*) AS c FROM renumbering`), 77);
+  assert.equal(n(`SELECT COUNT(*) AS c FROM source_registry`), 25); // V57 批第八次 + 1；V57 批第七次 + 1；V57 批第五次、第六次各 + 1；V57 批第四次 + 1；V57 批第三次 + 1；V57 批 + 1；V56 批第四次 + 1；第 78 批 + official-text-collected-2026-12-b78；V55、V56 批各 + 1，V56 批第二次、第三次各 + 1
   // V10 第 36 批：随包种子已有仲裁法 2025 年修订本（law_arbitration 一行），增量补的 2017 年修正本不得残留
   assert.equal(n(`SELECT COUNT(*) AS c FROM laws WHERE law_id = 'law_arbitration'`), 1, "随包的仲裁法一行照旧");
   assert.equal(n(`SELECT COUNT(*) AS c FROM law_versions WHERE lsv_id = 'lsv_arbitration_2017'`), 0);
@@ -272,4 +279,111 @@ test("测试夹具（复核 Q2-19）：缺省拒绝加载；去掉用途标记�
   assert.throws(() => openLawdb(f, { expectedSignerPubPem: PUB }), /验签失败/, "去掉用途标记冒充正式包：签名对不上");
   const shipped = JSON.parse(readFileSync(repo("content/lawdb/dist/lawdb.manifest.json"), "utf8"));
   assert.equal(shipped.purpose, undefined);
+});
+
+test("V57 商标法按日期取版本：2026-12-31 及以前是 2019 年修正本，2027-01-01 起是 2026 年修订本；没给时点按今天，不把还没施行的条文当现行", () => {
+  const db = openLawdb(BASE, { expectedSignerPubPem: PUB });
+  const rows = db.findLawVersions("商标法");
+  assert.equal(rows.length, 2);
+  const at = (d: string, no: number) => db.getArticle(versionAt(rows, d)!.lsv_id, no)!;
+  assert.equal(versionAt(rows, "2019-10-31"), null, "2019 年 10 月 31 日以前的版本没有收");
+  assert.match(at("2026-12-31", 57), /^有下列行为之一的，均属侵犯注册商标专用权/);
+  assert.match(at("2027-01-01", 72), /^有下列行为之一的，均属侵犯注册商标专用权/);
+  assert.match(at("2027-01-01", 36), /自公告之日起二个月内/, "异议期由三个月改为二个月");
+  assert.match(at("2026-12-31", 33), /自公告之日起三个月内/);
+  const r = db.getRenumbering(rows[0]!.law_id, "lsv_trademark_2019", "lsv_trademark_2026", "侵权赔偿数额")[0]!;
+  assert.deepEqual([r.from_article, r.to_article], [63, 77]);
+  // 登记过的每一组：两头的条都在，且共有的字过半（防条号登错）
+  for (const x of db.getRenumbering(rows[0]!.law_id, "lsv_trademark_2019", "lsv_trademark_2026")) {
+    const a = db.getArticle(x.from_lsv_id, x.from_article)!;
+    const b = db.getArticle(x.to_lsv_id, x.to_article)!;
+    const two = (s: string) => new Set(Array.from({ length: s.length - 1 }, (_, i) => s.slice(i, i + 2)));
+    const [p, q] = [two(a), two(b)];
+    const hit = [...p].filter((g) => q.has(g)).length / Math.min(p.size, q.size);
+    assert.ok(hit >= 0.4, `${x.topic}：第 ${x.from_article} 条与第 ${x.to_article} 条相同的字太少（${hit.toFixed(2)}）`);
+  }
+  const hits = (d?: string) => db.searchArticles("商标法 侵犯注册商标专用权 赔偿数额", 10, d).filter((h) => h.law_name.includes("商标法"));
+  assert.ok(hits("2026-12-24").every((h) => h.lsv_id === "lsv_trademark_2019"));
+  assert.ok(hits("2027-01-02").every((h) => h.lsv_id === "lsv_trademark_2026"));
+  const d = new Date();
+  const now = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  assert.deepEqual(hits(), hits(now), "不给时点等于按今天");
+  db.close();
+});
+
+test("V57 行政处罚、复议、强制三部法与建工解释（二）、人工智能各办法：条数齐、期限条文与官方文本一致", () => {
+  const db = openLawdb(BASE, { expectedSignerPubPem: PUB });
+  const art = (law: string, no: number) => {
+    const v = versionAt(db.findLawVersions(law), "2026-12-24");
+    assert.ok(v, `${law} 在库`);
+    return { v: v!, text: db.getArticle(v!.lsv_id, no)! };
+  };
+  assert.match(art("行政处罚法", 64).text, /当事人要求听证的，应当在行政机关告知后五日内提出/);
+  assert.match(art("行政处罚法", 85).text, /“五日”“七日”的规定是指工作日/);
+  assert.match(art("行政复议法", 20).text, /六十日内提出行政复议申请/);
+  assert.match(art("行政复议法", 34).text, /十五日内，依法向人民法院提起行政诉讼/);
+  assert.match(art("行政强制法", 25).text, /查封、扣押的期限不得超过三十日/);
+  assert.match(art("行政强制法", 69).text, /十日以内期限的规定是指工作日/);
+  assert.match(art("产品质量法", 41).text, /生产者能够证明有下列情形之一的，不承担赔偿责任/);
+  assert.match(art("建工解释（二）", 21).text, /优先受偿权行使期限/);
+  assert.match(art("生成式人工智能服务管理暂行办法", 17).text, /安全评估/);
+  assert.match(art("互联网信息服务算法推荐管理规定", 24).text, /十个工作日内/);
+  assert.match(art("互联网信息服务深度合成管理规定", 17).text, /显著标识/);
+  assert.match(art("人脸识别技术应用安全管理办法", 15).text, /10万人/);
+  assert.match(art("人工智能生成合成内容标识办法", 4).text, /显式标识/);
+  for (const [law, n] of [["行政处罚法", 86], ["行政复议法", 90], ["行政复议法实施条例", 77], ["行政强制法", 71], ["产品质量法", 74], ["建工解释（二）", 23], ["生成式人工智能服务管理暂行办法", 24], ["算法推荐管理规定", 35], ["深度合成管理规定", 25], ["人脸识别技术应用安全管理办法", 20], ["人工智能生成合成内容标识办法", 14]] as const) {
+    const { v } = art(law, 1);
+    assert.equal(v.total_articles, n, law);
+    for (let i = 1; i <= n; i++) assert.ok((db.getArticle(v.lsv_id, i) ?? "").length > 5, `${law} 第 ${i} 条有正文`);
+  }
+  // 解释（一）的合读提示写到解释（二）的条
+  const one = versionAt(db.findLawVersions("建工解释（一）"), "2026-12-24")!;
+  assert.match(db.articleNotes(one.lsv_id, 41).join(""), /第二十一条合读/);
+  assert.doesNotMatch(db.articleNotes(one.lsv_id, 41).join(""), /未收录/);
+  db.close();
+});
+
+test("V57 批第三次 10 部（广告、市场监管处罚与听证、电商、网络安全、价格、食品安全）：条数齐、关键条文与官方文本一致", () => {
+  const db = openLawdb(BASE, { expectedSignerPubPem: PUB });
+  const at = (law: string, day = "2026-12-24") => versionAt(db.findLawVersions(law), day);
+  const CASES: [string, number, string, [number, RegExp][]][] = [
+    ["广告法", 74, "2021-04-29", [[9, /（三）使用“国家级”、“最高级”、“最佳”等用语；/], [55, /广告费用三倍以上五倍以下的罚款/], [57, /二十万元以上一百万元以下的罚款[^]*（一）发布有本法第九条、第十条规定的禁止情形的广告的/]]],
+    ["广告绝对化用语执法指南", 12, "2023-02-25", [[9, /初次在广告中使用绝对化用语，危害后果轻微并及时改正的，可以不予行政处罚/]]],
+    ["市场监督管理行政处罚程序规定", 87, "2022-11-01", [[64, /自立案之日起九十日内作出处理决定[^]*可以延长三十日/], [82, /自公告发布之日起经过三十日，即视为送达/]]],
+    ["市场监督管理行政处罚听证办法", 35, "2021-07-15", [[5, /对自然人处以一万元以上、对法人或者其他组织处以十万元以上罚款/], [7, /自收到告知书之日起五个工作日内提出/]]],
+    ["电子商务法", 89, "2019-01-01", [[38, /依法与该平台内经营者承担连带责任/], [42, /未及时采取必要措施的，对损害的扩大部分与平台内经营者承担连带责任/]]],
+    ["网络安全法", 81, "2026-01-01", [[23, /国家实行网络安全等级保护制度/], [61, /不履行本法第二十三条、第二十七条规定的网络安全保护义务/]]],
+    ["互联网广告管理办法", 32, "2023-05-01", [[9, /广告发布者应当显著标明“广告”/], [10, /确保一键关闭/]]],
+    ["价格法", 48, "1998-05-01", [[14, /以低于成本的价格倾销/]]],
+    ["食品安全法", 154, "2025-12-01", [[148, /支付价款十倍或者损失三倍的赔偿金/]]],
+    ["网络交易监督管理办法", 56, "2025-05-01", [[18, /自动展期、自动续费/]]],
+  ];
+  for (const [law, n, effective, arts] of CASES) {
+    const v = at(law);
+    assert.ok(v, `${law} 在库`);
+    assert.deepEqual([v!.total_articles, v!.effective], [n, effective], law);
+    for (let i = 1; i <= n; i++) assert.ok((db.getArticle(v!.lsv_id, i) ?? "").length > 5, `${law} 第 ${i} 条有正文`);
+    for (const [no, re] of arts) assert.match(db.getArticle(v!.lsv_id, no)!, re, `${law} 第 ${no} 条`);
+  }
+  // 网络安全法只收 2025 年修正后的文本：施行前的时点不拿新条号去套；旧条号写在合读提示里
+  assert.equal(at("网络安全法", "2025-12-31"), null);
+  assert.match(db.articleNotes(at("网络安全法")!.lsv_id, 23).join(""), /第二十一条/);
+  // 指南自己不是处罚依据：不予处罚的那条指回行政处罚法
+  assert.match(db.articleNotes(at("广告绝对化用语执法指南")!.lsv_id, 9).join(""), /《行政处罚法》第三十二条、第三十三条/);
+  db.close();
+});
+
+test("法规条文是完整的一条（V57）：分项连续、末行不是下一节标题；构建时就拦", async () => {
+  const { articleDefect } = await import(new URL("../../../content/lawdb/lib/build-util.mjs", import.meta.url).href) as { articleDefect(t: string): string | null };
+  assert.match(articleDefect("应当载明下列事项：\n（二）请求事项；\n（三）数额。")!, /第（二）项前面少了内容/);
+  assert.match(articleDefect("甲。\n第二分编\u3000典型合同")!, /像标题/);
+  assert.match(articleDefect("甲：\n（一）甲；\n（二）不动产抵押")!, /像标题/);
+  assert.equal(articleDefect("有下列情形之一：\n（一）甲；\n（二）乙。\n前款情形：\n（一）丙；\n（二）丁。"), null);
+  const db = openLawdb(BASE, { expectedSignerPubPem: PUB });
+  try {
+    const get = (name: string, no: number) => db.getArticle(versionAt(db.findLawVersions(name), "2026-12-24")!.lsv_id, no)!;
+    assert.match(get("最高人民法院关于民事执行中变更、追加当事人若干问题的规定", 17), /未缴纳或未足额缴纳出资的股东/);
+    assert.match(get("最高人民法院关于人民法院办理财产保全案件若干问题的规定", 1), /（一）申请保全人与被保全人的身份/);
+    assert.doesNotMatch(get("中华人民共和国民法典", 594), /分编/);
+  } finally { db.close(); }
 });

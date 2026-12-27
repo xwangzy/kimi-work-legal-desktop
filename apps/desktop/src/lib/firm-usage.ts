@@ -154,7 +154,7 @@ export function legacyNote(q: QuotaStatus): string | null {
 }
 
 
-/** 模型别名 → 显示名（主任务 / 子任务；别的别名原样）。 */
+/** 模型别名 → 显示名（别的别名原样）。 */
 export function modelLabel(alias: string): string {
   if (alias === "legal/k3") return "Kimi K3（主任务）";
   if (alias === "legal/k2.6") return "Kimi K2.6（辅助步骤）";
@@ -290,14 +290,24 @@ const RESULT_CODES: Readonly<Record<string, string>> = {
  */
 export function auditResultShort(result: string): { text: string; why: string | null; tone: "ok" | "warn" | "bad" } {
   if (result === "ok") return { text: "成功", why: null, tone: "ok" };
+  if (certRenewed(result)) return { text: "已换新证书", why: "加入团队后换发了证书，旧的那张作废，不用处理", tone: "ok" };
   const i = result.indexOf(":");
   const kind = i >= 0 ? result.slice(0, i) : result;
   const code = i >= 0 ? result.slice(i + 1) : "";
   return { text: kind === "rolled_back" ? "未生效" : "被拒绝", why: RESULT_CODES[code] ?? null, tone: kind === "rolled_back" ? "warn" : "bad" };
 }
 
+/**
+ * 同事加入团队、换发证书时，那台电脑还会拿旧证书再登记一次，云端按规矩不收（V56 产品评审）：
+ * 每个正常加入的人都有这么一条，不是出事，不标红、不进“重要改动”。
+ */
+function certRenewed(result: string): boolean {
+  return result.endsWith(":device_cert_superseded");
+}
+
 export function auditResultLabel(result: string): { text: string; tone: "ok" | "warn" | "bad" } {
   if (result === "ok") return { text: "成功", tone: "ok" };
+  if (certRenewed(result)) return { text: "已换新证书", tone: "ok" };
   const [kind, code] = [result.slice(0, result.indexOf(":")), result.slice(result.indexOf(":") + 1)];
   const why = RESULT_CODES[code] ?? code;
   if (kind === "rolled_back") return { text: `未生效（${why}）`, tone: "warn" };
@@ -387,6 +397,7 @@ export function auditSentence(r: AuditRowLike): { who: string; what: string; imp
     "join.withdraw": () => "撤回了入所申请",
     "join.approve": () => "批准了一份入所申请",
     "join.reject": () => "拒绝了一份入所申请",
+    "join.check": () => "核对了新电脑的校验码",
     "account.create": () => `建立了${account}`,
     "account.register": () => "注册了账号",
     "account.read": () => `查看了${account}`,
@@ -506,7 +517,7 @@ export function auditRunText(r: { count: number; first_at: string; at: string },
 export type AuditFilter = "important" | "all";
 /** 筛选：“重要改动”（默认）与“全部”；失败或被拒绝的无论哪档都列。返回两档的数量。纯函数。 */
 export function auditFilter<T extends AuditRowLike>(rows: readonly T[], f: AuditFilter): { rows: T[]; counts: Record<AuditFilter, number> } {
-  const keep = (r: T) => r.result !== "ok" || auditSentence(r).important;
+  const keep = (r: T) => !certRenewed(r.result) && (r.result !== "ok" || auditSentence(r).important);
   const imp = rows.filter(keep);
   return { rows: f === "all" ? [...rows] : imp, counts: { important: imp.length, all: rows.length } };
 }

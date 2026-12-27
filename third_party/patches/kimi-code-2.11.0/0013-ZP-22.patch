@@ -1,0 +1,41 @@
+ZP-22 拒绝按本机路径附件
+
+diff --git a/packages/kap-server/src/lib/promptMedia.ts b/packages/kap-server/src/lib/promptMedia.ts
+index f66225e7114958ad438adb99e0df1c38882370ce..9a58bd2c692c1732b3ac23796c0e2cccfba61e8e 100644
+--- a/packages/kap-server/src/lib/promptMedia.ts
++++ b/packages/kap-server/src/lib/promptMedia.ts
+@@ -1,7 +1,7 @@
+ import { createHash } from 'node:crypto';
+ import { createReadStream, type Stats } from 'node:fs';
+ import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+-import { basename, extname, isAbsolute, join } from 'node:path';
++import { basename, extname, join } from 'node:path';
+ import { Readable } from 'node:stream';
+ 
+ import {
+@@ -33,7 +33,6 @@ import {
+   IMAGE_MIME_BY_SUFFIX,
+   VIDEO_MIME_BY_SUFFIX,
+ } from '@moonshot-ai/agent-core-v2/agent/media/mediaRef';
+-import { isSensitiveFile } from '@moonshot-ai/agent-core-v2/tool/path-access';
+ import type { IHostFileSystem } from '@moonshot-ai/agent-core-v2/os/interface/hostFileSystem';
+ import type { Environment, EnvironmentLease, EnvironmentPath } from '@moonshot-ai/agent-core-v2/environment/environment';
+ 
+@@ -54,15 +53,8 @@ export async function assertPromptFileRefs(content: WireContent, store: IFileSer
+ 
+ export async function assertPromptPathRefs(content: WireContent): Promise<void> {
+   for (const part of content) {
+-    const path = promptPartPath(part);
+-    if (path === undefined) continue;
+-    if (!isAbsolute(path)) {
+-      throw new Error2('validation.failed', `attachment path must be absolute: ${path}`);
+-    }
+-    const { resolvedPath } = await statAttachmentFile(path);
+-    if (isSensitiveFile(resolvedPath)) {
+-      throw new Error2('validation.failed', `attachment path is a sensitive file: ${path}`);
+-    }
++    if (promptPartPath(part) === undefined) continue;
++    throw new Error2('validation.failed', 'attachment by local path is disabled in this distribution; attach through the host');
+   }
+ }
+ 

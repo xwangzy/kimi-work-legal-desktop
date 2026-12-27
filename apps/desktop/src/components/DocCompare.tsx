@@ -1,13 +1,13 @@
 /** 两版之间改了什么（V55 06 §5.4）：只列有差别的段，增删标在字上。 */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { docApi, type DiffRow, type DiffView, type DocPage } from "../api-doc.ts";
-import { ago, diffSummary } from "../lib/doc-page.ts";
+import { ago, diffSummary, versionWho } from "../lib/doc-page.ts";
 import { charDiff } from "../lib/query-diff.ts";
 import { LoadError, WaitBlock } from "./Loading.tsx";
 import { Select } from "./Select.tsx";
 
-/** 前后两段文字的增删。tone 决定颜色：谁改的就用谁的颜色。 */
-export function Inline({ before, after, tone = "member" }: { before: string; after: string; tone?: "member" | "self" | "external" | "ai" }): ReactNode {
+/** 前后两段文字的增删。tone 决定颜色：谁改的就用谁的颜色；比较两版时（diff）只看改了什么，插入绿、删除红，和预览一致。 */
+export function Inline({ before, after, tone = "member" }: { before: string; after: string; tone?: "member" | "self" | "external" | "ai" | "diff" }): ReactNode {
   const parts = useMemo(() => charDiff(before, after), [before, after]);
   return (
     <>
@@ -16,13 +16,13 @@ export function Inline({ before, after, tone = "member" }: { before: string; aft
   );
 }
 
-export function DiffRows({ rows, onGo, tone }: { rows: readonly DiffRow[]; onGo?: (key: string) => void; tone?: "member" | "self" }): ReactNode {
+export function DiffRows({ rows, onGo }: { rows: readonly DiffRow[]; onGo?: (key: string) => void }): ReactNode {
   return (
     <div className="doc-diff">
       {rows.map((r) => (
         <div key={`${r.key}-${r.kind}`} className="doc-diff-row">
           <div className="doc-diff-head">
-            <span>{r.no !== null ? `第 ${r.no} 段` : "原来的一段"}</span>
+            <span>{r.cells ? "表格的一行" : r.no !== null ? `第 ${r.no} 段` : "原来的一段"}</span>
             <span>{r.kind === "added" ? "新加的" : r.kind === "removed" ? "删掉了" : "改过"}</span>
             {onGo && r.kind !== "removed" && (
               <button type="button" className="btn-link" onClick={() => onGo(r.key)}>
@@ -31,7 +31,7 @@ export function DiffRows({ rows, onGo, tone }: { rows: readonly DiffRow[]; onGo?
             )}
           </div>
           <p className="doc-diff-text">
-            <Inline before={r.before} after={r.after} {...(tone ? { tone } : {})} />
+            <Inline before={r.before} after={r.after} tone="diff" />
           </p>
         </div>
       ))}
@@ -61,7 +61,7 @@ export function DocCompare({ page, from, to, onClose, onOpen, onGo }: { page: Do
       live = false;
     };
   }, [a, b, n]);
-  const opts = page.versions.map((x) => ({ value: x.artifact_version_id, label: `第 ${x.version} 版 · ${x.by === page.me ? "我" : (page.names[x.by] ?? "同事")} · ${ago(x.at)}` }));
+  const opts = page.versions.map((x) => ({ value: x.artifact_version_id, label: `第 ${x.version} 版 · ${versionWho(x, page.names, page.me)} · ${ago(x.at)}` }));
   const target = page.versions.find((x) => x.artifact_version_id === b);
   return (
     <div className="doc-sub-page">
@@ -90,7 +90,7 @@ export function DocCompare({ page, from, to, onClose, onOpen, onGo }: { page: Do
             <p className="doc-diff-sum">
               {diffSummary(v.changes)}。{v.changes.length === 0 ? "可能只处理了修订或改了格式。" : ""}
             </p>
-            <DiffRows rows={v.changes} tone={target?.by === page.me ? "self" : "member"} onGo={(key) => onGo(b, key)} />
+            <DiffRows rows={v.changes} onGo={(key) => onGo(b, key)} />
           </>
         )}
       </div>

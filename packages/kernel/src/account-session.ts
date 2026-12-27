@@ -303,8 +303,6 @@ export function accountErrorText(code: string, fallback?: string): string {
       return "这次登录不能让别的电脑退出：请重新登录后再试";
     case "signout_self":
       return "这就是你正在用的电脑：请用“退出登录”";
-    case "enroll_in_progress":
-      return "这个账号正在登记另一台电脑，请稍后重试";
     case "device_enroll_unavailable":
       return "云端暂时不能为这个账号登记新电脑（服务端配置待补），请联系客服；已登记的电脑不受影响";
     // 第 68 批（V42，D-294）：不再有“这台电脑只许某位成员登录”——旧云端答这个代码时如实说明是云端版本问题

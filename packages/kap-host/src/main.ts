@@ -210,7 +210,7 @@ export async function startHost(): Promise<void> {
           ? `${p.request.goal}\n\n【本事项材料快照（只读）】位于 ${l.materialsDir}（括号内为原文件名）：\n${names.map((n) => `- ${n}`).join("\n")}\n可用 Read / Grep 查阅；草稿写入工作区 ${l.workDir}。`
           : `${p.request.goal}\n\n【本任务未附材料】草稿写入工作区 ${l.workDir}。`;
       try {
-        return await runtime!.startRun({ ...p.request, goal }, p.origin);
+        return await runtime!.startRun({ ...p.request, goal, material_names: p.materials.map((m) => m.filename) }, p.origin);
       } catch (e) {
         release(p.request.run_id);
         throw e;
@@ -220,6 +220,7 @@ export async function startHost(): Promise<void> {
     },
     events: (p: { run_id: string; after?: number; origin: RequestOrigin }) => runtime!.events(p.run_id, p.after ?? 0, p.origin),
     answer: (p: { run_id: string; request: any; origin: RequestOrigin }) => runtime!.answer(p.run_id, p.request, p.origin),
+    say: (p: { run_id: string; request: any; origin: RequestOrigin }) => runtime!.say(p.run_id, p.request, p.origin),
     approve: (p: { approval_id: string; request: any; approver: RequestOrigin }) => runtime!.approve(p.approval_id, p.request, p.approver),
     async cancel(p: { run_id: string; request: any; origin: RequestOrigin }) {
       const r = await runtime!.cancel(p.run_id, p.request, p.origin);
@@ -234,7 +235,7 @@ export async function startHost(): Promise<void> {
     artifacts: (p: { run_id: string; origin: RequestOrigin }) => runtime!.artifacts(p.run_id, p.origin),
     /**
      * 撤权擦除（审计 S3 1-4）：本机律师被移出事项、本设备被吊销或事项删除时，内核要求关闭该事项的引擎、清零密钥环并删除其全部 Agent 数据
-     * （会话、事件日志、工作区草稿、材料快照）；内核随后删除工作区密钥。
+     * （会话、工作区草稿、材料快照）；内核随后删除工作区密钥。
      */
     async purgeMatter(p: { matter_id: string }) {
       const mid = String(p?.matter_id ?? "");

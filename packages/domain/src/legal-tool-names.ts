@@ -49,6 +49,8 @@ export const LEGAL_MCP_TOOLS = [
   // 2026-11-25 第 65 批（D-279）：诉讼成本与回收测算（情景并列、不给概率；确定性，可直接成表）
   "calc.litigation_budget",
   "viz.case_board",
+  // 2026-12-24 V57（D-699）：案件图示——时间轴、法律关系图、证据关系图，存成可拖改的演示稿
+  "viz.case_chart",
   // 2026-12-07 第 77 批（D-374）：专业数据库检索（发起须律师逐次确认、取结果只读、检索记录成表）
   "research.start",
   "research.result",

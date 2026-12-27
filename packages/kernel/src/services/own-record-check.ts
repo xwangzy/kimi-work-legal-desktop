@@ -22,7 +22,9 @@ export interface OwnRecord {
   quote: string;
 }
 
-const OUTBOUND = /答辩(?:状|书|意见)|代理(?:词|意见)|质证意见/;
+/** 函件（V56 真实任务：催款律师函主动写了“恢复至17.5箱/分钟”，原先只看答辩状、代理词，没拦）。 */
+export const LETTER = /(?:律师|催告|催款|催收|告知|回复|回|复|公|主张权利|停止侵权)函|解除通知|函件|函$/;
+const OUTBOUND = new RegExp(`答辩(?:状|书|意见)|代理(?:词|意见)|质证意见|${LETTER.source}`);
 const INTERNAL = /清单|对照表|复核意见|备忘|草稿-|复算|风险说明|质证意见表/;
 /** 对方的文书、证据，法院与仲裁委的通知：不是我方自己的记录。 */
 const THEIRS = /起诉|仲裁申请|应诉|受理|举证通知|传票|对方|(?:原告|申请人|上诉人)[^。]{0,6}证据|证据(?:清单|摘录|目录)/;
@@ -71,7 +73,7 @@ const UNIT = "(箱|件|个|次|吨|米|毫米|mm|公斤|kg)\\s*[/／每]\\s*(分
 const FAIL = /(?:未|没有?|尚未)(?:能)?(?:彻底|完全|根本)(?:修复|修好|解决|排除)/;
 const WHOLE = /(?:完整|全部|连续)(?:的)?(?:微信|聊天|沟通|往来|通讯)(?:聊天)?(?:记录|过程|内容|经过)/;
 /** 在转述、驳斥对方的话，不是我方自己说的。 */
-const REPORTED = /(?:原告|被告|对方|申请人|被答辩人|起诉状|该函|函件|报告)[^。；]{0,30}(?:主张|认为|称|所称|载|提出)|(?:主张|所称|所谓)[^。；]{0,12}$/;
+const REPORTED = /(?:原告|被告|对方|贵(?:司|方|公司)|申请人|被答辩人|起诉状|该函|函件|函》|报告)[^。；]{0,30}(?:主张|认为|称|所称|所述|载|提出)|(?:主张|所称|所述|所谓)[^。；]{0,12}$/;
 
 /**
  * 数字低于约定、对方和律师都没写过，或我方自己写“没修好”：不交复核人判断，直接必改。
@@ -144,6 +146,7 @@ export function checkOwnRecord(docs: readonly AmountDoc[], theirs: string, mater
           say("own-fail", fail[0], p, s, `“${fail[0]}”是我方自己写出来的，对方的材料里没有这句话。律师定的是只回应、不主动承认时，这句就是主动承认。`, "正文改成客观经过：哪天到场、做了什么、当场提出下一步怎么处理、哪天完成、完成后的实测值与签字人；“没修好”这句写进核对清单，注明出自我方哪份记录。律师已经明确要承认的不改；只是在事实清单里确认过这件事属实的，不算要求写进正文。");
       }
   }
+  out.push(...chatDates(files, materials));
   // 手里只有摘录，证据目录却说成完整的沟通过程
   const excerpt = own.find((m) => /摘录|节选/.test(typedName(m)) || /摘录|节选/.test(m.content.slice(0, 80)));
   if (excerpt)
@@ -167,6 +170,75 @@ export function checkOwnRecord(docs: readonly AmountDoc[], theirs: string, mater
           regress: true,
         });
     }
+  return out;
+}
+
+/** 聊天记录按天归拢：“2026-05-08 11:17 周：……”“2026年5月8日 周：……”。 */
+function chatDays(materials: readonly OwnText[]): Map<string, { filename: string; lines: string[] }> {
+  const out = new Map<string, { filename: string; lines: string[] }>();
+  for (const m of materials) {
+    if (!/微信|聊天|短信|通讯记录|沟通记录/.test(`${typedName(m)}${m.content.slice(0, 80)}`)) continue;
+    let day: string | null = null;
+    for (const line of m.content.split(/\n+/)) {
+      const at = /^\s*[[（(]?(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?/.exec(line);
+      if (at) day = `${at[1]}-${at[2]!.padStart(2, "0")}-${at[3]!.padStart(2, "0")}`;
+      if (!day || !line.trim()) continue;
+      const d = out.get(day) ?? { filename: m.filename, lines: [] };
+      d.lines.push(line.trim());
+      out.set(day, d);
+    }
+  }
+  return out;
+}
+const cnDay = (iso: string): string => `${iso.slice(0, 4)}年${Number(iso.slice(5, 7))}月${Number(iso.slice(8))}日`;
+/** 31万、310,000.00元、310000 是同一个数。 */
+const yuan = (t: string): Set<number> => new Set([...t.replace(/\d{4}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2})?/g, " ").matchAll(/(?<![\d.])(\d[\d,]*(?:\.\d+)?)\s*(万)?/g)].map((m) => Number(m[1]!.replace(/,/g, "")) * (m[2] ? 10_000 : 1)).filter((n) => n >= 1000));
+
+/**
+ * 对外写“对方某日在微信里确认过”，那一天的记录里得真有这句话（V56 真实任务：律师函写“2025年12月10日、2026年3月10日及2026年6月前后……确认余款31万元未付”，
+ * 12 月 10 日欠的是 81 万，6 月谈的是链条）。对方一翻手机就能反驳。没有这一天、只写“前后”、那天没提这个数的都报；当天说的算不算确认，交复核人看原话。
+ */
+function chatDates(files: readonly AmountDoc[], materials: readonly OwnText[]): CrossIssue[] {
+  const chat = chatDays(materials);
+  if (chat.size === 0) return [];
+  const out: CrossIssue[] = [];
+  for (const d of files)
+    for (const p of d.paragraphs ?? [])
+      for (const s of sentencesOf(p.text)) {
+        if (!/微信(?!公众号|小程序)|短信|聊天/.test(s) || !/确认|认可|承诺|承认|同意|答应|表示|回复/.test(s) || REPORTED.test(s.slice(0, Math.max(0, s.search(/微信|短信|聊天/))).slice(-40))) continue;
+        // 只看说微信的那几个分句里的日子：前面讲付款、签约的日子不算
+        const near = s.split(/(?<=，)/).filter((x) => /微信(?!公众号|小程序)|短信|聊天/.test(x)).join("");
+        const said: string[] = [];
+        for (const m of near.matchAll(/(\d{4})年(\d{1,2})月(?:(\d{1,2})日)?(前后|左右|上旬|中旬|下旬|初|底|间|期间)?/g)) {
+          const month = `${m[1]}-${m[2]!.padStart(2, "0")}`;
+          if (!m[3]) {
+            const real = [...chat].filter(([day]) => day.startsWith(month));
+            if (m[4]) said.push(`“${m[0]}”没写哪一天${real.length > 0 ? `，记录里那个月是${real.map(([day, v]) => `${cnDay(day)}“${v.lines.map((l) => l.replace(/^[^：:]*\d{1,2}[:：]\d{2}\s*/, "")).join(" / ").slice(0, 70)}”`).slice(0, 3).join("；")}` : "，记录里那个月一条也没有"}`);
+            continue;
+          }
+          const day = `${month}-${m[3].padStart(2, "0")}`;
+          const v = chat.get(day);
+          if (!v) {
+            said.push(`记录里没有${cnDay(day)}的消息`);
+            continue;
+          }
+          const want = yuan(near);
+          const got = yuan(v.lines.join("\n"));
+          if (want.size > 0 && ![...want].some((n) => got.has(n))) said.push(`${cnDay(day)}说的是“${v.lines.map((l) => l.replace(/^[^：:]*\d{1,2}[:：]\d{2}\s*/, "")).join(" / ").slice(0, 90)}”，没有提到这句里的金额`);
+        }
+        if (said.length === 0) continue;
+        out.push({
+          key: `chat-date|${d.filename}|${s.slice(0, 16)}`,
+          filename: d.filename,
+          where: p.where,
+          text: s.trim().slice(0, 160),
+          problem: `说对方在微信里确认过，日子或内容和记录对不上：${said.slice(0, 4).join("；")}。`,
+          fix: "只写记录里真有的那一天，写明谁说的、原话是什么（照记录抄那一句）；那天谈的是别的事的，删掉那一天，不合并成一句“均确认”。",
+          must: true,
+          judge: true,
+          regress: true,
+        });
+      }
   return out;
 }
 

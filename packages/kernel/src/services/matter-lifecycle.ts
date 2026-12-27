@@ -15,11 +15,12 @@
  * - 第 74 批（D-320）：团队共享事项删除时，本机是中软共享中继上的控制成员即在本机擦除之后删掉中软上的副本（ShareRelaySync.deleteRemote）；
  *   回执先按“正在删除（会自动重试）”签出，有了结果再补发一份（supersedes 指向上一份）：已删除 / 待处理 / 同步管理在某某那里、由他删除。
  */
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { DomainError, notFound } from "@zr-legal/domain";
 import { canonicalJson, verifyBytes, type DeviceSyncSigner } from "@zr-legal/keys";
 import type { KernelDb } from "../db.ts";
 import { redactedRowHash, redactionListDigest } from "../ledger-signer.ts";
+import { purgeMatterNotes } from "./kb-notes.ts";
 import { ReminderService } from "./reminders.ts";
 
 export const RETENTION_YEARS = { min: 1, max: 30, default: 10 } as const;
@@ -322,12 +323,16 @@ export async function purgeMatter(
     // 在原件上修订时记下的修改清单（V16 第 41 批，补交用）
     d.db.run(`DELETE FROM revise_submissions WHERE matter_id = ?`, [matterId]);
     d.db.run(`DELETE FROM research_jobs WHERE matter_id = ?`, [matterId]);
+    d.db.run(`DELETE FROM citation_reopened WHERE artifact_version_id IN (SELECT artifact_version_id FROM artifact_versions WHERE matter_id = ?)`, [matterId]);
     d.db.run(`DELETE FROM citation_decisions WHERE artifact_version_id IN (SELECT artifact_version_id FROM artifact_versions WHERE matter_id = ?)`, [matterId]);
     // 复核事件（含退回意见）与本机推算的复核进度（第 74 批 D-327）
     d.db.run(`DELETE FROM artifact_review_events WHERE matter_id = ?`, [matterId]);
     d.db.run(`DELETE FROM artifact_review_state WHERE matter_id = ?`, [matterId]);
     // V55：意见、争点、期限、签发确认等事项记录；本机的编辑工作副本、段落键缓存、按节停留时长
-    for (const t of ["work_records", "doc_drafts", "doc_block_keys", "section_views", "short_tasks", "argument_briefs", "word_imports", "held_artifacts", "artifact_seen", "work_time", "check_hits", "outside_minutes", "archive_copies", "calc_results"]) d.db.run(`DELETE FROM ${t} WHERE matter_id = ?`, [matterId]);
+    for (const t of ["work_records", "doc_drafts", "doc_block_keys", "section_views", "short_tasks", "argument_briefs", "word_imports", "held_artifacts", "artifact_seen", "work_time", "check_hits", "outside_minutes", "archive_copies", "calc_results", "external_cases", "external_laws", "recurring_tasks", "run_thoughts", "asked_next", "draft_edits"]) d.db.run(`DELETE FROM ${t} WHERE matter_id = ?`, [matterId]);
+    // 反馈给平台的记录（V57 D-723）：没发的不再发；发过的留着给本人看，但和这件事项脱开
+    d.db.run(`DELETE FROM improve_outbox WHERE sent_at IS NULL AND run_id IN (SELECT run_id FROM runs WHERE matter_id = ?)`, [matterId]);
+    for (const t of ["improve_outbox", "improve_notes"]) d.db.run(`UPDATE ${t} SET run_id = NULL WHERE run_id IN (SELECT run_id FROM runs WHERE matter_id = ?)`, [matterId]);
     d.db.run(`DELETE FROM artifact_payloads WHERE artifact_version_id IN (SELECT artifact_version_id FROM artifact_versions WHERE matter_id = ?)`, [matterId]);
     // 签名业务行（运行事件、去向记录）里的内容：登记删除清单后清除（链复核按清单报告“已清除”，清单摘要进签名的删除审计事件）；
     // 去向记录保留目的地、时间、结果、字数与代号计数，去掉备注（检索原文、URL、裁决）与材料文件名
@@ -355,6 +360,7 @@ export async function purgeMatter(
     d.db.run(`UPDATE deliveries SET note = NULL WHERE matter_id = ?`, [matterId]);
     d.db.run(`UPDATE approvals SET checklist = '{}' WHERE artifact_version_id IN (SELECT artifact_version_id FROM artifact_versions WHERE matter_id = ?)`, [matterId]);
     d.db.run(`DELETE FROM egress_approvals WHERE matter_id = ?`, [matterId]);
+    d.db.run(`DELETE FROM egress_texts WHERE matter_id = ?`, [matterId]);
     d.db.run(`DELETE FROM sync_conflicts WHERE matter_id = ?`, [matterId]);
     // 团队同步告警（第七轮复核 S11A-57②：事项删除时一并清掉）
     d.db.run(`DELETE FROM sync_alerts WHERE matter_id = ?`, [matterId]);
@@ -367,6 +373,8 @@ export async function purgeMatter(
     d.db.run(`DELETE FROM matter_key_history WHERE matter_id = ?`, [matterId]);
     d.db.run(`DELETE FROM anon_matter_outbox WHERE matter_id = ?`, [matterId]);
     d.db.run(`DELETE FROM matter_token_conflicts WHERE matter_id = ?`, [matterId]);
+    // 知识条目（V57）：只能用在这个客户或这个事项的一并删除；别处指向它的链接去掉名字
+    purgeMatterNotes(d.db, matterId);
     // 期限提醒：撤销并清空备注，交过云端的待云端删除；收到的提醒删除（第 10 批 S9）
     ReminderService.purgeMatter(d.db, matterId);
     // IM 意图（所内节点；载荷里写有事项编号的）

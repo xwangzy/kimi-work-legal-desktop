@@ -28,7 +28,7 @@ export const NO_SEAT_TEXT = "你还没有分配到 AI 使用名额，同事之�
 /** 第二轮复评 T13（43）：这台电脑已确认、但我没有 AI 使用名额——合成一句，不打对勾。 */
 export const NO_SEAT_CONFIRMED_TEXT = "这台电脑已经管理员确认；但你还没有分配到 AI 使用名额，同事之间同步暂时用不了：请找管理员在“设置 → 团队”里分配。";
 /** 第 73 批（验收 P2-2）：负责人已把我移出这个事项（本机如实得知）。 */
-export const REMOVED_ME_TEXT = "负责人已把你移出这个事项：之后同事的改动你不会再收到，你的改动也不会再同步给同事；你电脑上已有的内容保留，只能查看。";
+export const REMOVED_ME_TEXT = "负责人已把你移出这个事项：之后同事的改动你不会再收到，你的改动也不会再同步给同事；你电脑上已有的内容保留，只能查看，不能再改、下载或导出。";
 /** 有风控负责人的所：移出只封存，清除要先由风控允许。 */
 export const REMOVED_SEALED_TEXT = "这台电脑上的这份副本已封存，现在还不能移除。需要移除的，请本所风控负责人在网页控制台“本所治理”里允许；允许后这台电脑下次联网就可以移除。";
 /**
@@ -44,7 +44,7 @@ export function removeLocalCopyLines(ownerDeleted = false): string[] {
   ];
 }
 /** 第 74 批（D-320；D-330）：负责人已删除这个团队共享事项（本机核验过负责人签名的删除声明；事项页一条说明，旁边“从我的电脑移除…”）。 */
-export const OWNER_DELETED_TEXT = "负责人已删除这个事项：中软上的加密副本已删除（7 天内清除，备份里的旧副本再过 14 天内清除），之后不会再和同事同步；你电脑上已有的内容保留，只能查看。";
+export const OWNER_DELETED_TEXT = "负责人已删除这个事项：中软上的加密副本已删除（7 天内清除，备份里的旧副本再过 14 天内清除），之后不会再和同事同步；你电脑上已有的内容保留，可以查看和下载，不能再改。";
 /**
  * 第 74 批（D-330 第 2 条）：中软说这个事项已删除，但没有负责人签名的删除声明（或核验不过）——不是负责人删的，原因未确认。
  * 事项照常可用、不转只读、不引导删本机副本；同步自动重试（中软可在 7 天内恢复）。
@@ -184,7 +184,7 @@ export function avatarOf(name: string | null | undefined): string {
 export const MATTER_ROLE_LABEL: Readonly<Record<MatterRole, string>> = { owner: "负责人", editor: "一起办", viewer: "只看", reviewer: "复核", issuer: "一起办 · 可签发" };
 export const MATTER_ROLE_OPTIONS: readonly { value: "editor" | "issuer" | "viewer"; label: string; hint: string }[] = [
   { value: "editor", label: "一起办", hint: "加材料、发起任务、改成果" },
-  { value: "issuer", label: "一起办 · 可签发", hint: "还能复核签发成果；同事可以把成果交给他复核" },
+  { value: "issuer", label: "一起办 · 可签发", hint: "还能签发成果；同事可以把成果送他签发" },
   { value: "viewer", label: "只看", hint: "看材料和成果，不能改" },
 ];
 /** 事项成员页里负责人能改的角色（第 74 批：含“一起办 · 可签发”）。纯函数。 */
@@ -287,6 +287,11 @@ export function matterMark(m: { collab_scope?: string | null; removed_me?: boole
   if (m.removed_me) return "removed";
   return m.collab_scope === "team" ? "shared" : null;
 }
+/** 我在这个事项里只能看：选事项时就标出来、不让选，不等填完再拦（旧内核没给 can_write 时不判断）。 */
+export function viewOnly(m: { can_write?: boolean } | null | undefined): boolean {
+  return m?.can_write === false;
+}
+export const VIEW_ONLY_WHY = "你在这个事项里是“只看”，不能在里面发起任务；要改请找事项负责人。";
 /** 菜单、搜索副标题按记号加前缀（团队共享 · / 已移出 ·）。纯函数。 */
 export function markPrefix(sub: string, mark: MatterMark): string {
   if (!mark) return sub;

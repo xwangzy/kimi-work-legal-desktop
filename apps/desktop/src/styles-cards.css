@@ -1,0 +1,82 @@
+/* 等你定的卡片：计划、提问、放行、论点与依据。样子照原版的提问卡（浮起、无色条、选项不描边、键号在右），只在这一份里定义。 */
+.card-confirm { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-4) var(--sp-5); border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-lg); background: var(--bg-surface); box-shadow: var(--shadow-sm); animation: kwl-rise var(--motion-slow) var(--ease-out-soft) both; }
+.card-confirm > * { margin-top: 0; margin-bottom: 0; }
+.card-expired { background: var(--bg-muted); box-shadow: none; }
+@media (prefers-reduced-motion: reduce) { .card-confirm { animation: none; } }
+
+.cc-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); min-width: 0; }
+.cc-head { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; font-size: var(--fs-body); font-weight: var(--fw-medium); color: var(--text-strong); }
+.cc-head svg { flex: none; width: 16px; height: 16px; color: var(--text-primary); }
+.cc-top .cc-head { flex: 1 1 240px; }
+.cc-exp { margin-left: auto; font-weight: var(--fw-regular); font-size: var(--fs-xs); color: var(--text-secondary); }
+.cc-exp-urgent { color: var(--status-warning-text); font-weight: var(--fw-medium); }
+.cc-why, .cc-hint { font-size: var(--fs-caption); line-height: 20px; color: var(--text-secondary); }
+.cc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.cc-top .cc-actions { flex: none; }
+.cc-feedback { width: 100%; min-height: 54px; resize: vertical; }
+
+/* 放行：做什么、发给谁、发什么 */
+dl.cc-body { display: grid; grid-template-columns: 96px 1fr; gap: 6px 10px; margin: var(--sp-1) 0; font-size: var(--fs-caption); }
+dl.cc-body dt { color: var(--text-secondary); }
+dl.cc-body dd { margin: 0; word-break: break-word; }
+.cc-send { margin-top: 2px; padding: 4px var(--sp-2); border-radius: var(--r-sm); background: var(--bg-muted); }
+.q-diff-add { padding: 0 1px; border-radius: var(--r-xs); background: var(--hl-added); color: var(--text-on-paper); }
+.cc-check { display: flex; align-items: center; gap: 6px; font-size: var(--fs-caption); color: var(--text-secondary); }
+.cc-details { font-size: var(--fs-caption); }
+.cc-details summary { cursor: pointer; color: var(--text-secondary); }
+.cc-more { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 6px; }
+
+/* 计划 */
+.cc-plan { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); background: var(--bg-muted); }
+.cc-steps { display: flex; gap: var(--sp-2); padding: 0 var(--sp-3); color: var(--text-secondary); }
+.cc-steps-h { flex: none; }
+.cc-steps ol { margin: 0; padding-left: 1.4em; }
+.cc-asks { display: grid; gap: var(--sp-1); padding: 0 var(--sp-3); }
+.cc-asks .cc-steps-h { font-weight: var(--fw-medium); }
+.cc-asks ol { display: grid; gap: var(--sp-2); margin: 0; padding-left: 1.4em; }
+.cc-ask-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-1); }
+.cc-ask-in { flex: 1 1 220px; min-width: 0; height: 30px; }
+.cc-unchecked { padding: 0 var(--sp-3); color: var(--status-warning-text); }
+.cc-fold { align-self: flex-start; padding: 0; font-size: var(--fs-caption); }
+.cc-bottom { display: flex; flex-direction: column; gap: var(--sp-2); }
+
+/* 提问：一题一块；选项整行可点，选中填浅底、键号换成勾 */
+.q-block { display: flex; flex-direction: column; gap: 2px; padding-top: var(--sp-2); }
+.q-block + .q-block { margin-top: var(--sp-2); }
+.q-text { padding: 0 var(--sp-2) var(--sp-1); font-weight: var(--fw-medium); line-height: 22px; }
+/* 系统对过材料后补在题目下面的：左边一条细线，和选项分开 */
+.q-notes { display: grid; gap: var(--sp-1); margin: 0 var(--sp-2) var(--sp-1); padding-left: var(--sp-3); border-left: 2px solid var(--status-warning-solid); font-size: var(--fs-caption); line-height: 20px; }
+.q-notes b { font-weight: var(--fw-medium); color: var(--status-warning-text); }
+.q-notes p { margin: 0; }
+.q-notes .q-why { display: block; color: var(--text-secondary); }
+.q-left { margin: 0; padding: 0 var(--sp-2) var(--sp-1); font-size: var(--fs-caption); line-height: 20px; color: var(--text-secondary); }
+.q-left .btn-link { margin-left: var(--sp-1); }
+.q-lead { margin: 0; padding: 0 var(--sp-2) var(--sp-1); font-size: var(--fs-caption); line-height: 20px; color: var(--text-secondary); }
+.q-notes small { display: block; font-size: inherit; color: var(--text-secondary); }
+.q-options { display: flex; flex-direction: column; }
+.q-option { display: flex; align-items: center; gap: var(--sp-3); width: 100%; padding: 6px var(--sp-2); border: 0; border-radius: var(--r-sm); background: transparent; font-size: var(--fs-body); line-height: 22px; color: var(--text-primary); text-align: left; cursor: pointer; }
+.q-option:hover:not(:disabled), .q-option.on { background: var(--bg-hover); }
+.q-option:active:not(:disabled) { background: var(--bg-active); }
+.q-option > span:first-child { flex: 1; min-width: 0; }
+.q-option small { display: block; font-size: var(--fs-caption); line-height: 20px; color: var(--text-secondary); }
+.q-key { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: var(--r-xs); background: var(--bg-muted); font-size: var(--fs-caption); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.q-option.on .q-key { background: var(--btn-primary); color: var(--btn-primary-text); }
+.q-key svg { width: 14px; height: 14px; }
+.q-other { width: calc(100% - var(--sp-2) * 2); margin: var(--sp-1) var(--sp-2) 0; min-height: 34px; padding: 5px var(--sp-2); resize: none; font: inherit; font-size: var(--fs-caption); line-height: 22px; border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-sm); background: transparent; }
+.card-question .cc-actions { justify-content: flex-end; }
+.card-question .q-stop { margin-right: auto; color: var(--text-secondary); }
+.card-question .q-stop:hover:not(:disabled) { color: var(--text-primary); }
+/* 和论点卡一起出现时，论点那题只留一行状态，作答处是上方论点卡 */
+/* 一次看一题：其余的收成一行，写着问什么、答了什么 */
+.q-text:has(> .q-fold-no) { display: flex; gap: var(--sp-2); align-items: baseline; }
+.q-fold-no { flex: none; min-width: 1em; color: var(--text-secondary); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
+.q-fold { display: flex; align-items: baseline; gap: var(--sp-2); width: 100%; padding: 6px var(--sp-2); border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-secondary); font-size: var(--fs-body); line-height: 22px; text-align: left; cursor: pointer; }
+.q-fold:hover { background: var(--bg-hover); }
+.q-fold-text { flex: 1; min-width: 0; }
+.q-fold-text > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-fold-text small { color: var(--text-primary); font-size: var(--fs-caption); line-height: 20px; }
+.q-fold svg { flex: none; align-self: center; color: var(--text-secondary); }
+.q-next { display: flex; justify-content: flex-end; padding: var(--sp-1) var(--sp-2) 0; }
+.q-lock { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-caption); line-height: 20px; color: var(--text-secondary); }
+.q-lock-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--status-warning-solid); }
+.q-lock.is-done .q-lock-dot { background: var(--status-success-solid); }

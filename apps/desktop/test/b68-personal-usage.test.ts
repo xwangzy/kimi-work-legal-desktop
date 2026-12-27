@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
 import type { QuotaStatus } from "../src/api.ts";
 import { burstView, dayGroups, limitedNote, ownModels, periodElapsed, personalUsedRatio, personalView, planNoteText, resetCountdown, rowCharge, rowScale, usageStatus, usageTone } from "../src/lib/personal-usage.ts";

@@ -74,10 +74,10 @@ test("全库统一：立场栏都叫“我方地位”，下拉的都必填；�
   assert.match(ss, /data-kind=\{f\.kind === "select" && f\.chips \? "chips" : f\.kind\}/);
 });
 
-test("全库统一：文字链不用蓝色；“先填写”不用橙色；禁用主按钮浅色深色都有定义；标签按控件第一行对齐", () => {
+test("全库统一：文字链按原厂用蓝字、不划线，面包屑仍是灰字（V56 D-542）；“先填写”不用橙色；禁用主按钮浅色深色都有定义；标签按控件第一行对齐", () => {
   const css = src("../src/styles.css");
-  assert.match(css, /\.btn-link \{[^}]*color: var\(--text-primary\)/);
-  assert.doesNotMatch(css, /\.btn-link \{[^}]*accent-text/);
+  assert.match(css, /\n\.btn-link \{[^}]*color: var\(--accent-text\);[^}]*text-decoration: none;/);
+  assert.match(css, /\.breadcrumb \.btn-link \{[^}]*color: var\(--text-secondary\)/);
   assert.match(css, /\.btn-primary:disabled \{ background: var\(--btn-primary-disabled\)/);
   const start = src("../src/styles-start.css");
   assert.doesNotMatch(start, /ss-foot-why \{[^}]*status-warning-text/);

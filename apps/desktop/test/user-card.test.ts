@@ -19,7 +19,7 @@ test("用户卡文字：还没取到状态时不说“本机 / 开发形态”�
     avatar: "张",
     tooltip: "设置 · 本机运行 · 防护正常",
   });
-  assert.equal(userCardText({ name: null, firm: null }, foot).firm, "开发形态", "确实没有激活记录才是开发形态");
+  assert.equal(userCardText({ name: null, firm: null }, foot).firm, "本机版", "确实没有激活记录才是开发形态");
 });
 
 test("样式：状态点 inline-block；头像上的状态点只在收窄（图标栏、窄窗口）时显示", () => {
@@ -29,7 +29,7 @@ test("样式：状态点 inline-block；头像上的状态点只在收窄（图�
   assert.match(css, /\.sidebar\.compact \.sidebar-foot \.avatar-dot \{ display: block; \}/);
   // 第 49 批：窄窗口不再另用媒体查询改侧栏，由组件按窗口宽度加 .compact（同一条规则覆盖图标栏与窄窗口）
   const src = readFileSync(fileURLToPath(new URL("../src/components/Sidebar.tsx", import.meta.url)), "utf8");
-  assert.match(src, /useNarrow\(q: string = NARROW_QUERY\)[\s\S]*matchMedia\(q\)/);
+  assert.match(src, /const narrow = useNarrow\(\);/);
   assert.match(src, /className=\{`dot avatar-dot \$\{footTone\}`\}/);
   assert.match(src, /title=\{card\.tooltip\}/);
 });
@@ -43,8 +43,13 @@ test("用户卡底部一行（v9.3 B-3 余项）：有入组申请等批准时�
   assert.equal(joins.title, "有 2 台电脑等你确认");
   assert.equal(joins.href, "/connections/team");
   const both = sidebarFoot({ ...ok, pendingJoins: 2, unresolved: 1 });
-  assert.equal(both.title, "有联网记录需要核对");
-  assert.equal(both.href, "/connections/backup");
+  assert.equal(both.title, "有 1 条发送要你核对");
+  assert.equal(both.href, "/connections/support", "到能登记的那一页");
   assert.equal(sidebarFoot({ ...ok, gate: null, pendingJoins: 3 }).tone, "dot-off", "启动中不提前报");
   assert.equal(sidebarFoot({ ...ok, execOk: false }).note, "其余功能正常");
+});
+
+test("先前连得上、现在没有应答：写没连上，不写正在启动", () => {
+  assert.equal(sidebarFoot({ gate: null, unresolved: 0, execOk: true, pendingJoins: 0, lost: true }).title, "没连上本机服务");
+  assert.equal(sidebarFoot({ gate: null, unresolved: 0, execOk: true, pendingJoins: 0 }).title, "正在启动…");
 });

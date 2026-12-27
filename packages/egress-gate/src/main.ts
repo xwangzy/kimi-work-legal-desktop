@@ -52,6 +52,7 @@ type Msg =
   | { t: "init"; config: GateInitConfig }
   | { t: "result"; id: number; ok: boolean; result?: unknown; error?: { message?: string } }
   | { t: "revoke"; runId: string }
+  | { t: "sent_texts_lost"; runId: string }
   | { t: "seat"; token: string }
   | { t: "cp"; id: number; req: CpRelayRequest }
   | { t: "dist"; id: number; path: string }
@@ -131,6 +132,9 @@ function ipcAuthority(timeoutMs: number): GateAuthority {
     },
     record(rec: GateEgressRecord): void {
       send({ t: "record", rec });
+    },
+    sentTexts(p): void {
+      send({ t: "sent_texts", ...p });
     },
     tokens(matterId: string, entries: TokenEntry[]): void {
       send({ t: "tokens", matterId, entries });
@@ -223,6 +227,10 @@ process.on("message", (raw: unknown) => {
   }
   if (m?.t === "revoke") {
     server?.abortRun(String(m.runId));
+    return;
+  }
+  if (m?.t === "sent_texts_lost") {
+    server?.forgetTexts(String(m.runId));
     return;
   }
   if (m?.t === "seat") {

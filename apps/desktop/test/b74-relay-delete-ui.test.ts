@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
 import { OWNER_DELETED_TEXT, RELAY_COPY_MISSING_TEXT, RELAY_COPY_RETENTION_TEXT, removeLocalCopyLines, shareRelayEnableLines, syncNotice, aiRoleOf, teamFaultText } from "../src/lib/team-matters.ts";
 import { receiptRestoreText, receiptRows } from "../src/lib/deletion-receipt.ts";
@@ -17,7 +17,7 @@ const OLD = /本机删除事项不会删除中软上的(加密)?副本|本机删
 
 test("同事一侧：sync = deleted 的说明行；事项页一条说明 + “从我的电脑移除…”（与被移出同一处，转只读）；移除确认框第二条如实", () => {
   assert.deepEqual(syncNotice("deleted"), { text: OWNER_DELETED_TEXT, enable: false });
-  assert.match(OWNER_DELETED_TEXT, /^负责人已删除这个事项：中软上的加密副本已删除（7 天内清除，备份里的旧副本再过 14 天内清除），之后不会再和同事同步/);
+  assert.match(OWNER_DELETED_TEXT, /^负责人已删除这个事项：中软上的加密副本已删除（7 天内清除，备份里的旧副本再过 14 天内清除），之后不会再和同事同步；你电脑上已有的内容保留，可以查看和下载，不能再改。$/);
   assert.equal(removeLocalCopyLines(true)[1], "负责人已删除这个事项，中软上的加密副本也已删除（7 天内清除，备份里的旧副本再过 14 天内清除）；其他同事电脑上的副本由他们自己处理。");
   assert.match(removeLocalCopyLines()[1]!, /负责人和其他同事电脑上的这个事项、中软那里的加密副本都不受影响/, "被移出的照旧");
   const mt = code("pages/Matter.tsx");

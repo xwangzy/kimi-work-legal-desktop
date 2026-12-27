@@ -1,18 +1,16 @@
 /**
- * 运行模式选择器（第 03 篇 §8.1、第 02 篇 §9.3）：手动 / 默认 / 自动 + “先出计划”；问答（只读）在模式切换处。
- * 只显示上层策略允许的档位（被禁止的不出现）；切到“自动”时显示本任务预算上限与将自动通过的跨边界动作。
+ * 运行方式（第 03 篇 §8.1、第 02 篇 §9.3）：缺省档与“放手做”的上限。档位菜单用原厂输入框自带的（V56），档位清单见 lib/mode-options.ts。
  * 选择只是请求：实际模式由宿主按律所策略与渠道上限钳制（界面送来的模式参数不能越过上限）。
  */
-import { useEffect, useRef, useState } from "react";
 import type { Preauthorization, RunMode, RunPolicyView } from "../api.ts";
 import { PREAUTH_LABELS } from "../lib/labels.ts";
-import { isOn, modeChipLabel, modeOptions } from "../lib/mode-options.ts";
-import { Icon } from "./Icons.tsx";
 
 export interface ModeChoice {
   mode: RunMode;
   planFirst: boolean;
   preauth: Preauthorization[];
+  /** 律师在输入框里自己选过（不是缺省）：技能卡照这个做 */
+  chosen?: boolean;
 }
 
 export function defaultChoice(policy: RunPolicyView | null | undefined): ModeChoice {
@@ -29,63 +27,31 @@ export function defaultChoice(policy: RunPolicyView | null | undefined): ModeCho
 export function scenarioChoice(policy: RunPolicyView | null | undefined): ModeChoice {
   return { ...defaultChoice(policy), planFirst: false };
 }
+/** 技能卡一打开“先看计划”勾没勾：从输入框说一句话来的，照输入框上显示的那样（V56 第六轮界面评审 P6：首页写着“先看计划”，卡片却没勾上）；从技能目录点进来的，没亲手选过就直接开始。 */
+export const cardPlanFirst = (picked: ModeChoice | null | undefined, typed = false): boolean => !!picked && (typed || picked.chosen === true) && picked.planFirst;
 
-export function ModeSelector({ policy, value, onChange, allowChat = true }: { policy: RunPolicyView | null | undefined; value: ModeChoice; onChange: (v: ModeChoice) => void; allowChat?: boolean }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [open]);
-  const allowed = (policy?.allowed_modes ?? ["manual", "default"]).filter((m) => allowChat || m !== "chat");
-  const order: RunMode[] = ["chat", "manual", "default", "auto"];
+/** 只要一个回答：读材料、不写文件（宿主按“只问答”档拦住写入）。本所不许这一档的返回 null，不给入口。 */
+export const answerChoice = (policy: RunPolicyView | null | undefined): ModeChoice | null => ((policy?.allowed_modes ?? []).includes("chat") ? { mode: "chat", planFirst: false, preauth: [] } : null);
+
+/** “放手做”的用量上限与提前同意项（原厂运行方式菜单里放不下，从输入框下方的托盘打开）。 */
+export function AutoLimits({ policy, value, onChange }: { policy: RunPolicyView; value: ModeChoice; onChange: (v: ModeChoice) => void }) {
   return (
-    <div className="mode-selector" ref={ref}>
-      <button className="chip" onClick={() => setOpen(!open)} aria-haspopup="listbox" aria-expanded={open} title="运行模式：AI 做到哪一步要先问你">
-        <Icon.shieldCheck />
-        {modeChipLabel(value)}
-        <Icon.down />
-      </button>
-      {open && (
-        <div className="popover mode-popover" role="listbox">
-          {modeOptions(order.filter((m) => allowed.includes(m))).map((o) => (
-            <button
-              key={o.key}
-              role="option"
-              aria-selected={isOn(o, value)}
-              className={`mode-option${isOn(o, value) ? " selected" : ""}`}
-              onClick={() => onChange({ ...value, mode: o.mode, planFirst: o.planFirst, preauth: o.mode === "auto" ? value.preauth : [] })}
-            >
-              <span className="mode-name">{o.label}</span>
-              <span className="mode-hint">{o.hint}</span>
-            </button>
-          ))}
-          {value.mode === "auto" && policy && (
-            <div className="mode-auto">
-              <div className="mode-auto-title">放手做：本任务的用量上限</div>
-              <div className="muted">最多 {policy.budget.max_tool_calls} 步操作；用完就停下（不再问你）。结果是草稿。</div>
-              <div className="mode-auto-title">开始时就同意、之后不再逐条问的操作</div>
-              {policy.preauthorizations.length === 0 && <div className="muted">本事项不能提前同意：联网和用到当事人信息的操作仍逐条问你。</div>}
-              {policy.preauthorizations.map((p) => (
-                <label key={p} className="mode-toggle">
-                  <input
-                    type="checkbox"
-                    checked={value.preauth.includes(p)}
-                    onChange={(e) => onChange({ ...value, preauth: e.target.checked ? [...value.preauth, p] : value.preauth.filter((x) => x !== p) })}
-                  />
-                  {PREAUTH_LABELS[p] ?? p}
-                </label>
-              ))}
-              <div className="muted">打开官方网站不用问；打开其他网站、把图片原样发给 AI、带当事人名称检索，仍会先问你。</div>
-            </div>
-          )}
-          <div className="mode-foot muted">任何档位下，AI 联网都要经过本应用的检查（该问你的一定会先问你），也不能读本事项以外的文件。</div>
-        </div>
-      )}
+    <div className="mode-auto">
+      <div className="mode-auto-title">本任务的用量上限</div>
+      <div className="muted">最多 {policy.budget.max_tool_calls} 步操作；用完就停下，不再问你。结果是草稿。</div>
+      <div className="mode-auto-title">开始时就同意、之后不再逐条问的操作</div>
+      {policy.preauthorizations.length === 0 && <div className="muted">本事项不能提前同意：联网和用到当事人信息的操作仍逐条问你。</div>}
+      {policy.preauthorizations.map((p) => (
+        <label key={p} className="mode-toggle">
+          <input
+            type="checkbox"
+            checked={value.preauth.includes(p)}
+            onChange={(e) => onChange({ ...value, preauth: e.target.checked ? [...value.preauth, p] : value.preauth.filter((x) => x !== p) })}
+          />
+          {PREAUTH_LABELS[p] ?? p}
+        </label>
+      ))}
+      <div className="muted">打开官方网站不用问；打开其他网站、把图片原样发给 AI、带当事人名称检索，仍会先问你。任何运行方式下，AI 联网都要经过本应用的检查，也不能读本事项以外的文件。</div>
     </div>
   );
 }

@@ -95,3 +95,27 @@ test("问这张表的任务不改表（复核 Q3-08）：table.fill 在 mode=问
   tk.kernel.db.run(`UPDATE runs SET input_snapshot = ? WHERE run_id = ?`, [JSON.stringify({ skill: "tabular-review", skill_args: { table_id: T } }), live.rid]);
   assert.equal(tableFill(ctx, { table_id: T, cells }).written, 1);
 });
+
+test("先试填几份、只填新加的（V56）：这次没勾的那几份助手看不到也填不进；加材料不动原有格子；别的事项的材料拒收", { timeout: 60_000 }, async () => {
+  const { tableFill, tableGet } = await import("../src/tools/tools/review.ts");
+  const { matter } = await tk.inv("matters.create", { title: "试填", stance: "收购方", consent_status: "agreed" });
+  const m = matter.matter_id;
+  const doc = async (n: string, t: string) => (await importBytes(tk.inv, m, n, createDocx(n, [{ heading: "一", paragraphs: [t] }]), DOCX)).document_version_id;
+  const [a, b, c] = [await doc("甲.docx", "合同总价为人民币 1 万元。"), await doc("乙.docx", "合同总价为人民币 2 万元。"), await doc("丙.docx", "合同总价为人民币 3 万元。")];
+  const T = (await tk.inv("tables.create", { matter_id: m, template: "dd_contract_summary", columns: ["amount"], document_version_ids: [a, b] })).table.table_id;
+  const live = liveTaskIdentity(tk, m, "trial");
+  const ctx = { claims: { tid: live.tid, mid: m, rid: live.rid } as any, db: tk.kernel.db, blobs: tk.kernel.blobs, lawdb: (tk.kernel as any).lawdb, tokens: (tk.kernel as any).tokens };
+  const pick = (ids: string[]) => tk.kernel.db.run(`UPDATE runs SET input_snapshot = ? WHERE run_id = ?`, [JSON.stringify({ skill: "tabular-review", skill_args: { table_id: T }, document_version_ids: ids }), live.rid]);
+  const cell = (d: string, n: number) => ({ document_version_id: d, column: "amount", value: `${n} 万元`, quote: `合同总价为人民币 ${n} 万元。` });
+  pick([a]);
+  assert.deepEqual(tableGet(ctx, { table_id: T }).documents.map((d: any) => d.document_version_id), [a]);
+  const r = tableFill(ctx, { table_id: T, cells: [cell(a, 1), cell(b, 2)] });
+  assert.deepEqual([r.written, r.rejected.map((x: any) => x.document_version_id)], [1, [b]]);
+  const grown = (await tk.inv("tables.add_documents", { matter_id: m, table_id: T, document_version_ids: [c, a] })).table;
+  assert.deepEqual(grown.document_version_ids, [a, b, c]);
+  assert.equal((await tk.inv("tables.get", { matter_id: m, table_id: T })).cells.length, 1, "原有格子不动");
+  await assert.rejects(tk.inv("tables.add_documents", { matter_id: m, table_id: T, document_version_ids: [c] }), /没有选新的材料/);
+  const other = await tk.inv("matters.create", { title: "别的事项", stance: "收购方", consent_status: "agreed" });
+  const x = (await importBytes(tk.inv, other.matter.matter_id, "外.docx", createDocx("外", [{ heading: "一", paragraphs: ["x"] }]), DOCX)).document_version_id;
+  await assert.rejects(tk.inv("tables.add_documents", { matter_id: m, table_id: T, document_version_ids: [x] }));
+});

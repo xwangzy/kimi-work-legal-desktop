@@ -45,8 +45,6 @@ test("成果文件名里的代号导出时还原真名，预览不还原", { tim
 
     const dl = await tk.inv("artifacts.download", { artifact_version_id: r.artifact_version_id });
     assert.equal(dl.filename, "关于方景行劳动合同解除事项的法律意见书.docx");
-    const pdf = await tk.inv("artifacts.print_html", { artifact_version_id: r.artifact_version_id });
-    assert.equal(pdf.filename, "关于方景行劳动合同解除事项的法律意见书.pdf", "导出 PDF 的文件名同样还原");
     const preview = await tk.inv("artifacts.download", { artifact_version_id: r.artifact_version_id, restore: false });
     assert.ok(String(preview.filename).includes(tok!), "预览不还原");
   } finally {

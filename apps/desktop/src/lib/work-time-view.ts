@@ -1,7 +1,7 @@
 /** 用时一栏的文字（V55 M）。 */
 import type { TaskTime, TimeSummary } from "../api.ts";
 
-export const OUTCOME_TEXT: Readonly<Record<TaskTime["outcome"], string>> = { external: "已导出对外版", signed: "已签发", abandoned: "7 天没有结果", open: "在做" };
+export const OUTCOME_TEXT: Readonly<Record<TaskTime["outcome"], string>> = { external: "已导出对外版", signed: "已签发", abandoned: "7 天没有结果", open: "还没签发" };
 export const fmtMinutes = (m: number): string => (m <= 0 ? "—" : m < 1 ? "不到 1 分钟" : m < 60 ? `${Math.round(m)} 分钟` : `${Math.floor(m / 60)} 小时${Math.round(m % 60) ? ` ${Math.round(m % 60)} 分` : ""}`);
 /** 样本少于 3 份的中位数没有意义，不显示。 */
 export const MIN_SAMPLE = 3;

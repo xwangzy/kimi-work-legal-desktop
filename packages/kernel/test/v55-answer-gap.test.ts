@@ -169,7 +169,27 @@ test("对外证据目录写“原件待取得”＝告诉对方证据没到手�
     return checkAnswerGaps([{ ...d, rows }], []).filter((x) => x.key.startsWith("catalog-not-in-hand"));
   };
   assert.equal(run("原件待取得").length, 1);
+  // V57 D-703：没有的整项撤下、另交补充目录，不再教“这一栏留空”
+  assert.match(run("原件待取得")[0]!.fix, /我方签过、收到过、发出过[\s\S]*目录照列、编号不动[\s\S]*才把整项撤下/);
+  assert.doesNotMatch(run("原件待取得")[0]!.fix, /留空/);
   assert.equal(run("").length, 0);
+});
+
+test("V57 D-703 证据目录只交其中几条、几页的要写明节选；写了节选、条号只在证明目的里的不报", () => {
+  const run = (name: string, purpose = "证明解除依据") => {
+    const d = doc("劳动仲裁答辩书.docx", "解除劳动合同合法，已送达解除劳动合同通知书。");
+    const rows = [["证据编号", "证据名称", "证明目的", "原件或复印件"], ["1", "劳动合同", "证明劳动关系", "复印件"], ["2", name, purpose, "复印件"], ["3", "解除通知书", "证明已通知", "原件"]].map((cells, i) => ({ where: `表格第 ${i + 1} 行`, cells }));
+    return checkAnswerGaps([{ ...d, rows } as unknown as AmountDoc], []).filter((x) => x.key.startsWith("catalog-excerpt"));
+  };
+  const hit = run("《员工手册（2021版）》第5.3条、第8条");
+  assert.equal(hit.length, 1);
+  assert.match(hit[0]!.fix, /节选自《××》第×条（第×页），全文备查/);
+  assert.equal(run("《员工手册（2023版）》第3—5页").length, 1);
+  assert.equal(run("节选自《员工手册（2021版）》第5.3条，全文备查").length, 0);
+  assert.equal(run("《员工手册（2021版）》", "证明其违反第5.3条").length, 0);
+  // 表头在 columns 里的 Excel 目录同样认
+  const xlsx = { filename: "证据目录.xlsx", kind: "xlsx", paragraphs: [], rows: [{ where: "第 2 行", cells: ["1", "银行流水第2页", "证明已付款"], columns: ["证据编号", "证据名称", "证明目的"] }] } as unknown as AmountDoc;
+  assert.equal(checkAnswerGaps([doc("民事答辩状.docx", "已付款，见证据1。"), xlsx], []).filter((x) => x.key.startsWith("catalog-excerpt")).length, 1);
 });
 
 test("律师定了按 2021 版解除，正文写“符合 2023 版”→ 必改；只在转述通知时提到另一版的不报", () => {

@@ -1,0 +1,37 @@
+/* 文书编辑器的容器（V57）：编辑器自己的外观在 packages/office/web/editor.css，这里只管它在页面里占的位置。 */
+.office-box { position: relative; flex: 1; min-height: 0; border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-md); background: var(--bg-surface); overflow: hidden; }
+.office-slot, .office-frame { display: block; width: 100%; height: 100%; border: 0; }
+.office-slot[hidden] { display: none; }
+.office-frame.office-shelved { position: fixed; left: -10000px; top: 0; width: 1000px; height: 700px; pointer-events: none; }
+.office-cover { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-3); padding: var(--sp-5); background: var(--bg-surface); color: var(--text-secondary); text-align: center; }
+/* 键盘走到预览时才显出来：点一下，方向键就能翻页 */
+.office-enter { position: absolute; z-index: 2; top: var(--sp-2); left: 50%; translate: -50% 0; background: var(--bg-surface); }
+.office-enter:not(:focus-visible) { clip-path: inset(50%); pointer-events: none; }
+/* 没存上：开着的压在版面上方一行，离开后的在右下角一直留着 */
+.office-warn { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-1) var(--sp-3); border-bottom: var(--hairline) solid var(--status-danger-border); background: var(--status-danger-bg); color: var(--status-danger-text); font-size: var(--fs-caption); }
+.office-warn > button { flex: none; }
+.office-box:has(> .office-warn) { display: flex; flex-direction: column; }
+.office-box:has(> .office-warn) > .office-slot { flex: 1; min-height: 0; height: auto; }
+.office-left { position: fixed; z-index: 70; right: var(--sp-5); bottom: var(--sp-5); width: min(380px, calc(100vw - 2 * var(--sp-5))); display: grid; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border: var(--hairline) solid var(--status-danger-border); border-radius: var(--r-md); background: var(--bg-surface); box-shadow: var(--shadow-md); font-size: var(--fs-caption); }
+.office-left-row { display: grid; gap: var(--sp-2); }
+.office-left-row p { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
+.office-left-row strong { margin-right: var(--sp-1); font-weight: var(--fw-strong); }
+.office-left-acts { display: flex; justify-content: flex-end; align-items: center; gap: var(--sp-2); }
+.office-pass .field { width: min(320px, 100%); text-align: left; }
+/* 只看的预览：上方一行核对结果，下面是版面 */
+.office-view { flex: 1; min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; gap: var(--sp-2); }
+.office-cover-only { display: grid; place-items: center; }
+.office-marks { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); font-size: var(--fs-caption); }
+.office-mark { display: inline-flex; align-items: center; gap: var(--sp-1); min-height: 26px; max-width: 100%; padding: 2px var(--sp-2); text-align: left; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-secondary); font: inherit; cursor: pointer; }
+.office-mark:hover { background: var(--bg-hover); color: var(--text-primary); }
+.office-mark.warn { color: var(--status-warning-text); }
+.office-mark svg { flex: none; width: 14px; height: 14px; }
+.office-more { margin-left: auto; color: var(--text-secondary); }
+.office-marks .dl-menu { width: max-content; min-width: 280px; max-width: min(520px, calc(60 * var(--vw))); max-height: 320px; overflow-y: auto; }
+.office-marks .dl-menu-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.office-marks .dl-menu-hint { flex: none; }
+.dlp-body > .office-view { padding: var(--sp-3); }
+.ex-preview-doc > .office-view, .office-viewer-body > .office-view { min-height: 0; }
+/* 表格、演示稿直接改：占满页面余下的高度 */
+.sheet-edit { display: flex; height: calc(calc(100 * var(--vh)) - 190px); min-height: 480px; }
+.review-preview > .office-view { height: calc(calc(100 * var(--vh)) - 220px); min-height: 480px; }

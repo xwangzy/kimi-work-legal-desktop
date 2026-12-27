@@ -27,8 +27,8 @@ test("提醒时刻按北京时间显示；提前天数与提醒对象的说法",
   assert.equal(audienceText("team", false), "只提醒我（个人事项）");
   assert.equal(reminderKindLabel("appeal"), "上诉期限");
   assert.equal(reminderKindLabel("x"), "期限");
-  const f = defaultForm(NOW);
-  assert.equal(f.due_date, "2026-10-23");
+  const f = defaultForm();
+  assert.equal(f.due_date, "", "日子留空，不替律师猜一个开庭日");
   assert.equal(f.days_before, 3);
 });
 

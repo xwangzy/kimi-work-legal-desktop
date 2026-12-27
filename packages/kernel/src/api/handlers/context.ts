@@ -18,6 +18,7 @@ import type { KernelGate } from "../../egress/kernel-gate.ts";
 import type { KernelKeyContext } from "../../devices.ts";
 import type { LaunchHint } from "../../services/launch-check.ts";
 import type { Lawdb } from "@zr-legal/lawdb";
+import type { createKbApi } from "../../services/kb-api.ts";
 import type { LearnedDeps } from "../../services/learned.ts";
 import type { LearnedSnapshot, createLearnedApi } from "../../services/learned-api.ts";
 import type { LifecycleDeps } from "../../services/matter-lifecycle.ts";
@@ -25,6 +26,8 @@ import type { MatterAskDeps } from "../../services/matter-ask.ts";
 import type { MatterPageDeps } from "../../services/matter-page-api.ts";
 import type { MatterTokenStore } from "../../egress/matter-tokens.ts";
 import type { MetricsDeps } from "../../services/metrics.ts";
+import type { Said } from "../../services/prompt-words.ts";
+import type { OtherMatterGuard } from "../../services/other-matters.ts";
 import type { ModelBroker } from "@zr-legal/model-broker";
 import type { ModelCatalogService, ModelScope } from "../../services/model-catalog.ts";
 import type { OcrModelPaths } from "@zr-legal/parse-ocr/client";
@@ -57,7 +60,6 @@ export interface ApiContext {
   readonly lawdb: Lawdb;
   readonly keyctx: KernelKeyContext;
   readonly ocrModelPaths: OcrModelPaths;
-  readonly parseMock: boolean;
   readonly localStats: { rejectedPathRequests: number; rejectedPaths: string[]; rejectedToolCalls: number; };
   readonly revokeRun: ((runId: string) => void) | undefined;
   readonly tokens: MatterTokenStore | undefined;
@@ -80,7 +82,6 @@ export interface ApiContext {
     preauthorizations: ("search_generalized" | "fetch_allowlisted" | "connector_readonly")[];
     budget: {
       max_tool_calls: number;
-      max_subagents: number;
     };
     data_level: "L0" | "L1" | "L2" | "L3a" | "L3b";
     basis_complete: boolean;
@@ -115,6 +116,7 @@ export interface ApiContext {
   };
   /** 事项的数据去向（P2-3）：团队共享事项带“本所同事 n 人”（除本人外在册的事项成员，不含节点服务成员）。 */
   readonly dataFlowsOf: (matterId: string, scope: string | null | undefined) => DataFlowEntry[];
+  readonly externalReach: (tenantId: string, userId: string) => import("../../services/ai-authorization.ts").ExternalReach;
   /** 第 74 批 FX4（P0-1）：执行类入口（重新运行、继续 / 回答、批准、取消、人工对账、追问）只受理这台电脑发起的任务； 同事电脑上发起的任务只读，回明确的拒绝（谁的任务、到哪台电脑上操作）。 */
   readonly ownRun: (run: { run_id: string; created_by: string; }, id: Identity) => void;
   /** 第 74 批：同事电脑上写的去向记录——发起那个任务的同事（显示“某某的任务”）。 */
@@ -162,6 +164,7 @@ export interface ApiContext {
     uploadedBy: string;
     identity: Identity;
     supersedes?: string | null;
+    origin?: { filename: string; ext: string; sha256: string };
   }) => Promise<{
     document_version_id: string;
     parse_version_id: string;
@@ -202,9 +205,10 @@ export interface ApiContext {
   /** 诉讼线示例（Z3 #27）：四份合成材料，再在本机按规则跑一次“整理案卷”（确定性流程，不调用 AI、不联网）； 整理失败不影响放入——材料还在，律师可以自己点“整理案卷”（示例说明按整理任务的状态写，余项续复核 RC-B-13）。 */
   readonly installLitigationSample: (id: Identity) => Promise<string>;
   readonly learned: ReturnType<typeof createLearnedApi>;
+  readonly kb: ReturnType<typeof createKbApi>;
   readonly api: Record<string, Handler>;
   /** 成果所属任务的方法与“你来核对”清单（v9.2 §4.4；Y4 §5 D-3）：复核页显示与签发记录同一份。 */
-  readonly lawyerChecklistOf: (runId: string | null) => { skillId: string | null; items: string[]; };
+  readonly lawyerChecklistOf: (runId: string | null, art?: { matter_id: string; filename: string }) => { skillId: string | null; items: string[]; };
   readonly egressSummaryOf: (runId: string) => Record<string, unknown>;
   readonly requireIssuerRole: (db2: KernelDb, matterId: string, id: Identity) => string;
   /** 第 74 批（D-327）：复核进度里写同事姓名前把名单取一次（两分钟内取过的直接用；连不上用缓存；都没有也不挡）。 */
@@ -226,8 +230,13 @@ export interface ApiContext {
   readonly internalCopy: (art: any, id: Identity, f: { filename: string; bytes: Buffer; }) => { filename: string; bytes: Buffer; };
   readonly exportFileOf: (art: any, id: Identity, o: { restore: boolean; asDocx: boolean; bytes?: Buffer; filename?: string; }) => { filename: string; bytes: Buffer; stored: Buffer; restored: number; unresolved: number; };
   /** 文件属性里的产出编号：成果编号的摘要，不含事项信息。 */
+  /** 律师写的话里说的是不是别的事项（D-524）；没有代号表的形态为 null。 */
+  readonly otherMatters: OtherMatterGuard | null;
+  /** 事项记录里律师写的话发给 AI 之前再核一遍（D-524）；提到不上云客户的抛错。 */
+  readonly guardRecord: (matterId: string, id: Identity, more?: readonly Said[]) => void;
   readonly produceIdOf: (artifactVersionId: string) => string;
   readonly assertNotRevokedForExport: (what: string) => void;
+  readonly assertMayTakeOut: (matterId: string, what: string) => void;
   readonly assertNotExitMode: (what: string) => void;
   /** 控制面调用的错误换成人话（第 46 批：原来不认识的代码写“控制面：<代码>”）。按代码映射（account-session.ts controlPlaneErrorText）， 不认识的一律“中软服务暂时不可用，请稍后重试”；原始代码只进日志与 detail.reason（诊断用）。要重新登录的另给原因码，界面据此出登录框。 */
   readonly cpCall: <T>(fn: () => Promise<T>) => Promise<T>;
@@ -331,7 +340,7 @@ export interface ApiContext {
   /** 成果页与 AI 修改任务（V55 B1b）共用的依赖。 */
   readonly askDeps: () => MatterAskDeps;
   readonly pageDeps: (id: Identity) => EditRunDeps;
-  readonly learnedForRun: (p: any, id: Identity, m: any, skill: string | null, followupOf: string | null) => LearnedSnapshot | null;
+  readonly learnedForRun: (p: any, id: Identity, m: any, skill: string | null, followupOf: string | null, scope: readonly string[]) => LearnedSnapshot | null;
   /** 一次有界的模型调用（整理方法、改写要点、认方法、分析台）：文字由调用方先换好代号；登记成短任务，闸门按登记核对。 */
   readonly shortChat: (id: Identity, mid: string, kind: ShortTaskKind, messages: { role: "system" | "user"; content: string; }[], note: string, signal: AbortSignal, subject?: string | null, effort?: "low" | null) => Promise<{ content: string; task_id: string; }>;
   readonly learnedDeps: (id: Identity) => LearnedDeps;
@@ -373,5 +382,9 @@ export interface ApiContext {
   /** 待确认上传的诊断包（内容摘要 → 生成者与内容；只在内存，10 分钟；每人只留最近一份）。 */
   readonly pendingUploads: Map<string, { at: number; userId: string; data_base64: string; }>;
   readonly UPLOAD_PREVIEW_TTL_MS: number;
-  readonly safeJsonText: (t: string) => Record<string, unknown>;
+  // 只给 api/parts/ 之间互相用
+  readonly accountMode: ReturnType<typeof import("../parts/team.ts").teamParts>["accountMode"];
+  readonly myIssuer: ReturnType<typeof import("../parts/team.ts").teamParts>["myIssuer"];
+  readonly readAhead: ReturnType<typeof import("../parts/readers.ts").readersParts>["readAhead"];
+  readonly styledForExport: ReturnType<typeof import("../parts/exports.ts").exportsParts>["styledForExport"];
 }

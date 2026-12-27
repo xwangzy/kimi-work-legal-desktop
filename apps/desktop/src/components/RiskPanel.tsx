@@ -3,9 +3,9 @@
  * 不写胜诉率、百分比。只有团队看得到，不进入任何对外的文书；要给客户，须由律师改成自己的话并确认。
  */
 import { aiStopped } from "../lib/ai-block.ts";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { analysis, type DeskIssue, type RiskLevel, type RiskRow } from "../api-analysis.ts";
-import { issueTag, RISK_LEVELS, RISK_TONE, sortIssues } from "../lib/analysis-page.ts";
+import { issueBrief, issueTag, RISK_LEVELS, RISK_TONE, sortIssues } from "../lib/analysis-page.ts";
 import { fmtWhen } from "../lib/labels.ts";
 import type { Desk } from "./AnalysisDesk.tsx";
 import { NoIssuesYet } from "./NoIssuesYet.tsx";
@@ -21,24 +21,8 @@ export function RiskPanel({ desk }: { desk: Desk }) {
   const lack = aiStopped(view.ai_block) ? "现在不能用 AI" : view.elements.length === 0 ? "先在“要件与证明”里列出要件" : null;
   const of = (i: DeskIssue): RiskRow | undefined => view.risks.find((r) => r.issue_id === i.issue_id);
   const ok = view.risks.filter((r) => r.confirmed).length;
-  return (
-    <section className="cw" aria-label="风险">
-      <div className="facts-head">
-        <p className="cw-count">
-          {issues.length} 个争点，写了 {view.risks.length} 个{view.risks.length > 0 ? `，你们确认可以给客户的 ${ok} 个` : ""}
-        </p>
-        {!locked && (
-          <button type="button" className="btn-ghost btn-sm" disabled={busy || view.arranging || !!lack} title={lack ?? "按要件与证据写初步判断；你写过的不动"} onClick={desk.assess}>
-            让 AI 先写一遍
-          </button>
-        )}
-      </div>
-      <p className="facts-note muted">
-        只有团队看得到，不会写进对外的文书。这里不写胜诉率或胜诉的百分比，只写有利、不确定、不利和决定结果的几个变量。
-        {lack && !locked && !aiStopped(view.ai_block) && ` ${lack}，AI 才能写。`}
-      </p>
-      <ul className="cw-list">
-        {issues.map((i) => {
+  const blank = (i: DeskIssue): boolean => !of(i) && edit !== i.issue_id;
+  const item = (i: DeskIssue): ReactNode => {
           const r = of(i);
           return (
             <li key={i.issue_id} className="cw-item">
@@ -85,8 +69,32 @@ export function RiskPanel({ desk }: { desk: Desk }) {
               {edit === i.issue_id && <Editor desk={desk} issue={i} cur={r} onDone={() => setEdit(null)} />}
             </li>
           );
-        })}
-      </ul>
+        };
+  return (
+    <section className="cw" aria-label="风险">
+      <div className="facts-head">
+        <p className="cw-count">
+          {issues.length} 个争点，写了 {view.risks.length} 个{view.risks.length > 0 ? `，你们确认可以给客户的 ${ok} 个` : ""}
+        </p>
+        {!locked && (
+          <button type="button" className="btn-ghost btn-sm" disabled={busy || view.arranging || !!lack} title={lack ?? "按要件与证据写初步判断；你写过的不动"} onClick={desk.assess}>
+            让 AI 先写一遍
+          </button>
+        )}
+      </div>
+      <p className="facts-note muted">
+        只有团队看得到，不会写进对外的文书。这里不写胜诉率或胜诉的百分比，只写有利、不确定、不利和决定结果的几个变量。
+        {lack && !locked && !aiStopped(view.ai_block) && ` ${lack}，AI 才能写。`}
+      </p>
+      {issues.some((i) => !blank(i)) && <ul className="cw-list">{issues.filter((i) => !blank(i)).map(item)}</ul>}
+      {issues.some(blank) && (
+        <details className="an-empty-fold" open={issues.every(blank) && issues.length <= 3}>
+          <summary>
+            还没写的 {issues.filter(blank).length} 个争点：{issues.filter(blank).slice(0, 3).map((i) => issueBrief(i)).join("、")}{issues.filter(blank).length > 3 ? "…" : ""}
+          </summary>
+          <ul className="cw-list">{issues.filter(blank).map(item)}</ul>
+        </details>
+      )}
     </section>
   );
 }

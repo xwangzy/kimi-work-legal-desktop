@@ -8,7 +8,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createDocx, extractParagraphs, readZipText } from "@zr-legal/docx-engine";
 import { findTokens } from "@zr-legal/tokenizer";
-import { importBytes, liveTaskIdentity, makeKernel, type TestKernel } from "./helpers.ts";
+import { endRuns, importBytes, liveTaskIdentity, makeKernel, type TestKernel } from "./helpers.ts";
 import { mintTaskToken } from "../src/identity.ts";
 
 let tk: TestKernel;
@@ -156,7 +156,10 @@ test("工具链：材料目录 → 风险卡与事实 → 表格与文书成果 
   const c73 = ws.cards.find((c: any) => c.clause_ref === "7.3");
   await tk.inv("riskcards.decide", { matter_id: matter.matter_id, card_id: c71.card_id, decision: "modify", final_text: "转让方张伟逾期办理变更登记的，每日按转让价款的千分之三支付违约金。" });
   await tk.inv("riskcards.decide", { matter_id: matter.matter_id, card_id: c73.card_id, decision: "reject" });
+  endRuns(tk, matter.matter_id);
   const red = await tk.inv("riskcards.redline", { matter_id: matter.matter_id, document_version_id: doc.document_version_id });
+  // 下面接着用同一次任务的工具
+  tk.kernel.db.run(`UPDATE runs SET status = 'running' WHERE matter_id = ?`, [matter.matter_id]);
   assert.equal(red.status, "applied", JSON.stringify(red));
   // 写进去的卡都来自这次任务：修订稿挂到这次任务，交付件按任务分组时与意见书、清单在一组（复核 RB16B-10）
   assert.equal(tk.kernel.db.get<{ run_id: string | null }>(`SELECT run_id FROM artifact_versions WHERE artifact_version_id = ?`, [red.artifact_version_id])!.run_id, live.rid);
@@ -196,6 +199,7 @@ test("修订稿：有卡不能定位时整体预览并指出是哪张卡；跳�
   });
   const cards = (await tk.inv("riskcards.list", { matter_id: matter.matter_id })).cards;
   for (const c of cards) await tk.inv("riskcards.decide", { matter_id: matter.matter_id, card_id: c.card_id, decision: "accept" });
+  endRuns(tk, matter.matter_id);
   const r1 = await tk.inv("riskcards.redline", { matter_id: matter.matter_id, document_version_id: doc.document_version_id });
   assert.equal(r1.status, "preview");
   const bad = cards.find((c: any) => c.anchor_text === "不存在的条款文字");
@@ -238,6 +242,7 @@ test("没有建议文本的“接受”是知悉、不改动：不进修订稿�
   const after = await tk.inv("riskcards.list", { matter_id: matter.matter_id, document_version_id: doc.document_version_id });
   assert.equal(after.progress.accepted, 1, "会写进修订稿的只有一项");
   assert.equal(after.progress.acknowledged, 1);
+  endRuns(tk, matter.matter_id);
   const red = await tk.inv("riskcards.redline", { matter_id: matter.matter_id, document_version_id: doc.document_version_id });
   assert.equal(red.status, "applied");
   assert.equal(red.applied, 1);

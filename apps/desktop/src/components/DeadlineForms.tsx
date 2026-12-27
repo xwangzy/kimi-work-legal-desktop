@@ -3,9 +3,11 @@
  * 第二人核对时只给他看送达的文书，不显示登记人填的任何一样；比对完才两边一起列出来。
  */
 import { useEffect, useState } from "react";
+import { dateWrong } from "../lib/date-input.ts";
 import { api } from "../api.ts";
 import { casework, type BoardView, type DeadlineOptions, type DeadlineRow, type DerivedDeadline, type ServedFacts, type ServiceInput, type ServiceRow, type ServiceSuggestion } from "../api-casework.ts";
 import { checkerOptions, PUBLIC_NOTICE, PUBLIC_NOTICE_TEXT, servedReady } from "../lib/deadline-page.ts";
+import { DateField } from "./DateField.tsx";
 import type { CaseDoc } from "./IssuesPanel.tsx";
 import { BusyLabel, ListSkeleton } from "./Loading.tsx";
 import { Modal } from "./Modal.tsx";
@@ -54,10 +56,10 @@ function FactsFields(p: { f: ServedFacts; opts: DeadlineOptions; today: string; 
         <span>文书类型</span>
         <Select aria-label="文书类型" value={f.doc_type} placeholder="请选" options={opts.documents.map((d) => ({ value: d.key, label: d.label }))} onChange={(v) => p.onChange({ ...f, doc_type: v, ...(v === "arb_notice" ? {} : { simple: false, institution: null }) })} />
       </div>
-      <label className="field">
+      <div className="field">
         <span>送达日</span>
-        <input type="date" max={p.today} value={f.served_on} onChange={(e) => p.onChange({ ...f, served_on: e.target.value })} />
-      </label>
+        <DateField label="送达日" max={p.today} value={f.served_on} autoFocus={!!f.doc_type && !f.served_on} onChange={(served_on) => p.onChange({ ...f, served_on })} />
+      </div>
       {f.doc_type === "arb_notice" && (
         <>
           <div className="field">
@@ -97,7 +99,7 @@ export function ServiceForm(p: { matterId: string; board: BoardView; opts: Deadl
     }
     let live = true;
     casework
-      .previewService(p.matterId, f)
+      .previewService(p.matterId, { ...f, ...(edit ? { service_id: edit.service_id } : {}) })
       .then((r) => live && (setDerived(r.deadlines), setErr(null)))
       .catch((e) => live && (setDerived(null), setErr((e as Error).message)));
     return () => {
@@ -105,6 +107,7 @@ export function ServiceForm(p: { matterId: string; board: BoardView; opts: Deadl
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, why]);
+  const twice = edit || !f.doc_type || f.doc_type === "other" ? undefined : board.services.find((x) => x.doc_type === f.doc_type && x.served_on !== f.served_on);
   const publicNotice = rest.served_how === PUBLIC_NOTICE;
   const lack = why ?? (!rest.served_to.trim() ? "请填送达给了谁" : !rest.served_how ? "请选送达方式" : null);
   const save = async (): Promise<void> => {
@@ -114,7 +117,7 @@ export function ServiceForm(p: { matterId: string; board: BoardView; opts: Deadl
       const input: ServiceInput = { ...(edit ? { service_id: edit.service_id } : {}), ...f, served_to: rest.served_to.trim(), served_how: rest.served_how, case_no: rest.case_no.trim() || null, document_version_id: rest.document_version_id || null, checker: rest.checker || null, remind: rest.remind };
       const b = await casework.saveService(p.matterId, input);
       const who = people.find((x) => x.value === rest.checker)?.label;
-      p.onSaved(b, `${edit ? "已更正" : "已登记"}，${(derived ?? []).filter((d) => d.due).length} 项期限写进表里。${who ? `已请${who}独立核对。` : `${board.double_entry}。`}`);
+      p.onSaved(b, `${edit ? "已更正" : "已登记"}，${(derived ?? []).filter((d) => d.due).length} 项期限写进表里。${who ? `已请${who}独立核对。` : `${board.double_entry}。`}${edit && (b.stale_docs ?? []).length > 0 ? `有 ${b.stale_docs!.length} 份稿子写的还是旧日期，在下面点开改。` : ""}`);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -161,6 +164,11 @@ export function ServiceForm(p: { matterId: string; board: BoardView; opts: Deadl
           </button>
         </div>
       )}
+      {twice && (
+        <p className="banner banner-orange" role="status">
+          {twice.doc_label}已按 {twice.served_on} 登记过。这是另一份文书就接着登记；是上次日期写错了，请关掉，在那一条上点“更正”。
+        </p>
+      )}
       {derived && !publicNotice && (
         <>
           <h3 className="section-title h-sub">算出来的期限</h3>
@@ -172,7 +180,7 @@ export function ServiceForm(p: { matterId: string; board: BoardView; opts: Deadl
           文书里还写了：{from.stated.map((s) => `${s.name}${s.date ? ` ${s.date}` : `（${s.text}）`}`).join("、")}。保存后在“加文书载明的期限”里登记，以文书写的为准。
         </p>
       )}
-      <p className="muted cw-small">{opts.not_covered}</p>
+      <p className="muted cw-small dl-scope">{opts.not_covered}</p>
       {err && (
         <div className="banner banner-red" role="alert">
           {err}
@@ -233,10 +241,10 @@ export function StatedForm(p: { matterId: string; board: BoardView; docs: readon
           <span>期限名称</span>
           <input type="text" value={v.name} maxLength={100} placeholder="例如：举证期限" onChange={(e) => setV({ ...v, name: e.target.value })} />
         </label>
-        <label className="field">
+        <div className="field">
           <span>日期</span>
-          <input type="date" value={v.due} onChange={(e) => setV({ ...v, due: e.target.value })} />
-        </label>
+          <DateField label="日期" value={v.due} onChange={(due) => setV({ ...v, due })} />
+        </div>
         <div className="field field-wide">
           <span>写在哪份文书里</span>
           <Select aria-label="写在哪份文书里" value={v.document_version_id} options={docOptions(p.docs)} onChange={(x) => setV({ ...v, document_version_id: x })} />
@@ -260,7 +268,7 @@ export function StatedForm(p: { matterId: string; board: BoardView; docs: readon
         <button type="button" className="btn-ghost" onClick={p.onClose}>
           取消
         </button>
-        <button type="button" className="btn-primary" disabled={busy || !v.name.trim() || !v.due} onClick={() => void save()}>
+        <button type="button" className="btn-primary" disabled={busy || !v.name.trim() || !v.due || !!dateWrong(v.due)} onClick={() => void save()}>
           <BusyLabel busy={busy} busyText="正在保存…">
             {edit ? "保存" : "登记"}
           </BusyLabel>
@@ -311,10 +319,10 @@ export function StandingForm(p: { matterId: string; board: BoardView; opts: Dead
           <span>哪一类</span>
           <Select aria-label="哪一类期限" value={v.rule_kind} disabled={!!edit} placeholder="请选" options={opts.standing.map((x) => ({ value: x.key, label: x.label }))} onChange={(x) => setV({ ...v, rule_kind: x })} />
         </div>
-        <label className="field">
+        <div className="field">
           <span>起算日{t ? `（${t.start_means}）` : ""}</span>
-          <input type="date" value={v.start} onChange={(e) => setV({ ...v, start: e.target.value })} />
-        </label>
+          <DateField label="起算日" value={v.start} onChange={(start) => setV({ ...v, start })} />
+        </div>
         <label className="field field-wide">
           <span>起算日的依据</span>
           <input type="text" value={v.start_basis} maxLength={300} placeholder="例如：最后一期货款的付款日届满；2025 年 6 月发过催款函" onChange={(e) => setV({ ...v, start_basis: e.target.value })} />
@@ -337,7 +345,7 @@ export function StandingForm(p: { matterId: string; board: BoardView; opts: Dead
         <button type="button" className="btn-ghost" onClick={p.onClose}>
           取消
         </button>
-        <button type="button" className="btn-primary" disabled={busy || !v.rule_kind || !v.start || !v.start_basis.trim()} onClick={() => void save()}>
+        <button type="button" className="btn-primary" disabled={busy || !v.rule_kind || !v.start || !!dateWrong(v.start) || !v.start_basis.trim()} onClick={() => void save()}>
           <BusyLabel busy={busy} busyText="正在保存…">
             {edit ? "保存" : "登记"}
           </BusyLabel>
@@ -400,7 +408,7 @@ export function BlindCheck(p: { matterId: string; serviceId: string; opts: Deadl
             <div className="form-grid dl-one">
               <FactsFields f={f} opts={p.opts} today={p.today} onChange={setF} />
             </div>
-            <div className="modal-actions">
+            <div className="modal-actions dl-blind-foot">
               {lack && <span className="muted">{lack}</span>}
               <button type="button" className="btn-primary" disabled={busy || !!lack} onClick={() => void submit()}>
                 <BusyLabel busy={busy} busyText="正在比对…">
@@ -430,7 +438,7 @@ export function BlindCheck(p: { matterId: string; serviceId: string; opts: Deadl
               </div>
             </div>
           )}
-          <div className="modal-actions">
+          <div className="modal-actions modal-actions-sticky">
             <button type="button" className="btn-primary" onClick={p.onClose}>
               知道了
             </button>

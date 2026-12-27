@@ -11,17 +11,23 @@
  * - 已过期与看过的提醒仍收在页底。
  */
 import { useEffect, useState } from "react";
+import { dateWrong, timeWrong } from "../lib/date-input.ts";
 import { dismissed } from "../lib/hint-dismiss.ts";
 import { casework, type InboxItem } from "../api-casework.ts";
 import { attention, attentionText, mergeAgenda, type AgendaDeadline } from "../lib/deadline-page.ts";
 import { onDataChanged } from "../lib/events.ts";
 import { api, onKernelEvent, type Matter, type ReminderInboxItem, type ReminderInput, type ReminderItem } from "../api.ts";
 import { nav } from "../App.tsx";
+import { RegisterDeadline } from "../components/RegisterDeadline.tsx";
+import { DateField, TimeField } from "../components/DateField.tsx";
 import { Modal } from "../components/Modal.tsx";
 import { ConfirmButton } from "../components/ConfirmButton.tsx";
 import { notifyDataChanged } from "../lib/events.ts";
+import { dueWords } from "../lib/deadline-page.ts";
 import { agendaEntries, agendaGroups, audienceText, bjToday, cloudStateText, countPill, dayMarks, daysUntil, defaultForm, dueText, entryTitle, importCandidates, leafParts, monthGrid, monthsFrom, PERIOD_PRESETS, REMINDER_KINDS, reminderKindLabel, rejectReasonText, reminderLine, scheduleHuman, scheduleLine, dueDateText, type AgendaEntry, type ImportCandidate } from "../lib/reminders.ts";
 import { Select } from "../components/Select.tsx";
+import { MenuButton } from "../components/ArtifactRow.tsx";
+import { FilterChips } from "../components/FilterChips.tsx";
 import { Icon } from "../components/Icons.tsx";
 import { BusyLabel, ListSkeleton, LoadError } from "../components/Loading.tsx";
 import { countProgress } from "../lib/waiting.ts";
@@ -31,6 +37,13 @@ const DAYS_CHOICES = [0, 1, 2, 3, 5, 7, 10, 14, 30];
 
 type ListData = Awaited<ReturnType<typeof api.reminders>>;
 type Entry = AgendaEntry<ReminderItem, ReminderInboxItem> & { deadline?: AgendaDeadline };
+
+/** “还有 1 天”按远近变色，与首页同一口径。 */
+function inTone(text: string, due: string | null | undefined) {
+  const w = due ? dueWords(due) : null;
+  const at = w ? text.indexOf(w.text) : -1;
+  return !w || at < 0 ? text : <>{text.slice(0, at)}<span className={`dl-${w.tone}`}>{w.text}</span>{text.slice(at + w.text.length)}</>;
+}
 
 export function RemindersPage({ newForMatter }: { newForMatter?: string }) {
   const [data, setData] = useState<ListData | null>(null);
@@ -42,7 +55,7 @@ export function RemindersPage({ newForMatter }: { newForMatter?: string }) {
   const [editing, setEditing] = useState<{ reminder?: ReminderItem; matterId?: string } | null>(newForMatter ? { matterId: newForMatter } : null);
   const loadWork = () =>
     void casework
-      .inbox(366)
+      .inbox(366, true)
       // 点过“不用”的不再列（与首页同一口径）
       .then((r) => (setWork(r.items.filter((x) => x.kind !== "date" || !x.key || !dismissed(x.key))), setWorkErr("")))
       .catch((e) => setWorkErr((e as Error).message));
@@ -56,7 +69,7 @@ export function RemindersPage({ newForMatter }: { newForMatter?: string }) {
     setSaved("");
     try {
       const r = await casework.exportDeadlines(format);
-      if (r) setSaved(`已导出 ${r.rows} 项期限：《${r.filename}》。`);
+      if (r) setSaved(`已导出 ${r.rows} 项期限：《${r.filename}》。${r.left ? `有 ${r.left} 个事项负责人已把你移出，那里的期限没有放进去。` : ""}`);
     } catch (e) {
       setErr(`没有导出成功：${(e as Error).message}`);
     } finally {
@@ -103,6 +116,7 @@ export function RemindersPage({ newForMatter }: { newForMatter?: string }) {
   const [gathering, setGathering] = useState(false);
   // 逐条创建时的真实计数（第 51 批：有总量才给 n/m）
   const [importDone, setImportDone] = useState(0);
+  const [onlyMine, setOnlyMine] = useState(false);
   const openImport = async () => {
     if (gathering) return;
     setGathering(true);
@@ -146,11 +160,15 @@ export function RemindersPage({ newForMatter }: { newForMatter?: string }) {
   // 一份日程（第 49 批）：我设的 + 收到的合成；新到的就地标“新”；已读且没有对应行的进页底“看过的提醒”
   const own = agendaEntries(data?.reminders ?? [], data?.inbox ?? []);
   const { history, unread } = own;
-  const merged = mergeAgenda(own.entries, work ?? []);
+  // 谁在盯（V55 R-42）：事项里有别人盯的才出“全部 / 我盯的”，缺省全部——团队一眼看到这周有什么、归谁
+  const shared = (work ?? []).some((i) => (i.kind === "deadline" || i.kind === "todo") && i.mine === false);
+  const shown = (work ?? []).filter((i) => !(shared && onlyMine) || i.mine !== false);
+  const merged = mergeAgenda(own.entries, shown);
   const entries = merged.rows as Entry[];
   const todo = attention(work ?? []);
-  const todos = (work ?? []).filter((i) => i.kind === "todo");
+  const todos = shown.filter((i) => i.kind === "todo");
   const loose = todo.filter((i) => i.kind === "date").length;
+  const blank = !!data && entries.length === 0 && todo.length + merged.undated.length + todos.length === 0;
   // 第 56 批：日程分组（已过期 / 本周 / 本月 / 以后），右栏两个小月历；点月历上的某天滚到那天并高亮
   const groups = agendaGroups(entries);
   const [focusDate, setFocusDate] = useState<string | null>(null);
@@ -183,8 +201,9 @@ export function RemindersPage({ newForMatter }: { newForMatter?: string }) {
             <h1 className="page-title">期限</h1>
             {data && (
               <p className="rm-sub">
-                <span>{agendaSummary(within7, next)}</span>
-                {loose > 0 && <span>另有 {loose} 个日期在任务里填过、还没登记，见下面“要你处理的”。</span>}
+                {!blank && <span>{agendaSummary(within7, next)}</span>}
+                {/* 一处说清还没登记的数目，与首页、下面“要你处理的”同一口径（V56 UI 评审：三处数目不同） */}
+                {loose > 0 && <span>另有 {loose} 个期限还没登记，见下面“要你处理的”。</span>}
                 {unread.length > 0 && (
                   <span className="rm-sub-new">
                     <span className="rm-new-dot" aria-hidden="true" />
@@ -216,21 +235,28 @@ export function RemindersPage({ newForMatter }: { newForMatter?: string }) {
           </div>
           <div className="page-head-actions">
             {(work ?? []).some((i) => i.kind === "deadline") && (
+              <MenuButton
+                label="导出"
+                className="btn-ghost"
+                items={[
+                  { label: "导出表格", hint: "Excel，可以打印", onSelect: () => void exportAll("xlsx") },
+                  { label: "导出日历", hint: "导入手机或电脑的日历", onSelect: () => void exportAll("ics") },
+                ]}
+              >
+                <BusyLabel busy={!!exporting} busyText="正在导出…">导出</BusyLabel> <Icon.down />
+              </MenuButton>
+            )}
+            {/* 一条都没有时，下面的空页里有同样两个按钮，不摆两遍 */}
+            {!blank && (
               <>
-                <button className="btn-ghost" disabled={!!exporting} onClick={() => void exportAll("ics")}>
-                  <BusyLabel busy={exporting === "ics"} busyText="正在导出…">导出日历</BusyLabel>
+                <button className="btn-ghost" disabled={gathering} aria-busy={gathering} onClick={() => void openImport()}>
+                  <BusyLabel busy={gathering} busyText="正在汇总各事项日期…">从事项导入</BusyLabel>
                 </button>
-                <button className="btn-ghost" disabled={!!exporting} onClick={() => void exportAll("xlsx")}>
-                  <BusyLabel busy={exporting === "xlsx"} busyText="正在导出…">导出表格</BusyLabel>
+                <button className="btn-ghost" onClick={() => setEditing({})}>
+                  设提醒
                 </button>
               </>
             )}
-            <button className="btn-ghost" disabled={gathering} aria-busy={gathering} onClick={() => void openImport()}>
-              <BusyLabel busy={gathering} busyText="正在汇总各事项日期…">从事项导入</BusyLabel>
-            </button>
-            <button className="btn-primary" onClick={() => setEditing({})}>
-              设提醒
-            </button>
           </div>
         </div>
         {/* 取数三态（第 51 批）：首次没读到时说清楚“没读到”并给重试，不显示成“还没有设提醒”；载入中给形状接近日程的骨架 */}
@@ -251,10 +277,13 @@ export function RemindersPage({ newForMatter }: { newForMatter?: string }) {
             <button className="btn-link" onClick={loadWork}>重试</button>
           </div>
         )}
-        {todo.length > 0 && (
+        {shared && (
+          <FilterChips label="看谁盯的" className="rm-who" items={[{ key: "all", label: "全部" }, { key: "mine", label: "我盯的" }]} value={onlyMine ? "mine" : "all"} onChange={(k) => setOnlyMine(k === "mine")} />
+        )}
+        {todo.length + merged.undated.length + todos.length > 0 && (
           <section className="cw rm-attention" aria-label="要你处理的">
             <h2 className="rm-bucket-h">
-              要你处理的<span className="rm-bucket-n">{todo.length}</span>
+              要你处理的<span className="rm-bucket-n">{todo.length + merged.undated.length + todos.length}</span>
             </h2>
             <ul className="cw-list">
               {todo.map((i, n) => {
@@ -263,25 +292,22 @@ export function RemindersPage({ newForMatter }: { newForMatter?: string }) {
                   <li key={n} className="cw-item">
                     <div className="cw-line">
                       <div className="cw-body">
-                        <p className="cw-text">{t.text}</p>
+                        <p className="cw-text">{inTone(t.text, i.due)}</p>
                         <p className="cw-sub">{i.matter_title}</p>
                       </div>
                       <div className="cw-act">
-                        <button className="btn-ghost btn-sm" onClick={() => nav(t.path)}>{t.go}</button>
+                        {i.kind === "date" && i.proposed && i.key ? (
+                          <>
+                            <RegisterDeadline matterId={i.matter_id} dueKey={i.key} {...(i.due ? { due: i.due } : {})} name={i.text ?? "期限"} onSaid={(text, ok) => { if (ok) setSaved(text); else setErr(text); loadWork(); }} />
+                          </>
+                        ) : (
+                          <button className="btn-ghost btn-sm" onClick={() => nav(t.path)}>{t.go}</button>
+                        )}
                       </div>
                     </div>
                   </li>
                 );
               })}
-            </ul>
-          </section>
-        )}
-        {(merged.undated.length > 0 || todos.length > 0) && (
-          <section className="cw rm-attention" aria-label="待办与还没有日期的期限">
-            <h2 className="rm-bucket-h">
-              待办<span className="rm-bucket-n">{merged.undated.length + todos.length}</span>
-            </h2>
-            <ul className="cw-list">
               {[...merged.undated, ...todos].map((i) => (
                 <li key={i.todo_id ?? i.deadline_id} className="cw-item">
                   <div className="cw-line">
@@ -289,6 +315,7 @@ export function RemindersPage({ newForMatter }: { newForMatter?: string }) {
                       <p className="cw-text">{i.kind === "todo" ? i.text : `${i.text ?? "期限"}：要人工确定日期`}</p>
                       <p className="cw-sub">
                         {i.matter_title}
+                        {shared && <span> · {ownerText(i)}</span>}
                         {i.due && <span className={`dl-${countPill(i.due).tone}`}>{dueDateText(i.due)} · {dueText(i.due)}</span>}
                       </p>
                     </div>
@@ -302,7 +329,7 @@ export function RemindersPage({ newForMatter }: { newForMatter?: string }) {
           </section>
         )}
         {/* 按到期日看期限（第 27 批，评审 U2-36）：今天 / 7 天内 / 以后在前，已过期收起——律师按日程看，不按提醒来源看 */}
-        {data && entries.length === 0 && (
+        {blank && (
           <div className="rm-empty">
             <span className="rm-empty-icon" aria-hidden="true">{Icon.calendar()}</span>
             <div className="rm-empty-title">还没有期限</div>
@@ -401,10 +428,13 @@ export function RemindersPage({ newForMatter }: { newForMatter?: string }) {
   );
 }
 
+/** 谁在盯：没指派的照实说，免得以为有人管。 */
+const ownerText = (x: { owner_name?: string | null; unassigned?: boolean }): string => (x.unassigned ? "还没指派" : x.owner_name ? `${x.owner_name}在盯` : "你在盯");
+
 /** 页首一句话：7 天内几个期限、最近的是哪个（第 48 批）。 */
 function agendaSummary(within7: number, next: Entry | null): string {
   const n = next?.deadline ? null : (next?.reminder ?? next?.received ?? null);
-  if (!next || (!n && !next.deadline)) return "没有临近的期限。";
+  if (!next || (!n && !next.deadline)) return "登记过的期限里没有临近的。";
   const head = within7 > 0 ? `7 天内有 ${within7} 个期限` : "7 天内没有期限";
   return `${head}；最近的是 ${dueDateText(next.due_date)} ${next.deadline?.name ?? reminderKindLabel(n!.kind)}，${dueText(next.due_date)}。`;
 }
@@ -519,6 +549,7 @@ function AgendaList(props: { items: Entry[]; cloudConfigured: boolean; focusDate
                 ) : (
                   <span>（这台电脑上没有这个事项）</span>
                 )}
+                {dl && (dl.owner_name || dl.unassigned) && <span>{ownerText(dl)}</span>}
                 {dl && !r && <span>没有设提醒</span>}
                 {dl && dl.confirm_state !== "n/a" && <span className={dl.confirm_state === "ok" ? undefined : "reminder-warn"} title={dl.confirm_state === "ok" ? undefined : "请同时在本所期限登记中登记"}>{dl.confirm_state === "ok" ? "已由两人确认" : dl.confirm_state === "mismatch" ? "两人填的不一致" : "未经第二人确认"}</span>}
                 {r && <span title={scheduleLine(r)}>{scheduleHuman(r)}</span>}
@@ -579,7 +610,8 @@ function ReminderForm({ reminder, matterId, onClose, onSaved }: { reminder?: Rem
       .then((r) => {
         const active = r.matters.filter((m) => (m.lifecycle ?? "active") === "active");
         setMatters(active);
-        setF((x) => (x.matter_id ? x : { ...x, matter_id: active[0]?.matter_id ?? "" }));
+        // 不替他选第一个：没留意就会把开庭提醒设到别的案子上（V57 界面评审 31）。只有一个事项时才直接选上
+        setF((x) => (x.matter_id || active.length !== 1 ? x : { ...x, matter_id: active[0]!.matter_id }));
       })
       .catch(() => {});
   }, []);
@@ -618,17 +650,17 @@ function ReminderForm({ reminder, matterId, onClose, onSaved }: { reminder?: Rem
       <div className="form-grid">
         <label className="field field-wide">
           <span>事项</span>
-          <Select value={f.matter_id} disabled={!!reminder} onChange={(v) => setF({ ...f, matter_id: v })} placeholder={matters.length === 0 ? "（没有进行中的事项）" : "请选择事项"} options={matters.map((m) => ({ value: m.matter_id, label: m.title }))} />
+          <Select value={f.matter_id} disabled={!!reminder} onChange={(v) => setF({ ...f, matter_id: v })} placeholder={matters.length === 0 ? "（没有进行中的事项）" : "选事项"} options={matters.map((m) => ({ value: m.matter_id, label: m.title }))} />
         </label>
         <label className="field">
           <span>期限类型</span>
           <Select value={f.kind} onChange={(v) => setF({ ...f, kind: v })} options={REMINDER_KINDS.map((k) => ({ value: k.value, label: k.label }))} />
         </label>
-        <label className="field">
+        <div className="field">
           <span>期限日</span>
-          <input type="date" min={bjToday()} value={f.due_date} disabled={!!reminder?.deadline_id} onChange={(e) => setF({ ...f, due_date: e.target.value })} />
+          <DateField label="期限日" min={bjToday()} value={f.due_date} disabled={!!reminder?.deadline_id} onChange={(due_date) => setF({ ...f, due_date })} />
           {reminder?.deadline_id && <span className="muted">日期跟着登记的期限走，要改请到事项的“期限与分工”。</span>}
-        </label>
+        </div>
         {!reminder && f.matter_id && (
           <p className="field field-wide muted">
             收到法院或仲裁委的文书，到事项里登记送达日，各项期限一次算出来，并可以请同事核对。
@@ -679,7 +711,7 @@ function ReminderForm({ reminder, matterId, onClose, onSaved }: { reminder?: Rem
         </label>
         <label className="field">
           <span>几点提醒（北京时间）</span>
-          <input type="time" value={f.remind_time} onChange={(e) => setF({ ...f, remind_time: e.target.value })} />
+          <TimeField label="几点提醒（北京时间）" value={f.remind_time} onChange={(remind_time) => setF({ ...f, remind_time })} />
         </label>
         <label className="field field-wide">
           <span>备注（可不填，{noteLen}/200 字）</span>
@@ -698,12 +730,13 @@ function ReminderForm({ reminder, matterId, onClose, onSaved }: { reminder?: Rem
       </div>
       {reminder?.fired && <div className="banner banner-orange">这条提醒已经响过：保存后会按新的时间再提醒一次{reminder.audience === "team" ? "（事项成员也会再收到）" : ""}。</div>}
       <p className="muted">期限日由你核对填写；用“按法定期间推算”时，系统按民法典的期间规则算并顺延节假日，过程列在上面。提醒保存在这台电脑上，换电脑需要重新设置。</p>
-      {err && <div className="banner banner-red">{err}</div>}
-      <div className="modal-actions">
+      <div className="modal-actions modal-actions-sticky">
+        {err && <div className="banner banner-red" role="alert">{err}</div>}
         <button className="btn-ghost" onClick={onClose}>
           取消
         </button>
-        <button className="btn-primary" disabled={busy || !f.matter_id || !f.due_date} aria-busy={busy} onClick={() => void save()}>
+        {!busy && (!f.matter_id || !f.due_date) && <span className="place-need">还差：{[!f.matter_id && "事项", !f.due_date && "期限日"].filter(Boolean).join("、")}</span>}
+        <button className="btn-primary" disabled={busy || !f.matter_id || !f.due_date || !!timeWrong(f.remind_time) || (!reminder?.deadline_id && !!dateWrong(f.due_date, { min: bjToday() }))} aria-busy={busy} onClick={() => void save()}>
           <BusyLabel busy={busy} busyText="正在保存…">保存</BusyLabel>
         </button>
       </div>

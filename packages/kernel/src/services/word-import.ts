@@ -8,9 +8,9 @@
  * - 导入的修改不进“我的写法”：修订作者是文件自称的，对方回稿可能混进来。
  * - 两人各改出一版时，用同一套比对把另一版的改动叠到选定的版本上，作为同事的待处理修改；改的不是同一段就不用逐段选。
  */
-import { alignItems, applyImport, commentKey, docSimilarity, docxAllPartsText, planImport, projectDocx, readBaseline, restoreStyleIds, type ConflictChoice, type DocProjection, type ImportedComment, type LookItem, type MergeInput, type MergePlan } from "@zr-legal/docx-engine";
+import { alignItems, applyImport, commentKey, docSimilarity, docxAllPartsText, planImport, projectDocx, readBaseline, restoreStyleIds, withoutExternalMark, type ConflictChoice, type DocProjection, type ImportedComment, type LookItem, type MergeInput, type MergePlan } from "@zr-legal/docx-engine";
 import { DomainError, newId } from "@zr-legal/domain";
-import { addRequest, artOf, authorsOf, blockKeysOf, commitDraft, concurrentVersions, draftOf, isAiAuthor, learnHumanText, lineageVersions, listRequests, originalBytes, registerVersion, setRequestStatus, type ArtRow, type DraftInfo, type PageDeps } from "./doc-page.ts";
+import { addRequest, artOf, assertWritten, mustArt, authorNameFor, signNameOf, authorsOf, blockKeysOf, commitDraft, concurrentVersions, draftOf, isAiAuthor, learnHumanText, lineageVersions, listRequests, originalBytes, parseManifest, registerVersion, setRequestStatus, type ArtRow, type DraftInfo, type PageDeps } from "./doc-page.ts";
 import { releaseHeld } from "./work-records.ts";
 
 const TTL_MS = 24 * 3_600_000;
@@ -104,7 +104,7 @@ export function stageImport(deps: PageDeps, art: ArtRow, userId: string, f: { fi
     const other = artOf(deps, named);
     if (other && other.matter_id === art.matter_id) throw new DomainError("conflict", `这份文件是从〈${other.filename}〉导出的，不是这一份。请到那份成果的页面导入`, 409, { reason: "other_artifact", artifact_version_id: named });
   }
-  const put = deps.blobs.put(f.bytes, art.matter_id);
+  const put = deps.blobs.put(withoutExternalMark(f.bytes), art.matter_id);
   const row: ImportRow = { import_id: newId("workItem"), tenant_id: art.tenant_id, user_id: userId, matter_id: art.matter_id, artifact_version_id: latest.artifact_version_id, base_version_id: base, filename: f.filename.slice(0, 200), storage_uri: put.storage_uri, external: f.external ? 1 : 0, created_at: new Date().toISOString() };
   deps.db.run(`INSERT INTO word_imports (import_id, tenant_id, user_id, matter_id, artifact_version_id, base_version_id, filename, storage_uri, external, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`, [row.import_id, row.tenant_id, row.user_id, row.matter_id, row.artifact_version_id, row.base_version_id, row.filename, row.storage_uri, row.external, row.created_at]);
   return row;
@@ -159,7 +159,7 @@ function namesFor(deps: ImportDeps, r: ImportRow, cur: ArtRow, o: ImportOptions)
         users[have] = w.user_id;
         return have;
       }
-      const name = (deps.memberName(w.user_id) ?? "本所律师").slice(0, 40);
+      const name = signNameOf(deps, r.matter_id, w.user_id);
       const n = taken.has(name) ? `${name}（本所）` : name;
       users[n] = w.user_id;
       taken.add(n);
@@ -225,6 +225,7 @@ export interface ImportDone {
 /** 导入成新版本。调用方在事务里。 */
 export function importWord(deps: ImportDeps, r: ImportRow, c: ImportChoice): ImportDone {
   let cur = latestOf(deps, r);
+  assertWritten(deps, cur);
   if (draftOf(deps, cur.artifact_version_id, r.user_id)) {
     // 自己还没保存的改动先合成一版，再往上叠；预览时看到的“现在的版本”就变了，请律师再看一眼
     commitDraft(deps, cur.artifact_version_id, r.user_id);
@@ -232,7 +233,8 @@ export function importWord(deps: ImportDeps, r: ImportRow, c: ImportChoice): Imp
   }
   if (!r.base_version_id) throw new DomainError("validation", "请先选这份文件是从哪一版导出的", 422, { reason: "needs_base" });
   const names = namesFor(deps, r, cur, c.options);
-  const input = inputOf(deps, r, cur, names);
+  const writer = authorNameFor(deps, cur, null, projectDocx(originalBytes(deps, cur)), r.user_id);
+  const input = { ...inputOf(deps, r, cur, names), writer };
   const plan = planImport(input);
   const unseen = plan.look.filter((l) => !c.seen.includes(l.id));
   if (unseen.length > 0) throw new DomainError("validation", `还有 ${unseen.length} 处需要你看一眼`, 422, { reason: "unseen", look: unseen.map((l) => l.id) });
@@ -240,7 +242,7 @@ export function importWord(deps: ImportDeps, r: ImportRow, c: ImportChoice): Imp
   const done = applyImport(input, choices);
   // 别人写的字：正文之外的部件、批注、作者名也一起识别
   deps.learn?.(r.matter_id, [docxAllPartsText(input.incoming), ...done.comments.map((x) => x.text), ...plan.authors.map((a) => a.name), ...[...names.map.values(), names.main]].filter((t) => t.trim()));
-  const made = registerMerged(deps, { cur, bytes: done.docx, userId: r.user_id, authors: { ...authorsOf(cur, null), ...names.users }, extra: { imported: { filename: r.filename, by: r.user_id, external: r.external === 1 } }, tool: "word.import" });
+  const made = registerMerged(deps, { cur, bytes: done.docx, userId: r.user_id, authors: { ...authorsOf(cur, null), ...names.users, ...(Object.values(c.conflicts ?? {}).some((x) => x.take === "text") ? { [writer]: r.user_id } : {}) }, extra: { imported: { filename: r.filename, by: r.user_id, external: r.external === 1 } }, tool: "word.import" });
   const held = r.external === 1 || isHeldArtifact(deps, cur.artifact_version_id);
   if (held) deps.db.run(`INSERT INTO held_artifacts (artifact_version_id, matter_id, held_by, at) VALUES (?,?,?,?)`, [made.art.artifact_version_id, r.matter_id, r.user_id, new Date().toISOString()]);
 
@@ -284,7 +286,7 @@ function registerMerged(deps: PageDeps, r: { cur: ArtRow; bytes: Buffer; userId:
 
 // ─── 两人各改出一版 ───
 
-function mergeInput(deps: PageDeps, keep: ArtRow, other: ArtRow): MergeInput & { users: Record<string, string> } {
+function mergeInput(deps: PageDeps, keep: ArtRow, other: ArtRow): MergeInput & { users: Record<string, string>; baseId: string } {
   // 共同的祖先：沿 baseline 往上找
   const chain = new Set<string>();
   for (let a: ArtRow | null = keep; a && !chain.has(a.artifact_version_id); a = a.baseline_id ? artOf(deps, a.baseline_id) : null) chain.add(a.artifact_version_id);
@@ -296,6 +298,7 @@ function mergeInput(deps: PageDeps, keep: ArtRow, other: ArtRow): MergeInput & {
   const bk = blockKeysOf(deps, base).keys;
   const at = new Map(bk.map((k, i) => [k, i]));
   return {
+    baseId: base.artifact_version_id,
     base: originalBytes(deps, base),
     incoming: originalBytes(deps, other),
     current: originalBytes(deps, keep),
@@ -312,11 +315,14 @@ function mergeInput(deps: PageDeps, keep: ArtRow, other: ArtRow): MergeInput & {
  * 两版能不能合：改的不是同一段的 conflicts 为空。三个人各改了一版的，一次合一版：第二版要和合好的稿子比，
  * 先算出来的取舍对不上；合完一版，剩下的会接着提示。
  */
-export function mergePreview(deps: PageDeps, keepId: string): { other: ArtRow; plan: MergePlan; more: number }[] {
+export function mergePreview(deps: PageDeps, keepId: string): { other: ArtRow; plan: MergePlan; more: number; baseId: string }[] {
   const keep = artOf(deps, keepId);
   if (!keep) throw new DomainError("not_found", "找不到这份成果", 404);
   const rivals = rivalsOf(deps, keep);
-  return rivals.slice(0, 1).map((other) => ({ other, plan: planImport(mergeInput(deps, keep, other)), more: rivals.length - 1 }));
+  return rivals.slice(0, 1).map((other) => {
+    const i = mergeInput(deps, keep, other);
+    return { other, plan: planImport(i), more: rivals.length - 1, baseId: i.baseId };
+  });
 }
 
 function rivalsOf(deps: PageDeps, keep: ArtRow): ArtRow[] {
@@ -329,17 +335,21 @@ function rivalsOf(deps: PageDeps, keep: ArtRow): ArtRow[] {
 
 /** 以 keep 为准，把另一版的改动叠上来，作为同事的待处理修改。调用方在事务里。 */
 export function mergeVersions(deps: PageDeps, keepId: string, userId: string, choices: ReadonlyMap<string, ConflictChoice>, otherId: string | null = null): { art: ArtRow; todo: LookItem[]; merged: number } {
+  assertWritten(deps, mustArt(deps, keepId));
   commitDraft(deps, keepId, userId);
   let keep = artOf(deps, keepId)!;
   // 自己的工作副本刚合成版本的，以新版本为准
-  const child = lineageVersions(deps, keep).findLast((v) => v.baseline_id === keepId && v.created_by === userId);
+  const child = lineageVersions(deps, keep).findLast((v) => v.baseline_id === keepId && v.created_by === userId && !!parseManifest({ manifest: v.manifest }).saved_by);
   if (child) keep = artOf(deps, child.artifact_version_id)!;
   const other = rivalsOf(deps, keep).find((v) => otherId === null || v.artifact_version_id === otherId);
   if (!other) throw new DomainError("conflict", "这一版刚刚有人处理过了，请刷新后再看", 409);
   const i = mergeInput(deps, keep, other);
-  const r = applyImport(i, choices);
+  const writer = authorNameFor(deps, keep, null, projectDocx(originalBytes(deps, keep)), userId);
+  const wrote = [...choices.values()].flatMap((c) => (c.take === "text" ? [c.text] : []));
+  const r = applyImport({ ...i, writer }, choices);
+  if (wrote.length > 0) deps.learn?.(keep.matter_id, wrote);
   const todo = r.todo;
-  const made = registerMerged(deps, { cur: keep, bytes: r.docx, userId, authors: { ...authorsOf(keep, null), ...i.users }, extra: { over: [other.artifact_version_id] }, tool: "draft.merge" });
+  const made = registerMerged(deps, { cur: keep, bytes: r.docx, userId, authors: { ...authorsOf(keep, null), ...i.users, ...(wrote.length > 0 ? { [writer]: userId } : {}) }, extra: { over: [other.artifact_version_id] }, tool: "draft.merge" });
   for (const t of todo) addRequest(deps, made.art, { userId, blocks: [], text: `合并时没能写进来，请手工处理（${t.where}）：${t.before ? `“${t.before}”` : "（原来没有）"}改为${t.after ? `“${t.after}”` : "（删除）"}`, source: "member" });
   return { art: made.art, todo, merged: r.plan.changes };
 }

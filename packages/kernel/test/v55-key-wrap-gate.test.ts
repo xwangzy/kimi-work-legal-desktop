@@ -36,12 +36,12 @@ test("静态检查：包给本机、包给恢复托管的调用文件逐个登�
   const use = (fn: string) => files.filter((f) => f.rel !== "packages/kernel/src/key-wrap.ts" && new RegExp(`(?<!\\w)${fn}\\(`).test(f.code)).map((f) => f.rel).sort();
   assert.deepEqual(use("wrapForSelf"), ["packages/kernel/src/api/handlers/account.ts", "packages/kernel/src/api/handlers/matters.ts", "packages/kernel/src/devices.ts", "packages/kernel/src/ws-keys.ts"]);
   assert.deepEqual(use("wrapForEscrow"), ["packages/kernel/src/api/handlers/account.ts", "packages/kernel/src/api/handlers/matters.ts", "packages/kernel/src/member-log.ts", "packages/kernel/src/services/escrow-api.ts"]);
-  assert.deepEqual(use("wrapForMembers"), ["packages/kernel/src/api/handlers/account.ts", "packages/kernel/src/api/handlers/matters.ts", "packages/kernel/src/api/index.ts", "packages/kernel/src/member-log.ts"]);
+  assert.deepEqual(use("wrapForMembers"), ["packages/kernel/src/api/handlers/account.ts", "packages/kernel/src/api/handlers/matters.ts", "packages/kernel/src/api/parts/team.ts", "packages/kernel/src/member-log.ts"]);
 });
 
 test("静态检查：设备目录表只由目录摄取、公钥变更确认与本机自己那一行写", () => {
   const use = files.filter((f) => f.rel !== "packages/kernel/src/device-directory.ts" && /(INSERT[^`]*INTO|UPDATE|DELETE FROM) device_directory\b/.test(f.code)).map((f) => f.rel);
   assert.deepEqual(use, []);
   assert.deepEqual(files.filter((f) => f.rel !== "packages/kernel/src/device-directory.ts" && /upsertDirectoryDevice\(/.test(f.code)).map((f) => f.rel), ["packages/kernel/src/control-plane/governance.ts"]);
-  assert.deepEqual(files.filter((f) => f.rel !== "packages/kernel/src/device-directory.ts" && /recordOwnDevice\(/.test(f.code)).map((f) => f.rel), ["packages/kernel/src/index.ts"]);
+  assert.deepEqual(files.filter((f) => f.rel !== "packages/kernel/src/device-directory.ts" && /recordOwnDevice\(/.test(f.code)).map((f) => f.rel), ["packages/kernel/src/boot/open-workspace.ts"]);
 });

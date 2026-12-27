@@ -14,7 +14,7 @@
  *
  * 纯函数；表格与目录三条由程序直接认定，其余交复核人判断。
  */
-import type { AmountDoc } from "./amount-check.ts";
+import { textsOf, type AmountDoc } from "./amount-check.ts";
 import type { CrossIssue } from "./cross-deliverable-check.ts";
 import { CHECKLIST, typedName } from "./doc-type.ts";
 
@@ -230,6 +230,18 @@ export function checkFilingForm(docs: readonly AmountDoc[]): CrossIssue[] {
 
   // ── 目录里有、正文没引过的证据
   const catalog = docs.find((d) => d.kind === "xlsx" && /证据(?:目录|清单)/.test(typedName(d)));
+  // 目录重排以后，别处写的“证据目录第1至8、10至14项”还是旧编号（V56 新案 h3）
+  const last = Math.max(0, ...(catalog?.rows ?? []).flatMap((r) => {
+    const i = (r.columns ?? []).findIndex((c) => /^(?:证据编号|编号|序号)$/.test(String(c ?? "").trim()));
+    const m = i < 0 ? null : /^(?:证据)?\s*([一二三四五六七八九十]{1,3}|\d{1,3})$/.exec(String(r.cells[i] ?? "").trim());
+    return m ? [numOf(m[1]!)] : [];
+  }));
+  if (catalog && last > 0)
+    for (const d of docs) {
+      const texts = d.kind === "xlsx" ? (d.rows ?? []).map((r) => ({ where: r.where, text: r.cells.map((c) => String(c ?? "")).join("；") })) : (d.paragraphs ?? []);
+      const at = texts.find((p) => [...p.text.matchAll(/证据(?:目录|清单)[》]?\s*第\s*([\d、，至到—~～\-\s第]{1,40})\s*(?:项|号|份)/g)].some((m) => (m[1]!.match(/\d{1,3}/g) ?? []).some((n) => Number(n) > last)));
+      if (at) out.push({ key: `catalog-range|${d.filename}`, filename: d.filename, where: at.where, text: at.text.slice(0, 120), problem: `这里写的证据目录项号超出了目录：目录现在只到第 ${last} 项，编号重排以后没有跟着改。`, fix: "照现在的证据目录逐项改成新编号；说的是哪几份证据，写上名称，不只写项号。", must: true, regress: true });
+    }
   const main = filings.find((d) => !/代理/.test(typedName(d)));
   if (catalog && main) {
     const cited = citedNumbers((main.paragraphs ?? []).map((p) => p.text).join("\n"));
@@ -244,7 +256,7 @@ export function checkFilingForm(docs: readonly AmountDoc[]): CrossIssue[] {
         if (m && !cited.has(numOf(m[1]!))) lost.push(`${String(r.cells[i])}（${String(r.cells[nm] ?? "").slice(0, 24)}）`);
       }
       if (lost.length > 0)
-        out.push({ key: `evidence-unused|${catalog.filename}`, filename: catalog.filename, where: "证据目录", text: lost.join("、").slice(0, 160), problem: `目录列了、文书正文从没引过的证据：${lost.slice(0, 6).join("、")}。`, fix: "能证明正文某句事实的，在那一句后面注上编号；正文用不上的，从目录删掉并顺排编号。", must: true, judge: true });
+        out.push({ key: `evidence-unused|${catalog.filename}`, filename: catalog.filename, where: "证据目录", text: lost.join("、").slice(0, 160), problem: `目录列了、文书正文从没引过的证据：${lost.slice(0, 6).join("、")}。`, fix: "能证明正文某句事实的，在那一句后面注上编号；证明金额、数量、单价怎么来的（采购合同、发票、付款凭证）不删，正文写到这个数的地方补上编号；其余正文用不上的，从目录删掉并顺排编号。", must: true, judge: true });
     }
   }
 
@@ -334,8 +346,7 @@ export function checkOwnWords(docs: readonly AmountDoc[], materials: readonly { 
   }
   // 仲裁答辩书自己有一条更细的（labor-repeal），这里不重复
   if (outs.some((d) => /仲裁答辩/.test(typedName(d)))) return out;
-  const text = (d: AmountDoc): { where: string; text: string }[] => [...(d.paragraphs ?? []), ...(d.rows ?? []).map((r) => ({ where: r.where, text: r.cells.map((c) => String(c ?? "")).join("；") }))];
-  const all = outs.flatMap((d) => text(d).map((x) => x.text)).join("\n");
+  const all = outs.flatMap((d) => textsOf(d).map((x) => x.text)).join("\n");
   const seen = new Set<string>();
   for (const m of materials)
     for (const r of repealedRulesIn(m.content)) {
@@ -344,7 +355,7 @@ export function checkOwnWords(docs: readonly AmountDoc[], materials: readonly { 
       if (!year || seen.has(`${r.title}${year}`)) continue;
       seen.add(`${r.title}${year}`);
       const used = new RegExp(`${year}\\s*(?:年)?版|[（(][^）)]{0,6}${year}[^）)]{0,6}[）)]`);
-      const at = outs.filter((d) => d.kind === "docx").flatMap((d) => text(d).map((x) => ({ ...x, d }))).find((x) => used.test(x.text) && /手册|制度|办法|规定|规程|章程|细则/.test(x.text));
+      const at = outs.filter((d) => d.kind === "docx").flatMap((d) => textsOf(d).map((x) => ({ ...x, d }))).find((x) => used.test(x.text) && /手册|制度|办法|规定|规程|章程|细则/.test(x.text));
       if (!at || new RegExp(`${year}[^。\\n]{0,60}(?:废止|失效|取代|替代)|(?:废止|取代|替代)[^。\\n]{0,40}${year}`).test(all)) continue;
       out.push({
         key: `rule-repealed|${at.d.filename}|${year}`,

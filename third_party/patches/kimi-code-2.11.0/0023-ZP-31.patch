@@ -1,0 +1,132 @@
+ZP-31 打开会话时按当前工具重算工具清单
+
+diff --git a/packages/agent-core-v2/src/agent/loop/loop.ts b/packages/agent-core-v2/src/agent/loop/loop.ts
+index 8d773dca0f427fa421b6af0adfb5813a24d30b86..30b6bf46645ef34ad5972ea191bf696341bce9dc 100644
+--- a/packages/agent-core-v2/src/agent/loop/loop.ts
++++ b/packages/agent-core-v2/src/agent/loop/loop.ts
+@@ -247,6 +247,9 @@ export interface IAgentLoopService extends EffectiveProfileReader {
+ 
+   settledTools(): readonly Tool[] | undefined;
+ 
++  /** ZP-31：会话清单里缺了这几个工具（工具服务断开时定下的清单）就重立一份；空闲时才做。返回是否重立了。 */
++  refreshTools(expected: readonly string[]): Promise<boolean>;
++
+   bindingSnapshot(): ProfileBindingSnapshot;
+ 
+   setProfile(profile: ProfileBindingSnapshot): Promise<void>;
+diff --git a/packages/agent-core-v2/src/agent/loop/loopService.ts b/packages/agent-core-v2/src/agent/loop/loopService.ts
+index 733db6b184b90c8cb169a044e6933f79ae595013..793fcfdbdcef7457390f8789458abd6042bad986 100644
+--- a/packages/agent-core-v2/src/agent/loop/loopService.ts
++++ b/packages/agent-core-v2/src/agent/loop/loopService.ts
+@@ -421,6 +421,19 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
+     return this.loop.state.profile.tools;
+   }
+ 
++  async refreshTools(expected: readonly string[]): Promise<boolean> {
++    await this.ready();
++    const names = new Set(this.baselineTools().map((tool) => tool.name));
++    if (expected.every((name) => names.has(name)) || this.loop.state.status !== 'idle') return false;
++    await this.toolSelect.rebaseline();
++    if (this.loop.state.status !== 'idle') return false;
++    this.loop.seedProfile({
++      ...this.loop.state.profile,
++      tools: [...this.activeToolDescriptions()],
++    });
++    return true;
++  }
++
+   private activeToolDescriptions(): readonly Tool[] {
+     return this.instantiation.invokeFunction((accessor) => accessor.get(IAgentToolActivationService).activeToolDescriptions());
+   }
+@@ -686,7 +699,9 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
+       if (this.disposing) return;
+       const loop = this.loop;
+       const initialTools = this.seed.current?.initialTools;
+-      const tools = initialTools ?? loop.state.profile.tools ?? this.activeToolDescriptions();
++      // ZP-31：重新打开的会话先核对一遍当前工具（是否重立基线见 toolSelectService），再取清单，不用会话日志里的那份
++      if (loop.state.profile.tools !== undefined) await this.toolSelect.prepareCatalog();
++      const tools = initialTools ?? this.activeToolDescriptions();
+       if (this.disposing) return;
+       this.released = true;
+       this.syncRequester();
+diff --git a/packages/agent-core-v2/src/features/toolSelect/toolSelect.ts b/packages/agent-core-v2/src/features/toolSelect/toolSelect.ts
+index 05659657551dbc7950afabb18c78b128a7d9958c..3a4971219b157a2e3f5b3185e5600aad80284b5f 100644
+--- a/packages/agent-core-v2/src/features/toolSelect/toolSelect.ts
++++ b/packages/agent-core-v2/src/features/toolSelect/toolSelect.ts
+@@ -58,6 +58,9 @@ export interface IAgentToolSelectService {
+ 
+   prepareCatalog(signal?: AbortSignal): Promise<void>;
+ 
++  /** ZP-31：工具服务断开后又连上，按当前登记的工具重立清单。 */
++  rebaseline(): Promise<void>;
++
+   defaultTools(disclosure?: boolean): readonly Tool[];
+ 
+   requestTools(
+diff --git a/packages/agent-core-v2/src/features/toolSelect/toolSelectOps.ts b/packages/agent-core-v2/src/features/toolSelect/toolSelectOps.ts
+index 43836742f417df72a8a2a1341299bf0685a55312..543f5634149d03e36ac134eaf451f6697d0d16c5 100644
+--- a/packages/agent-core-v2/src/features/toolSelect/toolSelectOps.ts
++++ b/packages/agent-core-v2/src/features/toolSelect/toolSelectOps.ts
+@@ -84,7 +84,8 @@ export const toolSelectKey = defineState('toolSelect', (): ToolSelectModelState
+   changes: [],
+ })).replayable({ schema: z.custom<ToolSelectModelState>() })
+   .on(ToolSelectInitialized, (s, e) => {
+-    if (s.initial !== undefined) return;
++    // ZP-31：重新打开会话时可以再立一次基线，以最后一次为准
++    s.changes = [];
+     s.initial = e.tools.map((tool) => ({ ...tool }));
+     s.current = e.tools.map((tool) => ({ ...tool }));
+   })
+diff --git a/packages/agent-core-v2/src/features/toolSelect/toolSelectService.ts b/packages/agent-core-v2/src/features/toolSelect/toolSelectService.ts
+index 9d31f833bcf67c2e673cc51af646ca4ee3079a41..13ca23388bd79dc471637400285722c64849190e 100644
+--- a/packages/agent-core-v2/src/features/toolSelect/toolSelectService.ts
++++ b/packages/agent-core-v2/src/features/toolSelect/toolSelectService.ts
+@@ -73,6 +73,7 @@ export class AgentToolSelectService extends Service implements IAgentToolSelectS
+   private reconcileTail: Promise<void> = Promise.resolve();
+   private readonly notifiedUpdates = new Map<string, string>();
+   private pendingInitialization: readonly ToolSelectTool[] | undefined;
++  private openedWithCurrentTools = false;
+   private projectedAnnouncements: readonly ContextMessage[] = [];
+   private projectedHistoryRevision = -1;
+ 
+@@ -143,6 +144,11 @@ export class AgentToolSelectService extends Service implements IAgentToolSelectS
+     await this.reconcileForRequest(signal, false);
+   }
+ 
++  async rebaseline(): Promise<void> {
++    this.openedWithCurrentTools = false;
++    await this.prepareCatalog();
++  }
++
+   private async reconcileForRequest(signal: AbortSignal | undefined, publishInitialization: boolean): Promise<void> {
+     const work = this.reconcileTail.then(async () => {
+       await this.awaitInitialMcp(signal);
+@@ -419,11 +425,27 @@ export class AgentToolSelectService extends Service implements IAgentToolSelectS
+     );
+   }
+ 
++  /**
++   * ZP-31：会话重新打开后，工具以当前登记的为准，不沿用会话日志里的旧清单——客户端升级会增减法律工具、改入参，
++   * 律师隔几天追问旧事项时必须看到现在的这一份。代价是工具变了的那一次提示词缓存失效。
++   * MCP 服务没连上时保留旧清单：那只说明暂时用不了，不说明工具撤了。
++   */
++  private toolsChangedSinceLastOpen(state: ToolSelectModelState, live: readonly ToolSelectTool[]): boolean {
++    if (this.mcpHandle.connectionManager.list().some((entry) => entry.status !== 'connected' && entry.status !== 'disabled')) {
++      return false;
++    }
++    const signature = (tools: readonly ToolSelectTool[]) =>
++      JSON.stringify(tools.map((tool) => [toolSelectSchemaSignature(tool), tool.source, tool.disclosure ?? null]));
++    return signature(state.current) !== signature(live);
++  }
++
+   private async reconcile(signal: AbortSignal | undefined, publishInitialization: boolean): Promise<void> {
+     signal?.throwIfAborted();
+     const state = this.modelState();
+     const live = this.liveTools('initial');
+-    if (state.initial === undefined) {
++    const reopened = !this.openedWithCurrentTools && this.toolsChangedSinceLastOpen(state, live);
++    this.openedWithCurrentTools = true;
++    if (state.initial === undefined || reopened) {
+       const tools = this.activeTools('initial');
+       if (publishInitialization) {
+         await this.dispatcher.dispatch(

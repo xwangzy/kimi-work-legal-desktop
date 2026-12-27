@@ -62,9 +62,11 @@ function contentTypeOf(file) {
 }
 
 /** 须在 app ready 之前调用（Chromium 启动时登记协议特权）。 */
-function registerAppScheme(protocol) {
+function registerAppScheme(protocol, more = []) {
   protocol.registerSchemesAsPrivileged([
     { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, codeCache: true } },
+    // 协议特权只能登记一次：其余自有协议（文书编辑器）一并登记，同样是标准、安全的协议
+    ...more.map((scheme) => ({ scheme, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, codeCache: true } })),
   ]);
 }
 

@@ -62,6 +62,8 @@ export interface MaterialPickerProps {
   autoSelect?: boolean;
   /** 紧凑：清单矮一些、添加区只留一行（弹层与追问里用）。 */
   compact?: boolean;
+  /** 下面就有材料表：添加成功的只报一句份数，没成功的、要留意的才逐条列 */
+  brief?: boolean;
   showList?: boolean;
   disabled?: boolean;
   /** 清单下方的一句说明（例如勾选范围）。 */
@@ -215,7 +217,7 @@ export function MaterialPicker(p: MaterialPickerProps) {
             const body = (
               <>
                 <span className="mp-ico" aria-hidden="true"><FileTypeIcon filename={d.filename} /></span>
-                <span className="mp-name" title={d.rel_path ?? d.filename}>{d.filename}</span>
+                <span className="mp-filename" title={d.rel_path ?? d.filename}>{d.filename}</span>
               </>
             );
             return (
@@ -291,7 +293,7 @@ export function MaterialPicker(p: MaterialPickerProps) {
       )}
       {outcomes.length > 0 && (
         <ul className="mp-results" aria-live="polite">
-          {outcomes.length > 12 && (
+          {(outcomes.length > 12 || p.brief) && (
             <li className="mp-sum">
               {(() => {
                 const ok = outcomes.filter((o) => o.ok && !o.duplicate).length;
@@ -301,7 +303,7 @@ export function MaterialPicker(p: MaterialPickerProps) {
               })()}
             </li>
           )}
-          {(outcomes.length > 12 ? [...outcomes.filter((o) => !o.ok).slice(0, 40), ...outcomes.filter((o) => o.ok).slice(-5)] : outcomes).map((o, i) => (
+          {(p.brief ? outcomes.filter((o) => !o.ok || !!o.result?.marking_notice).slice(0, 40) : outcomes.length > 12 ? [...outcomes.filter((o) => !o.ok).slice(0, 40), ...outcomes.filter((o) => o.ok).slice(-5)] : outcomes).map((o, i) => (
             <li key={`${o.name}-${i}`} className={o.ok ? (o.duplicate ? "mp-dup" : "mp-ok") : "mp-fail"}>
               {o.ok ? `${o.name}：${o.text}` : o.text}
             </li>

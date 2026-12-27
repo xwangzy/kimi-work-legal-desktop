@@ -86,6 +86,12 @@ export function screenSearchQuery(query: string, ctx: SearchContext): SearchVerd
   const partyHits = ctx.tokenizer.findParties(sent);
   const tokenized = ctx.tokenizer.tokenize(sent);
   const personHits = tokenized.entries.filter((e) => e.category === "person").map((e) => e.value);
+  // 别的事项的公司全名（V56，D-578）：和人名一样不能出去；一律改成“某公司”，不给“按原文放行”的选择。只看全名，“平安”这类两三个字的简称不管
+  const foreign = tokenized.entries.filter((e) => e.category === "org" && e.source === "other_matter" && e.value.length >= 4).map((e) => e.value);
+  if (foreign.length > 0) {
+    for (const v of foreign) sent = sent.split(v).join("某公司");
+    changes.push(`去除其他事项的公司名称 ${foreign.length} 处`);
+  }
   const entityHit = partyHits.length > 0 || personHits.length > 0 || tokenEntities > 0;
   // 原文放行（律师确认，L2）：只保留明文书写的机构名称；自然人一律“某人”（代号在第 1 步已泛化，标识符在第 2 步已去除）
   const originalOk = entityHit && ctx.confirmed === "original" && ctx.dataLevel === "L2";

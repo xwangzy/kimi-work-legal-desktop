@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createDocx, createXlsx, editBlockText, deleteBlock, insertBlocksAfter, extractParagraphs, keyedProjection, markExternal, markInternal, projectDocx, readAigc, readBaseline, readCreatedXlsx, readZipEntries, redlineBetween, resolveWhere, sanitizeDocx, shiftFormula, INTERNAL_MARK, EXTERNAL_VISIBLE_MARK } from "../src/index.ts";
+import { createHash } from "node:crypto";
+import { alignItemsOf, childBlockKeys, createDocx, createXlsx, editBlockText, deleteBlock, insertBlocksAfter, extractParagraphs, markExternal, markInternal, projectDocx, readAigc, readBaseline, readCreatedXlsx, readZipEntries, redlineBetween, resolveWhere, rootBlockKeys, sanitizeDocx, shiftFormula, INTERNAL_MARK, EXTERNAL_VISIBLE_MARK } from "../src/index.ts";
 
 const A = () =>
   createDocx("协议书", [
@@ -54,15 +55,22 @@ test("比较生成：有修订痕迹的拒绝；没有差别的不产生修订",
   assert.deepEqual(redlineBetween(a, a, { author: "甲" }).stats, { modified: 0, added: 0, deleted: 0 });
 });
 
+type Keyed = { items: ReturnType<typeof alignItemsOf>; keys: string[] };
+const keyed = (docx: Buffer, parent?: Keyed): Keyed => {
+  const items = alignItemsOf(projectDocx(docx));
+  const sha = createHash("sha256").update(docx).digest("hex");
+  return { items, keys: parent ? childBlockKeys(parent, { items, fileSha: sha }) : rootBlockKeys(sha, items.length) };
+};
+
 test("段落键：改字、加段、删段之后其余段落的键不变；重建得到同样的键", () => {
   const a = A();
-  const k0 = keyedProjection(a);
+  const k0 = keyed(a);
   const i = idx(a, "总价");
   const b = insertBlocksAfter(editBlockText(a, i, "总价为人民币180万元，签约后十五日内付清。", { author: "AI" }), idx(a, "交货地点"), ["新的一段。"], { author: "AI" });
-  const k1 = keyedProjection(b, k0);
+  const k1 = keyed(b, k0);
   assert.equal(k1.keys[i + 1], k0.keys[i]);
   assert.equal(k1.keys.filter((k) => !k0.keys.includes(k)).length, 1);
-  assert.deepEqual(keyedProjection(b, k0).keys, k1.keys);
+  assert.deepEqual(keyed(b, k0).keys, k1.keys);
   assert.equal(new Set(k1.keys).size, k1.keys.length);
 });
 

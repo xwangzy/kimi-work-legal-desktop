@@ -177,7 +177,7 @@ function createEscrowTool({ electron, parent, exiting = () => false, onStepFaile
         show: false,
         minimizable: true,
         fullscreenable: false,
-        backgroundColor: dark ? "#141312" : "#fbfaf9",
+        backgroundColor: dark ? "#0d0d0d" : "#f9fbfc",
         webPreferences: { session: toolSession(), preload: path.join(__dirname, "escrow-preload.cjs"), sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInWorker: false, spellcheck: false, devTools: false },
       });
       win.removeMenu?.();

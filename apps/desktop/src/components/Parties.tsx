@@ -21,6 +21,7 @@ interface PartyView {
 export function PartiesPanel({ matterId, onChanged, readOnly = false }: { matterId: string; onChanged?: () => void; readOnly?: boolean }) {
   const [parties, setParties] = useState<PartyView[] | null>(null);
   const [fullPseudonym, setFullPseudonym] = useState(false);
+  const [seen, setSeen] = useState<string[]>([]);
   const [draft, setDraft] = useState({ name: "", kind: "person" as "person" | "org", aliases: "" });
   const [err, setErr] = useState("");
   const load = useCallback(() => {
@@ -29,6 +30,7 @@ export function PartiesPanel({ matterId, onChanged, readOnly = false }: { matter
       .then((r: any) => {
         setParties(r.parties as PartyView[]);
         setFullPseudonym(!!r.full_pseudonym);
+        setSeen(Array.isArray(r.recognized) ? r.recognized : []);
       })
       .catch((e) => setErr(e.message));
   }, [matterId]);
@@ -52,7 +54,13 @@ export function PartiesPanel({ matterId, onChanged, readOnly = false }: { matter
         没识别出来的姓名会按原文发出——请核对名单，尤其是敏感事项。
       </p>
       {err && <div className="banner banner-red">{err}</div>}
-      <table className="data">
+      {seen.length > 0 && (
+        <p>
+          不在下面名单里、但已经从材料里认出来的 {seen.length} 个人名，发出前一样会换成代号：{seen.slice(0, 40).join("、")}{seen.length > 40 ? "……" : ""}。
+        </p>
+      )}
+      {parties?.length === 0 && <p className="muted">{seen.length === 0 ? "名单还是空的，材料里也还没有认出人名。" : "还没有你自己登记的当事人；要给上面的人加别名，在下面登记。"}客户、相对方填了会自动列进来，其他人可以在下面加。</p>}
+      <table className="data" hidden={parties?.length === 0}>
         <thead><tr><th>名称</th><th>类型</th><th>别名</th><th>AI 发现的别名（待你确认）</th><th>自动生成的简称</th><th>已停用</th><th /></tr></thead>
         <tbody>
           {(parties ?? []).map((p) => (
@@ -97,7 +105,7 @@ export function PartiesPanel({ matterId, onChanged, readOnly = false }: { matter
       <div className="party-add">
         <input placeholder="名称（关联方、证人、员工等）" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
         <Select aria-label="类型" value={draft.kind} onChange={(v) => setDraft({ ...draft, kind: v as "person" | "org" })} options={[{ value: "person", label: "自然人" }, { value: "org", label: "机构" }]} />
-        <input placeholder="别名（顿号分隔，可空）" value={draft.aliases} onChange={(e) => setDraft({ ...draft, aliases: e.target.value })} />
+        <input placeholder="别名（顿号分隔，可选）" value={draft.aliases} onChange={(e) => setDraft({ ...draft, aliases: e.target.value })} />
         <button
           className="btn-ghost"
           disabled={draft.name.trim().length < 2}
@@ -108,7 +116,7 @@ export function PartiesPanel({ matterId, onChanged, readOnly = false }: { matter
             })
           }
         >
-          加入词典
+          加进名单
         </button>
       </div>
     </fieldset>

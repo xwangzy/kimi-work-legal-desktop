@@ -2,16 +2,20 @@
  * 桌面客户端外壳（v9 第 03 篇 §4：Kimi Work 版式——左侧栏 + 主区；任务执行态为 侧栏 | 对话 | 预览 三栏）。
  * 路由用 hash（渲染进程不导航到任何外部地址）。
  */
+import { noteStartOrigin } from "./lib/start-origin.ts";
 import { useEffect, useRef, useState } from "react";
 import { isModKey } from "./lib/platform.ts";
 import { timeTarget, useWorkTime } from "./lib/work-timer.ts";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
+import { notifyDataChanged } from "./lib/events.ts";
 import { account, api, members, onKernelEvent, recovery, updates, type UpdateStatus } from "./api.ts";
 import { ACCOUNT_CHANGED } from "./components/AccountPanel.tsx";
 import { workspaceLockReason } from "./lib/account.ts";
+import { forgetComposer } from "./components/Composer.tsx";
 import { Home } from "./pages/Home.tsx";
 import { MattersPage } from "./pages/Matters.tsx";
+import { TasksPage, type TasksTab } from "./pages/Tasks.tsx";
 import { MatterPage } from "./pages/Matter.tsx";
 import { RunView } from "./pages/RunView.tsx";
 import { DocPage } from "./pages/Doc.tsx";
@@ -22,12 +26,19 @@ import { ExternalExportPage } from "./pages/ExternalExport.tsx";
 import { bootRetryDelay } from "./lib/boot-gate.ts";
 import { localDay, recoveryReminder, reminderSnoozed } from "./lib/recovery-reminder.ts";
 import { DeliverablesPage } from "./pages/Deliverables.tsx";
+import { DatabasesPage } from "./pages/Databases.tsx";
 import { MethodsPage } from "./pages/Methods.tsx";
+import { FeedbackPage } from "./pages/Feedback.tsx";
 import { LearnedPage } from "./pages/Learned.tsx";
 import { LibraryPage } from "./pages/Library.tsx";
+import { KbPage, type KbAt } from "./pages/Kb.tsx";
+import { KbSaveHost } from "./components/KbSave.tsx";
+import { ToastHost } from "./components/Toast.tsx";
 import { ConnectionsPage } from "./pages/Connections.tsx";
 import { ChatPage } from "./pages/Chat.tsx";
-import { OfficePage, isOfficeMode } from "./pages/Office.tsx";
+import { OfficePage } from "./pages/Office.tsx";
+import { isOfficeMode } from "./lib/office-modes.ts";
+import { AREAS, type Area } from "./lib/method-catalog.ts";
 import type { OfficeMode } from "./api.ts";
 import { RemindersPage } from "./pages/Reminders.tsx";
 import { ActivatePage, JoinFirmCheck } from "./pages/Activate.tsx";
@@ -38,6 +49,8 @@ import { updateBannerView } from "./lib/update-banner.ts";
 import { SearchPalette } from "./components/SearchPalette.tsx";
 import { AskHost } from "./components/AskHost.tsx";
 import { fmtDate } from "./lib/labels.ts";
+import { UnsavedEditors } from "./components/OfficeEditor.tsx";
+import { QueueRunner } from "./components/AskQueue.tsx";
 import { OnboardingHost } from "./components/GuideCoach.tsx";
 import { ShareRelayRenewPrompt } from "./components/ShareRelayRow.tsx";
 import { FirmRootHomeNotice } from "./components/FirmRootBackup.tsx";
@@ -76,7 +89,7 @@ export function consumeNewMatterRequest(): boolean {
   newMatterRequested = false;
   return r;
 }
-/** ⌘ / Ctrl + K（Kimi Work 同款“新建任务”）：首页收到后把光标放进任务输入框。 */
+/** ⌘ / Ctrl + N（原厂同款“新建”）：首页收到后把光标放进任务输入框。 */
 export const FOCUS_COMPOSER = "kwl:focus-composer";
 
 /** “明天提醒”记在这台电脑的本地偏好（v9.4）。 */
@@ -90,17 +103,18 @@ function readSnooze(): string | null {
   }
 }
 
-/** 设置页的标签（V16 IA-1；第 47 批加“套餐与用量”，对应 Kimi 设置里的“订阅 · 我的额度”）：律师版六页 + 管理员“管理”。 */
-export type SettingsTab = "general" | "writing" | "account" | "team" | "usage" | "databases" | "backup" | "visibility" | "admin";
+/** 设置的各页；名称与分组见 lib/settings-nav.ts。 */
+export type SettingsTab = "general" | "writing" | "account" | "team" | "usage" | "databases" | "authorization" | "backup" | "support" | "visibility" | "admin";
+const SETTINGS_TABS: readonly string[] = ["general", "writing", "account", "team", "usage", "databases", "authorization", "backup", "support", "visibility", "admin"] satisfies SettingsTab[];
 
 /**
  * 设置子路径 → 标签（纯函数）。旧地址继续可用（V16）：device（原“本机与安全”）→ 备份与安全，
- * sources / data（原“资料来源”，已并入数据去向页底）→ 数据去向，policy → 管理；认不出的回到通用。
+ * sources / data（原“资料来源”）→ 专业数据库（V56 起这台电脑能用的资料列在那里），policy → 管理；认不出的回到通用。
  */
 export function settingsTabOf(a: string | undefined): SettingsTab {
-  if (a === "general" || a === "writing" || a === "account" || a === "team" || a === "usage" || a === "databases" || a === "backup" || a === "visibility" || a === "admin") return a;
+  if (a && SETTINGS_TABS.includes(a)) return a as SettingsTab;
   if (a === "device") return "backup";
-  if (a === "sources" || a === "data") return "visibility";
+  if (a === "sources" || a === "data") return "databases";
   if (a === "policy") return "admin";
   if (a === "prodb" || a === "plugins") return "databases";
   return "general";
@@ -109,16 +123,19 @@ export function settingsTabOf(a: string | undefined): SettingsTab {
 export type Route =
   | { page: "home"; matterId?: string; startScenario?: string }
   | { page: "matters" }
+  | { page: "tasks"; tab?: TasksTab }
   | { page: "matter"; matterId: string; tab?: string; sub?: string }
-  | { page: "run"; runId: string; matterId: string }
-  | { page: "review"; artifactId: string }
+  | { page: "run"; runId: string; matterId: string; /** 打开就看这一份 */ file?: string }
+  | { page: "review"; artifactId: string; edit?: true }
   | { page: "doc"; target: DocTarget }
   | { page: "signoff"; artifactId: string }
   | { page: "export"; artifactId: string }
   | { page: "deliverables" }
-  | { page: "methods"; source?: "mine" | "team" | "firm" }
+  | { page: "methods"; source?: "mine" | "team" | "firm"; area?: Area }
+  | { page: "databases"; matterId?: string; jobId?: string }
   | { page: "learned"; sub?: string }
   | { page: "library"; libraryId?: string }
+  | { page: "kb"; at: KbAt }
   | { page: "reminders"; newForMatter?: string }
   | { page: "connections"; tab: SettingsTab }
   | { page: "chat"; conversationId?: string }
@@ -137,13 +154,16 @@ export function parseHash(hash: string): Route {
       return a ? (b ? { page: "home", startScenario: a, matterId: b } : { page: "home", startScenario: a }) : { page: "home" };
     case "matters":
       return { page: "matters" };
+    // #/tasks/todo（等我处理）、/all（全部任务）、/timed（定时）
+    case "tasks":
+      return a === "todo" || a === "all" || a === "timed" ? { page: "tasks", tab: a } : { page: "tasks" };
     case "matter":
       // #/matter/<事项>/<页签>/<那一项>：首页、期限、签发页直接跳到争点的某一项、期限的某一次送达
       return a ? { page: "matter", matterId: a, ...(b ? { tab: b } : {}), ...(c ? { sub: c } : {}) } : { page: "matters" };
     case "run":
-      return a && b ? { page: "run", runId: a, matterId: b } : { page: "home" };
+      return a && b ? { page: "run", runId: a, matterId: b, ...(c ? { file: c } : {}) } : { page: "home" };
     case "review":
-      return a ? { page: "review", artifactId: a } : { page: "deliverables" };
+      return a ? { page: "review", artifactId: a, ...(b === "edit" ? { edit: true as const } : {}) } : { page: "deliverables" };
     case "doc":
       return a ? { page: "doc", target: parseDocTarget(a) } : { page: "deliverables" };
     case "signoff":
@@ -153,12 +173,21 @@ export function parseHash(hash: string): Route {
     case "deliverables":
       return { page: "deliverables" };
     case "methods":
+      // #/methods/<分类>：首页“某类的全部方法”
+      if ((AREAS as readonly string[]).includes(a ?? "")) return { page: "methods", area: a as Area };
       return a === "mine" || a === "team" || a === "firm" ? { page: "methods", source: a } : { page: "methods" };
     // V55：#/learned、#/learned/points、#/learned/<某一条>；#/library/<知识库>
     case "learned":
       return a ? { page: "learned", sub: a } : { page: "learned" };
+    // #/databases/<事项>/<查询>：打开某一次查询的结果
+    case "databases":
+      return a && b ? { page: "databases", matterId: a, jobId: b } : a ? { page: "databases", matterId: a } : { page: "databases" };
     case "library":
       return a ? { page: "library", libraryId: a } : { page: "library" };
+    // V57：#/kb、#/kb/new、#/kb/<某一条>、#/kb/law/<法名>/<条号>
+    case "kb":
+      if (a === "law") return { page: "kb", at: b && Number(c) > 0 ? { law: b, article: Number(c) } : null };
+      return { page: "kb", at: a === "new" ? "new" : a ? { id: a } : null };
     // 独立的“看板”页已撤（V18 第 43 批）：内容与事项页“概览”相同；旧地址落到事项列表
     case "boards":
       return { page: "matters" };
@@ -166,7 +195,7 @@ export function parseHash(hash: string): Route {
       // #/reminders/new/<事项>：打开设提醒表单并选好该事项（事项头“设提醒”）
       return a === "new" && b ? { page: "reminders", newForMatter: b } : { page: "reminders" };
     case "connections":
-      // 旧链接兼容见 settingsTabOf（device → 备份与安全，sources / data → 数据去向，policy → 管理）
+      // 旧链接兼容见 settingsTabOf（device → 备份与安全，sources / data → 专业数据库，policy → 管理）
       return { page: "connections", tab: settingsTabOf(a) };
     case "chat":
       return a ? { page: "chat", conversationId: a } : { page: "chat" };
@@ -200,6 +229,7 @@ function BootWait({ since }: { since: number }) {
 }
 
 export function nav(path: string): void {
+  noteStartOrigin(path, window.location.hash);
   window.location.hash = path;
 }
 
@@ -273,19 +303,23 @@ export function App() {
       .catch(() => setReminder(null));
   }, [boot, route.page]);
   // 被停用的电脑（D-144，10-23 拍板：只提示、不自动清除）：每次启动提示一次，律师自己决定是否清除写作偏好与问答记录
-  const [revokedPersonal, setRevokedPersonal] = useState<{ writing_prefs: boolean; qa_conversations: number } | null>(null);
+  const [revokedPersonal, setRevokedPersonal] = useState<{ writing_prefs: boolean; qa_conversations: number; knowledge?: number } | null>(null);
   const [revokedNote, setRevokedNote] = useState("");
   useEffect(() => {
     if (!boot || boot.onboarding) return;
     void members
       .personalStatus()
-      .then((s) => setRevokedPersonal(s.prompt_clear ? { writing_prefs: s.writing_prefs, qa_conversations: s.qa_conversations } : null))
+      .then((s) => setRevokedPersonal(s.prompt_clear ? { writing_prefs: s.writing_prefs, qa_conversations: s.qa_conversations, ...(s.knowledge ? { knowledge: s.knowledge } : {}) } : null))
       .catch(() => setRevokedPersonal(null));
   }, [boot]);
   // 登录失效（第 44 批，主文 §2.5）：内核报 login_required 或广播 account.login_required → 第 64 批起整窗显示重新登录页（不再是顶部横幅 + 就地登录）；
   // 主进程（main.cjs）与开发桥（dev/bridge.ts）都转发这条广播；另按 30 秒查一次兜底（本机调用，不联网；广播在界面就绪前发出时也能补上），退出登录时立即刷新。
   // 首帧以启动时的 kernel.status 为准（boot.login），不会先露出工作区；“要重新登录”内核记在本机，重启后照样停在登录页
   const [login, setLogin] = useState<{ reason: string | null; email: string } | null>(null);
+  // 律师自己退出登录：输入框里没发出去的话和附件一并忘掉（登录过期的留着，登回来接着写）
+  useEffect(() => {
+    if (login && login.reason !== "session_expired") forgetComposer();
+  }, [login]);
   // 退出登录后内核不再留邮箱：记住这次打开期间最后看到的那个，就地登录时预先填好
   const lastEmail = useRef("");
   useEffect(() => {
@@ -330,7 +364,7 @@ export function App() {
   }, []);
   // 后台服务状态（主进程在内核意外退出并自动恢复时广播）：顶部横幅提示，不弹窗打断
   const [kernelNotice, setKernelNotice] = useState<{ status: string; message?: string } | null>(null);
-  // 快捷键（第 47 批对照 Kimi Work）：Ctrl / ⌘ + K = 新建任务（Chat 模式下 = 新建问答），Ctrl / ⌘ + F = 全局搜索（Z3 §8.2 #31）；
+  // 快捷键（第 47 批对照 Kimi Work）：V56 起 Ctrl / ⌘ + N = 新建任务（Chat 模式下 = 新建问答），Ctrl / ⌘ + K（或 F）= 全局搜索；
   // 侧栏顶部的搜索按钮发 kwl:search 事件
   const [searching, setSearching] = useState(false);
   // 开通向导里不响应（面板只在主界面渲染；否则在向导里按过快捷键，进主界面会自己弹出来）
@@ -344,16 +378,18 @@ export function App() {
       const mod = isModKey(e);
       if (!mod || e.shiftKey || e.altKey || onboardingRef.current) return;
       const key = e.key.toLowerCase();
-      if (key === "k") {
+      // V56（UI 评审 9、产品评审 P3-7）：与原厂 Kimi Code 默认键位一致——⌘N 新建、⌘K 搜索（keymap.ts newSession / searchSessions）；
+      // ⌘F 仍可打开搜索（老用户习惯）
+      if (key === "n") {
         e.preventDefault();
         const r = routeRef.current;
         if (r.page === "chat") return nav("/chat");
-        // 通用办公页：⌘K 回到同类型的新建
+        // 通用办公页：⌘N 回到同类型的新建
         if (r.page === "office") return nav(`/office/new/${r.mode ?? "ppt"}`);
         nav(newTaskHref("/", r));
         // 首页挂载后把光标放进输入框（已在首页时立即生效）
         setTimeout(() => window.dispatchEvent(new Event(FOCUS_COMPOSER)), 0);
-      } else if (key === "f") {
+      } else if (key === "k" || key === "f") {
         e.preventDefault();
         setSearching(true);
       }
@@ -386,6 +422,8 @@ export function App() {
       }),
     [],
   );
+  // 同事的改动同步过来了：正开着的页面（签发页、分析台、期限等）跟着更新，不用切走再回来
+  useEffect(() => onKernelEvent((m) => (m?.type === "sync.applied" ? notifyDataChanged() : undefined)), []);
   // 期限提醒的系统通知被点击：打开提醒页
   useEffect(() => onKernelEvent((m) => (m?.type === "focus.reminders" ? nav("/reminders") : undefined)), []);
   // 第 74 批 FX9（M6）：“等你复核 / 被退回”的系统通知被点击——一份时打开那份成果，几份时回首页
@@ -462,17 +500,21 @@ export function App() {
   // 第 76 批第四轮评分 9-10：账号新电脑经批准入组——先比对团队识别码再打开工作区（等批准页、本人回来取回已批准申请的登录与交接三条路同一道核对）
   if (boot.joinConfirm)
     return <JoinFirmCheck code={boot.joinConfirm.firm_check_code} firmName={boot.joinConfirm.firm_name} memberName={boot.joinConfirm.member_name} memberRole={boot.joinConfirm.member_role} onDone={() => setBoot((b) => (b ? { ...b, joinConfirm: null } : b))} />;
+  // 顶部提醒胶囊这一页显示不显示（V56 产品评审 P3-4：缺恢复包时侧栏底部不再同时写一遍）
+  const reminderShown = !!reminder && route.page !== "welcome" && !reminderSnoozed(reminder, snoozedUntil, localDay()) && (reminder.everywhere ? route.page !== "run" && route.page !== "review" && route.page !== "doc" : route.page === "home" || route.page === "matters");
   return (
     <div className="shell">
       {/* 第 64 批：无边框窗口顶部 40px 拖动条（只在桌面端显示；macOS 红绿灯、Windows 窗口控件在其中） */}
       <div className="window-drag" aria-hidden="true" />
-      <Sidebar route={route} />
+      {/* 键盘用户不用先走完侧栏；平时看不见，Tab 第一下出现 */}
+      <button className="skip-link" onClick={() => { const m = document.querySelector<HTMLElement>(".shell-main"); m?.querySelector<HTMLElement>("main :is(a[href], button, input, textarea, [contenteditable=true], [tabindex='0']):not(:disabled)")?.focus(); }}>跳到正文</button>
+      <Sidebar route={route} packageNoticeShown={reminderShown && reminder?.kind === "package"} />
       <div className="shell-main">
         {kernelNotice && <div className={`banner ${kernelNotice.status === "stopped" ? "banner-red" : "banner-orange"} kernel-banner`}>{kernelNotice.message ?? "后台服务正在恢复…"}</div>}
         {update && !updateDismissed && route.page !== "run" && route.page !== "review" && route.page !== "doc" && <UpdateBanner status={update} onDismiss={() => setUpdateDismissed(true)} />}
         {revokedPersonal && (
           <div className="banner banner-orange" role="status">
-            这台电脑已从账号移除。你在这台电脑上还有{[revokedPersonal.writing_prefs ? "写作偏好" : "", revokedPersonal.qa_conversations > 0 ? `${revokedPersonal.qa_conversations} 个问答` : ""].filter(Boolean).join("和")}，要清除吗？事项材料与成果按律所制度处理，这里不删。{" "}
+            这台电脑已从账号移除。你在这台电脑上还有{[revokedPersonal.writing_prefs ? "写作偏好" : "", revokedPersonal.qa_conversations > 0 ? `${revokedPersonal.qa_conversations} 个问答` : "", revokedPersonal.knowledge ? `${revokedPersonal.knowledge} 条知识条目` : ""].filter(Boolean).join("、")}，要清除吗？事项材料与成果按律所制度处理，这里不删。{" "}
             <button className="btn-link" onClick={() => void clearRevokedPersonal()}>
               清除我的个人数据
             </button>
@@ -494,7 +536,7 @@ export function App() {
             这台电脑是从备份恢复的（{fmtDate(boot.restoredAt)}）。如果原来那台电脑丢了或被偷，请马上告诉律所管理员：当前版本不能单独停用原电脑，管理员会为你重新办理入组。
           </div>
         )}
-        {reminder && route.page !== "welcome" && !reminderSnoozed(reminder, snoozedUntil, localDay()) && (reminder.everywhere ? route.page !== "run" && route.page !== "review" && route.page !== "doc" : route.page === "home" || route.page === "matters") && (
+        {reminderShown && (
           // 第 47 批：主区顶部居中的提示胶囊（Kimi 首页顶部胶囊同位），不再是整宽黄条
           <div className={`top-notice ${reminder.tone === "red" ? "tone-red" : "tone-orange"}`} role="status">
             <span className="top-notice-text">{reminder.text}{firmRootDue && reminder.kind === "package" ? "全所也没法再确认新电脑。" : ""}</span>
@@ -525,9 +567,13 @@ export function App() {
         </ErrorBoundary>
       </div>
       {searching && <SearchPalette onClose={() => setSearching(false)} />}
+      <QueueRunner />
       <OnboardingHost route={route} onTourChange={setTourOpen} />
       {/* 第 74 批（D-319）：管理员电脑启动 / 登录后，同事之间同步 ≤ 3 天到期或已过期（或另一位管理员已发起、等你确认）弹一次续期卡；点了才确认，不自动签 */}
       {!tourOpen && <ShareRelayRenewPrompt />}
+      <KbSaveHost />
+      <ToastHost />
+      <UnsavedEditors />
       <AskHost />
     </div>
   );
@@ -642,24 +688,31 @@ function Page({ route }: { route: Route }) {
     case "matter":
       return <MatterPage matterId={route.matterId} {...(route.tab ? { tab: route.tab } : {})} {...(route.sub ? { sub: route.sub } : {})} />;
     case "run":
-      return <RunView key={route.runId} runId={route.runId} matterId={route.matterId} />;
+      return <RunView key={route.runId} runId={route.runId} matterId={route.matterId} {...(route.file ? { file: route.file } : {})} />;
     case "doc":
       return <DocPage target={route.target} />;
     case "review":
       // key：换一份成果即重建页面，上一份的勾选不带到下一份（复核 A-13）
-      return <ReviewPage key={route.artifactId} artifactId={route.artifactId} />;
+      return <ReviewPage key={route.artifactId} artifactId={route.artifactId} edit={route.edit === true} />;
     case "signoff":
       return <SignoffPage key={route.artifactId} artifactId={route.artifactId} />;
     case "export":
       return <ExternalExportPage key={route.artifactId} artifactId={route.artifactId} />;
+    case "tasks":
+      return <TasksPage {...(route.tab ? { tab: route.tab } : {})} />;
     case "deliverables":
       return <DeliverablesPage />;
     case "methods":
-      return <MethodsPage {...(route.source ? { source: route.source } : {})} />;
+      return <MethodsPage key={route.area ?? ""} {...(route.source ? { source: route.source } : {})} {...(route.area ? { area: route.area } : {})} />;
+    case "databases":
+      return <DatabasesPage {...(route.matterId ? { matterId: route.matterId } : {})} {...(route.jobId ? { jobId: route.jobId } : {})} />;
     case "learned":
+      if (route.sub === "feedback") return <FeedbackPage />;
       return <LearnedPage key={route.sub ?? ""} {...(route.sub ? { sub: route.sub } : {})} />;
     case "library":
       return <LibraryPage {...(route.libraryId ? { matterId: route.libraryId } : {})} />;
+    case "kb":
+      return <KbPage at={route.at} />;
     case "connections":
       return <ConnectionsPage tab={route.tab} />;
     case "chat":

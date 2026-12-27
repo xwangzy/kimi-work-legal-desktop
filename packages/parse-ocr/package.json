@@ -13,7 +13,6 @@
     "@zr-legal/domain": "*",
     "@zr-legal/safe-log": "*",
     "onnxruntime-node": "1.30.0",
-    "pdfjs-dist": "6.3.289",
-    "ppu-paddle-ocr": "6.6.0"
+    "pdfjs-dist": "6.3.289"
   }
 }

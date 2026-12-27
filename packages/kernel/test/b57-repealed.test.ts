@@ -39,3 +39,23 @@ test("交付前检查：文书引用已废止的司法解释，当场报出并�
   assert.match(issue!.fix, /已于 2021-01-01 废止.*只有行为发生在废止之前.*改引现行规定/);
   assert.equal(c.issues.some((i) => i.kind === "citation" && /民法典/.test(i.text)), false, "现行法不报");
 });
+
+test("点出对方引的旧规定已经废止，不当成拿它作依据（V56 真实任务）；同一部规定当依据用的照报", () => {
+  const kinds = (t: string) => {
+    const sections = [{ heading: "四、关于违约金", paragraphs: [t] }];
+    return checkDeliverable("民事答辩状", sections, { lawdb, asOf: "2026-12-23", docx: createDocx("民事答辩状", sections) }).issues.filter((i) => i.kind === "citation").map((i) => i.text);
+  };
+  assert.deepEqual(kinds("原告援引的《合同法解释（二）》第二十九条已于2021年1月1日废止，不能作为本案依据。"), []);
+  assert.equal(kinds("依照《合同法解释（二）》第二十九条，违约金超过损失百分之三十的应当调低。").length, 1);
+});
+
+test("库里有这部法律却写“条文原文待核”的，当场报回；旧版本、库里没有的不报", () => {
+  const texts = (t: string) => {
+    const sections = [{ heading: "F16", paragraphs: [t] }];
+    return checkDeliverable("尽职调查报告", sections, { lawdb, asOf: "2026-12-23", docx: createDocx("尽职调查报告", sections) }).issues.filter((i) => /法规库里有/.test(i.fix)).map((i) => i.text);
+  };
+  assert.equal(texts("须受审查（《公司法》关于董监高忠实与关联交易规范的原则，具体条文原文待核）。").length, 1);
+  assert.equal(texts("依《劳动合同法》关于保密与竞业限制的规定（具体条文原文待核），可以约定。").length, 1);
+  assert.deepEqual(texts("适用行为时的旧《劳动合同法》第四十条（原文待核）。"), []);
+  assert.deepEqual(texts("《易制毒化学品管理条例》（原文待核）规定购买须备案。"), []);
+});

@@ -5,6 +5,7 @@
  * - 数据级别：涉密（L4）、当事人限制（L3b）事项禁止；四项依据未齐备的 L2 以上事项禁止（与联网检索同一口径）；
  * - 查询主体：只能是企业或机构全称（带组织后缀）或统一社会信用代码；名称里识别出自然人姓名（规则或当事人词典）即拒绝——
  *   **自然人永不作为查询主体**；企业名称本身允许发出（这正是尽调要查的对象，律师已在确认卡上逐次确认）；
+ * - 取条的法规名（V57 D-691）：不得含当事人名称或代号；案号形如“（2023）虚02民终55号”（结构校验已保证），原样发出，确认卡上列明；
  * - 法规、案例检索词：必须是一般性法律问题——用联网检索同一份筛查（screenSearchQuery）判定，只有“原样通过”才放行；
  *   含当事人名称、自然人姓名、事项代号或标识符的一律拒绝，并提示改写（检索词不做自动泛化：改写会改变检索意图，由 Agent 重写）。
  */
@@ -17,7 +18,7 @@ import { screenSearchQuery, type DataLevel } from "./search-guard.ts";
 
 export type ResearchVerdict = { decision: "allow"; request: ResearchRequestV1; summary: string } | { decision: "deny"; reason: string; message: string };
 
-export function screenResearchRequest(raw: unknown, ctx: { dataLevel: DataLevel; basisComplete: boolean; tokenizer: MatterTokenizer }): ResearchVerdict {
+export function screenResearchRequest(raw: unknown, ctx: { dataLevel: DataLevel; basisComplete: boolean; tokenizer: MatterTokenizer; noCaseNumbers?: boolean | undefined }): ResearchVerdict {
   if (ctx.dataLevel === "L4") return { decision: "deny", reason: "research_forbidden_l4", message: "涉密事项禁止专业数据库检索" };
   if (ctx.dataLevel === "L3b") return { decision: "deny", reason: "research_forbidden_l3b", message: "当事人限制事项禁止专业数据库检索" };
   if (!ctx.basisComplete && ctx.dataLevel !== "L0" && ctx.dataLevel !== "L1") return { decision: "deny", reason: "basis_pending_no_egress", message: "事项四项依据未齐备：只运行不出站的本机能力" };
@@ -42,6 +43,17 @@ export function screenResearchRequest(raw: unknown, ctx: { dataLevel: DataLevel;
         message: `法规、案例检索词“${q.slice(0, 30)}”含当事人名称、自然人姓名、代号或标识符：请改写为一般性法律问题（例如“股东未届出资期限转让股权后的出资责任”）后重试`,
       };
     }
+  }
+  // 取条的法规名是公开名称：不得含当事人或代号；案号查的就是它本身，不得是代号
+  for (const a of r.articles ?? []) {
+    if (a.law.includes("〔") || ctx.tokenizer.findParties(a.law).length > 0) return { decision: "deny", reason: "research_query_has_entity", message: `法规名称“${a.law.slice(0, 30)}”里有当事人名称或代号：请写法规的正式名称` };
+  }
+  if (ctx.noCaseNumbers && (r.case_numbers ?? []).length > 0) {
+    return { decision: "deny", reason: "research_case_number_notice", message: "这个事项的客户授权是按旧清单记的，没写明案号会发给数据库：请在事项的“客户授权”里按新清单重新记录一次，再按案号查（查法条、企业、类案不受影响）" };
+  }
+  // 敏感事项、全部化名的事项连案号都要换代号（tokenizer 按事项策略识别）：这类事项不拿案号去外面查
+  if ((r.case_numbers ?? []).some((n) => ctx.tokenizer.tokenize(n).entries.some((e) => e.category === "case_no"))) {
+    return { decision: "deny", reason: "research_case_number_restricted", message: "这个事项要求隐去案号，不能拿案号去数据库查：请在裁判文书网等官方来源核对" };
   }
   return { decision: "allow", request: r, summary: describeRequest(r) };
 }

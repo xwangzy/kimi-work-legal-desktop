@@ -1,25 +1,27 @@
 /**
- * 事项页（第 03 篇 §4.4 事项头常显；材料、任务、看板、当事人词典、数据去向）。
+ * 事项页（第 03 篇 §4.4 事项头常显；材料、任务、当事人词典、数据去向）。
  * 第 73 批（D-308、D-310）：团队共享事项——事项头“团队共享 · n 人”胶囊、“⋯ → 事项成员”页；个人事项的负责人在团队空间里有“⋯ → 和同事一起办…”。
  */
+import { Caret } from "../components/Icons.tsx";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { api, matterMembers, teamMatters, type MatterMembersView, type EgressRecord, type Matter, type MaterialFile, type MaterialImportResult, type MaterialTriage, type MaterialUsage, type MatterBasis, type RunPolicyView } from "../api.ts";
+import { api, onKernelEvent, matterMembers, teamMatters, type MatterMembersView, type EgressRecord, type Matter, type MaterialFile, type MaterialImportResult, type MaterialTriage, type MaterialUsage, type MatterBasis, type OcrUnclear, type RunPolicyView } from "../api.ts";
 import { triageSuggestion, triageText } from "../lib/material-triage.ts";
 import { nav } from "../App.tsx";
-import { Composer, type ComposerValue } from "../components/Composer.tsx";
 import { StageHint } from "../components/StageHint.tsx";
 import { basisComplete, MatterHeader } from "../components/MatterHeader.tsx";
 import { Modal } from "../components/Modal.tsx";
-import { WaitBlock } from "../components/Loading.tsx";
+import { LoadError, WaitBlock } from "../components/Loading.tsx";
 import { countProgress } from "../lib/waiting.ts";
 import { defaultChoice } from "../components/ModeSelector.tsx";
 import { PartiesPanel } from "../components/Parties.tsx";
 import { prepareStart, RunSheet, type PendingStart } from "../components/RunSheet.tsx";
 import { TableReview } from "../components/TableReview.tsx";
 import type { TableView } from "../lib/table-review.ts";
-import { reasonLabel } from "../components/DataFlow.tsx";
-import { canReocr, destLabelOf, ocrShortNote, fmtTime, fmtWhen, jurisdictionLabel, materialStateLabel, parseFlagsText, reocrResultText, removalTeamNote, RUN_STATUS_LABELS, SCENARIO_LABELS, stanceLabel } from "../lib/labels.ts";
+import { DataFlowCard, SentTexts } from "../components/DataFlow.tsx";
+import { groupByRun, type FlowGroup } from "../lib/flow-groups.ts";
+import { canReocr, destLabelOf, ocrShortNote, unclearLine, fmtTime, fmtWhen, jurisdictionLabel, materialStateLabel, parseFlagsText, reocrResultText, removalTeamNote, RUN_STATUS_LABELS, SCENARIO_LABELS, stanceLabel } from "../lib/labels.ts";
 import { AnalysisDesk } from "../components/AnalysisDesk.tsx";
+import { takeOver } from "../lib/handoff.ts";
 import { MatterAsk } from "../components/MatterAsk.tsx";
 import { MatterTimeline } from "../components/MatterTimeline.tsx";
 import type { Thread } from "../api-matter-ask.ts";
@@ -29,26 +31,28 @@ import { isDeskTab, type DeskTab } from "../lib/analysis-page.ts";
 import { decideMatterTab, matterTabOf, matterTabPath, type MatterTab } from "../lib/matter-tab.ts";
 import { peekMatterFocus } from "../lib/search.ts";
 import { matterLine, sampleBannerText } from "../lib/scenarios.ts";
-import { MatterBoard } from "./Boards.tsx";
+import { MatterProfile } from "../components/MatterProfile.tsx";
+import { PartiesMissing } from "../components/MatterOverview.tsx";
 import { MatterDeliverables } from "./Deliverables.tsx";
 import { ResearchJobs } from "../components/ResearchJobs.tsx";
 import { MatterLifecyclePanel } from "../components/MatterLifecycle.tsx";
 import { CopyMatterId } from "../components/SecondPerson.tsx";
 import { ReviewWorkbench } from "../components/ReviewWorkbench.tsx";
-import { notifyDataChanged } from "../lib/events.ts";
+import { notifyDataChanged, onDataChanged } from "../lib/events.ts";
 import { setSearchBlock } from "../api-trust.ts";
 import { searchBlockDone } from "../lib/trust.ts";
 import { RolePills } from "../components/Select.tsx";
-import { Breadcrumb } from "../components/Breadcrumb.tsx";
 import { importFailText } from "../lib/errors.ts";
 import { offerAsVersion } from "../lib/word-offer.ts";
 import { MaterialFolderBar } from "../components/MaterialFolderBar.tsx";
 import { MaterialSearch } from "../components/MaterialSearch.tsx";
-import { filterDocsByName, importResultText, MATERIAL_ORIGIN_LABELS, materialOrigin, relDir, supersededIds, visibleMaterials } from "../lib/material-folder.ts";
+import { filterDocsByName, importResultText, MATERIAL_ORIGIN_LABELS, materialOrigin, relDir, supersededIds } from "../lib/material-folder.ts";
 import { MaterialPicker } from "../components/MaterialPicker.tsx";
+import { PassageLinker } from "../components/PassageLinker.tsx";
+import { MaterialCitations } from "../components/MaterialCitations.tsx";
 import { ConfirmButton } from "../components/ConfirmButton.tsx";
 import { BasisDialog } from "../components/BasisDialog.tsx";
-import { SafePreview } from "../components/SafePreview.tsx";
+import { MaterialViewer } from "../components/MaterialViewer.tsx";
 import { AddColleaguesDialog, MatterMembersPanel, useRoster, useTeamKind } from "../components/TeamMatter.tsx";
 import { avatarOf, canOfferShare, isTeamShared, memberName, needsShareRefresh, OWNER_DELETED_TEXT, RELAY_COPY_MISSING_TEXT, REMOVED_ME_TEXT, REMOVED_SEALED_TEXT, removeLocalCopyLines, sharedMaterialNote, teamFaultText } from "../lib/team-matters.ts";
 import { ShareBasisDialog, ShareSyncSection } from "../components/ShareBasis.tsx";
@@ -59,8 +63,8 @@ import "../styles-matter.css";
 import { DeadlinesPanel } from "../components/DeadlinesPanel.tsx";
 
 type Tab = MatterTab;
-/** “更多”里的几页（V55 06 §2：看板也收进来；成员头像另在右上角）。 */
-const MORE_TAB_LABEL: Partial<Record<Tab, string>> = { parties: "当事人名单", egress: "数据去向记录", members: "事项成员", board: "看板", batch: "批量文书", lifecycle: "结案与删除" };
+/** “更多”里的几页（V55 06 §2；成员头像另在右上角）。 */
+const MORE_TAB_LABEL: Partial<Record<Tab, string>> = { parties: "当事人名单", egress: "数据去向记录", members: "事项成员", board: "事项资料", batch: "批量文书", lifecycle: "结案与删除" };
 
 export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; tab?: string; sub?: string }) {
   const [matter, setMatter] = useState<Matter | null>(null);
@@ -126,13 +130,12 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
     setMatView("list");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [matter?.matter_id]);
-  const [value, setValue] = useState<ComposerValue>({ goal: "", scenario: "a1.agent_task", documentIds: [], choice: defaultChoice(null) });
+  const [choice, setChoice] = useState(() => defaultChoice(null));
   const [sheet, setSheet] = useState<PendingStart | null>(null);
-  // 输入框不常驻（v9.4 第 20 批 G-09：1280×720 下标签内容起点 ≤ 260px）：标题行“发起任务”展开；写了字的不收起
-  const [composerOpen, setComposerOpen] = useState(false);
+  /** 点“发起任务”：光标放进底部的输入框，和直接在那里写是同一条路（V56 界面评审 N8） */
+  const [askFocus, setAskFocus] = useState(0);
   // 材料标签：列表 / 表格审阅（v9.4 第 19 批 C-01：不加导航，只加视图）
   const [matView, setMatView] = useState<"list" | "table">("list");
-  const [tableFocus, setTableFocus] = useState<string | null>(null);
   const [basisOpen, setBasisOpen] = useState(false);
   const [msg, setMsg] = useState("");
   // 导入没成功的文件单列、红色（第 27 批，评审 U3-04：原来与成功的混在一段灰字里，英文报错直接上屏）
@@ -140,14 +143,26 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
   const [busy, setBusy] = useState(false);
   /** 每份材料的审查意见（复核 B3-B20：事项页的工作台入口，跨任务汇总）；null 键 = 未关联合同的意见。 */
   const [review, setReview] = useState<Map<string | null, { total: number; open: number }>>(new Map());
-  const [workbench, setWorkbench] = useState<{ doc: string | null } | null>(null);
+  const [opened, setWorkbench] = useState<{ doc: string | null } | null>(null);
+  // #/matter/<事项>/review/<合同>：签发页直接跳到这份合同的审查工作台
+  const byRoute = wanted === "review" && !!sub;
+  const workbench = opened ?? (byRoute ? { doc: sub! } : null);
   /** 材料初判（v9.4 第 22 批，C1 #28）：本机按规则认出的文书类型与篇幅，只做建议。 */
   const [triage, setTriage] = useState<Map<string, MaterialTriage>>(new Map());
   /** 材料和任务的对应（第 66 批 K2/D4）：每份材料被哪些任务勾选过；展开的是哪一份；预览哪一份；旧版本与已移除的是否展开。 */
   const [usage, setUsage] = useState<Map<string, MaterialUsage["documents"][number]>>(new Map());
   const [usageOpen, setUsageOpen] = useState<string | null>(null);
   const [reocrBusy, setReocrBusy] = useState<string | null>(null);
-  const [preview, setPreview] = useState<{ filename: string; text: string | null; error?: string } | null>(null);
+  /** 待办里点了“让 AI 先做”：带进下面的输入框，由律师补充后发出 */
+  // 首页带过来的一句话（要改本事项里已经写出来的稿子）：到这里接着按发送处理
+  const [seed, setSeed] = useState<{ text: string; n: number; send?: boolean } | null>(() => {
+    const said = takeOver(`ask:${matterId}`);
+    return said ? { text: said, n: 1, send: true } : null;
+  });
+  const [citeDoc, setCiteDoc] = useState<{ document_version_id: string; filename: string } | null>(null);
+  const [preview, setPreview] = useState<{ document_version_id: string; filename: string; start?: "notes" } | null>(null);
+  // 从材料预览把一段原文连到另一段（V56 P2-14：入口原来只在争点页最底）
+  const [linkFrom, setLinkFrom] = useState<string | null>(null);
   /** 在这一页刚看过的那份材料（换页就不算了）：底部输入框说话时带上它。 */
   const [lookedAt, setLookedAt] = useState<string | null>(null);
   useEffect(() => setLookedAt(null), [tab, matterId]);
@@ -177,7 +192,7 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
         setDocs(r.documents);
         setRuns(r.runs ?? []);
         setPolicy(r.run_policy ?? null);
-        setValue((v) => ({ ...v, choice: v.goal || v.documentIds.length ? v.choice : defaultChoice(r.run_policy) }));
+        setChoice(defaultChoice(r.run_policy));
       })
       .catch((e) => setMsg(e.message));
     api
@@ -204,6 +219,21 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
       .catch(() => setReview(new Map()));
   }, [matterId]);
   useEffect(reload, [reload]);
+  // 别处改了这个事项（底部输入框发起了任务、任务做完、同步到达）：记录条数、授权与材料都跟着更新；几次挨着的只读一次
+  useEffect(() => {
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const soon = () => {
+      clearTimeout(t);
+      t = setTimeout(reload, 60);
+    };
+    const a = onDataChanged(soon);
+    const b = onKernelEvent((m) => (m?.type === "sync.applied" || m?.type === "run.settled" ? soon() : undefined));
+    return () => {
+      clearTimeout(t);
+      a();
+      b();
+    };
+  }, [reload]);
   const teamShared = isTeamShared(matter, ws.kind);
   // “和同事一起办…”：能给时才取一次同事名单（60 秒内共用）；云端还没有同事名单能力（not_supported，如线上 1.6 / 1.7）时不出现。名单没回来前照常给，由内核判断
   const offerBase = !!matter && !teamShared && canOfferShare(teamKind, matter);
@@ -249,7 +279,7 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
       const r = await api.updateMatter(matterId, p);
       setMatter(r.matter);
       setMsg(note);
-      reload();
+      notifyDataChanged();
     } catch (e) {
       setMsg((e as Error).message);
     }
@@ -258,7 +288,7 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
   /** 正在添加第几份（第 51 批：逐份解析加密，扫描件要识别文字，可能要几十秒——给真实的 n/m、文件名与已用时间）。 */
   const [adding, setAdding] = useState<{ i: number; total: number; name: string; since: number } | null>(null);
   // select：导入后自动勾进输入框（第 66 批 D4：与首页一致；同内容已在本事项的也勾上那一份）
-  const upload = async (files: FileList | MaterialFile[] | null, mode: "import" | "mount", select = false) => {
+  const upload = async (files: FileList | MaterialFile[] | null, mode: "import" | "mount") => {
     if (!files || files.length === 0) return;
     setBusy(true);
     setMsg("");
@@ -279,7 +309,6 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
           const how = mode === "import" ? "已添加（加密保存一份副本，原文件不改动）" : "已关联（只读引用原文件，不复制）";
           if (r.duplicate) lines.push(`${f.name}：${importResultText(f.name, r)}`);
           else lines.push(`${f.name} ${how}，${Number(r.chars ?? 0).toLocaleString()} 字${r.marking_notice ? `。${r.marking_notice}` : ""}`);
-          if (select && r.document_version_id) setValue((v) => (v.documentIds.includes(r.document_version_id) ? v : { ...v, documentIds: [...v.documentIds, r.document_version_id] }));
         } catch (e) {
           fails.push(importFailText(f.name, (e as Error).message));
         }
@@ -295,14 +324,15 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
     }
   };
 
-  /** 预览原文（第 66 批 D4）：本机解析出的文字，不联网、不发给 AI。 */
-  const openPreview = (d: { document_version_id: string; filename: string }) => {
+  // 页面一直开着，“6 分钟前”这类时间也要跟着走
+  const [, setMinute] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setMinute((n) => n + 1), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  const openPreview = (d: { document_version_id: string; filename: string }, start?: "notes") => {
     setLookedAt(d.document_version_id);
-    setPreview({ filename: d.filename, text: null });
-    api
-      .materialText(d.document_version_id)
-      .then((r) => setPreview({ filename: d.filename, text: r.paragraphs.join("\n") }))
-      .catch((e) => setPreview({ filename: d.filename, text: "", error: (e as Error).message }));
+    setPreview({ document_version_id: d.document_version_id, filename: d.filename, ...(start ? { start } : {}) });
   };
 
   /** 移除误放的材料（第 66 批 K3/D4）：删本产品保存的副本与解析文字，原文件不动，留审计；进行中的任务在用时内核拒绝并说明。 */
@@ -323,13 +353,26 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
       setReocrBusy(null);
     }
   };
+  /** 本机给的用途建议：没标的给；标了别的，只有“像内部材料”再提示一次（P1-7）。 */
+  const guessOf = (d: { document_version_id: string; role?: string | null }) => {
+    const g = triage.get(d.document_version_id)?.role_guess;
+    return g && g.role !== d.role && (!d.role || g.role === "internal") ? g : null;
+  };
+  const markGuessed = async (list: { document_version_id: string; role?: string | null }[]): Promise<void> => {
+    try {
+      for (const d of list) await api.setMaterialRole(d.document_version_id, guessOf(d)!.role);
+      setMsg(`已按建议标好 ${list.length} 份材料的用途。标错的点一下就能改。`);
+    } catch (e) {
+      setMsg((e as Error).message);
+    }
+    reload();
+  };
   const removeDoc = async (d: { document_version_id: string; filename: string }) => {
     setMsg("");
     setFailMsg("");
     try {
       const r = await api.removeMaterial(d.document_version_id);
       setMsg(`《${d.filename}》${r.note ? `：${r.note}` : "已移除"}`);
-      setValue((v) => ({ ...v, documentIds: v.documentIds.filter((x) => x !== d.document_version_id) }));
       reload();
       notifyDataChanged();
     } catch (e) {
@@ -338,7 +381,7 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
   };
 
   // 让助手填审阅表：表格审阅方法，表编号作方法参数，材料为表里的材料（照常先估价、确认）
-  const fillTable = async (t: TableView) => {
+  const fillTable = async (t: TableView, only?: string[]) => {
     if (!matter) return;
     setBusy(true);
     setMsg("");
@@ -346,7 +389,7 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
       setSheet(
         await prepareStart(
           matter,
-          { goal: `按审阅表《${t.title}》逐份材料、逐列填写，每格附原文；已核的格子不改`, scenario: "a1.agent_task", documentIds: t.document_version_ids, choice: value.choice },
+          { goal: `按审阅表《${t.title}》逐份材料、逐列填写，每格附原文；已核的格子不改${only ? `。这次只填勾选的 ${only.length} 份` : ""}`, scenario: "a1.agent_task", documentIds: only ?? t.document_version_ids, choice },
           { skill: "tabular-review", label: "表格审阅", skillArgs: { table_id: t.table_id } },
         ),
       );
@@ -366,7 +409,7 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
       setSheet(
         await prepareStart(
           matter,
-          { goal: `只依据审阅表《${t.title}》里的格子回答：${question}（每个结论写明材料与列，没核的格子标待核；不改表）`, scenario: "a1.agent_task", documentIds: t.document_version_ids, choice: value.choice },
+          { goal: `只依据审阅表《${t.title}》里的格子回答：${question}（每个结论写明材料与列，没核的格子标待核；不改表）`, scenario: "a1.agent_task", documentIds: t.document_version_ids, choice },
           { skill: "tabular-review", label: "问这张表", skillArgs: { table_id: t.table_id, mode: "问表" } },
         ),
       );
@@ -377,26 +420,17 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
     }
   };
 
-  const submit = async () => {
-    if (!matter) return;
-    setBusy(true);
-    setMsg("");
-    try {
-      // 没勾材料 = 用本事项的全部材料（第 48 批：不含被同一位置新版本取代的旧版本）
-      const old = supersededIds(docs);
-      const v = value.documentIds.length === 0 && value.scenario !== "a1.agent_task" ? { ...value, documentIds: docs.filter((d) => !d.quarantined_at && !old.has(d.document_version_id)).map((d) => d.document_version_id) } : value;
-      setSheet(await prepareStart(matter, v, { docNames: docs.filter((d) => v.documentIds.includes(d.document_version_id)).map((d) => d.filename) }));
-    } catch (e) {
-      setMsg((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
 
   if (!matter) {
     return (
       <main className="main">
-        <div className="main-wide">{msg ? <div className="banner banner-red">{msg}</div> : <p className="muted">载入中…</p>}</div>
+        <div className="main-wide">
+          {msg ? (
+            <LoadError page what="这个事项" message={msg} onRetry={() => { setMsg(""); reload(); }} to={{ label: "看全部事项", href: "#/matters" }} />
+          ) : (
+            <p className="muted">载入中…</p>
+          )}
+        </div>
       </main>
     );
   }
@@ -410,6 +444,7 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
         backLabel="← 返回事项"
         onClose={() => {
           setWorkbench(null);
+          if (byRoute) nav(`/matter/${encodeURIComponent(matterId)}/materials`);
           reload();
         }}
       />
@@ -446,17 +481,23 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
     sensitive: "not_applicable",
     subprocessor: matter.consent_status === "agreed" || matter.consent_status === "not_required" ? "confirmed" : "pending",
   };
-  const composing = composerOpen || !!value.goal.trim();
-  const asking = !locked && !composing;
+  const outdated = supersededIds(docs);
+  const unmarkedDocs = locked ? [] : docs.filter((d) => !d.quarantined_at && !outdated.has(d.document_version_id) && !d.role);
+  const unmarked = unmarkedDocs.length;
+  const guessedDocs = unmarkedDocs.filter((d) => triage.get(d.document_version_id)?.role_guess);
   return (
     <main className="main">
-      <div className={`main-wide${asking ? " has-ask" : ""}`}>
-        <Breadcrumb items={[{ label: "事项", href: "/matters" }, { label: matter.title }]} />
-        <div className="page-head">
-          <h1 className="page-title">{matter.title}</h1>
+      <div className={`main-wide matter-page${locked ? "" : " has-ask"}`}>
+        {/* 名称不在面包屑里再写一遍：首屏让给内容 */}
+        <div className="page-head matter-title">
+          <nav className="breadcrumb" aria-label="位置">
+            <button type="button" className="btn-link" onClick={() => nav("/matters")}>事项</button>
+            <span className="crumb-sep" aria-hidden="true">›</span>
+          </nav>
+          <h1 className="page-title" title={matter.title}>{matter.title}</h1>
           <div className="page-head-actions">
             {!locked && (
-              <button className="btn-ghost" aria-expanded={composing} onClick={() => setComposerOpen((v) => !v || !!value.goal.trim())}>
+              <button className="btn-ghost" onClick={() => setAskFocus((n) => n + 1)}>
                 发起任务
               </button>
             )}
@@ -509,6 +550,7 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
             ? {}
             : {
                 onEditBasis: () => setBasisOpen(true),
+                onPartiesPicked: (client: string, counterparty: string) => void patch({ client_name: client, counterparty }, ""),
                 onToggleFullPseudonym: (on: boolean) => void patch({ full_pseudonym: on }, on ? "已开启全部化名：机构名称也替换为代号（留痕）" : "已关闭全部化名（留痕）"),
                 onClearRefusal: () => void patch({ consent_status: "pending" }, "已清除“当事人拒绝云端处理”的记录（留痕）：请按回执核实四项依据"),
                 onSearchBlock: (blocked: boolean) =>
@@ -567,22 +609,6 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
             </div>
           ) : null;
         })()}
-        {!locked && composing && <div className="matter-composer has-text">
-          <Composer
-            autoFocus
-            matterId={matterId}
-            stance={matter?.stance}
-            documents={visibleMaterials(docs)}
-            policy={policy}
-            value={value}
-            onChange={setValue}
-            onImport={(f) => void upload(f, "import", true)}
-            onSubmit={() => void submit()}
-            busy={busy}
-            onPickScenario={(c) => nav(`/start/${c.id}/${matterId}`)}
-            placeholder="在本事项内发起任务，例如：核验起诉状引用的法条是否现行有效"
-          />
-        </div>}
         {adding && (
           <WaitBlock
             title={adding.total > 1 ? `正在添加第 ${countProgress(adding.i, adding.total)!.text} 份…` : "正在添加材料…"}
@@ -593,8 +619,9 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
         )}
         {msg && <p className="muted" role="status" style={{ whiteSpace: "pre-line" }}>{msg}</p>}
         {failMsg && <div className="banner banner-red" role="alert" style={{ whiteSpace: "pre-line" }}>{failMsg}</div>}
-        {/* 事项页标签（V55 06 §2）：材料、分析台（事实、争点、证据、要件、风险）、成果、期限与分工、记录；看板、成员、当事人名单、数据去向记录、结案与删除收进“更多” */}
-        <div className="tabs tabs-line matter-tabs" role="tablist" aria-label="事项">
+        {/* 事项页标签（V55 06 §2）：材料、分析台（事实、争点、证据、要件、风险）、成果、期限与分工、记录；事项资料、成员、当事人名单、数据去向记录、结案与删除收进“更多” */}
+        <div className="matter-bar tabs-line">
+          <div className="tabs matter-tabs" role="tablist" aria-label="事项">
           {(
             [
               ["materials", `材料（${docs.filter((d) => !d.quarantined_at).length}）`],
@@ -609,10 +636,12 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
           {MORE_TAB_LABEL[tab] && (
             <button role="tab" aria-selected className="tab active">{MORE_TAB_LABEL[tab]}</button>
           )}
-          <span className="spacer" />
+          </div>
+          {/* 滚下去、标题看不见了才出现（styles-matter.css） */}
+          <span className="matter-bar-name" aria-hidden="true">{matter.title}</span>
           <span className="tab-more-wrap" ref={moreRef}>
-            <button className="tab tab-more" aria-haspopup="menu" aria-expanded={moreOpen} aria-label={`更多：${[offerShare ? "改为团队共享" : "", removedMe ? "从我的电脑移除" : "", "当事人名单", "数据去向记录", teamShared && !removedMe ? "事项成员" : "", "看板", "批量文书", canLifecycle ? "结案与删除" : "", teamShared && !removedMe ? "复制事项编号" : ""].filter(Boolean).join("、")}`} onClick={() => setMoreOpen((v) => !v)}>
-              更多 ▾
+            <button className="tab tab-more" aria-haspopup="menu" aria-expanded={moreOpen} aria-label="更多" onClick={() => setMoreOpen((v) => !v)}>
+              更多<Caret open={moreOpen} />
             </button>
             {moreOpen && (
               <div className="popover tab-more-menu" role="menu">
@@ -630,11 +659,12 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
                 )}
                 {(
                   [
+                    ["board", "事项资料"],
                     ["parties", "当事人名单"],
                     ["egress", "数据去向记录"],
                     ...(teamShared && !removedMe ? [["members", "事项成员"]] : []),
-                    ["board", "看板"],
-                    ["batch", "批量文书"],
+                    // V56 产品评审 P3-3：批量出强制执行申请书只在执行阶段有用，别的阶段不摆（已打开时仍显示，地址直达也照常）
+                    ...(matter.stage === "enforcement" || tab === "batch" ? [["batch", "批量文书"]] : []),
                     ...(canLifecycle ? [["lifecycle", "结案与删除"]] : []),
                   ] as [Tab, string][]
                 ).map(([k, l]) => (
@@ -650,53 +680,69 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
         </div>
         {tab === "materials" && (
           <section>
+            {/* 要补的几样排成一行，不一条一条叠在文件上面（V56 界面评审 N7） */}
+            {!locked && docs.length > 0 && (
+              <div className="mat-hints">
+                {!matter.is_sample && <PartiesMissing matter={matter} docs={docs} onChanged={reload} />}
+                {guessedDocs.length > 1 && (
+                  <span className="mat-hint" title="虚线框是本机给的建议，悬停看理由">
+                    {unmarked} 份材料没标用途，{guessedDocs.length === unmarked ? "都有建议" : `其中 ${guessedDocs.length} 份有建议`}
+                    <button type="button" className="btn-link" onClick={() => void markGuessed(guessedDocs)}>按建议标上</button>
+                  </span>
+                )}
+              </div>
+            )}
             {/* 第 55 批：显示方式与案卷文件夹并成一行工具栏（原来显示方式、拖放区、文件夹、搜索四行叠在表格上面） */}
-            <div className="mat-toolbar">
+            <div className={`mat-toolbar${docs.length > 0 ? " one-row" : ""}`}>
               {docs.length > 0 && (
-                <div className="wb-doc-view mat-view" role="group" aria-label="材料显示方式">
-                  <button aria-pressed={matView === "list"} className={`wb-view-btn${matView === "list" ? " active" : ""}`} onClick={() => setMatView("list")}>列表</button>
-                  <button aria-pressed={matView === "table"} className={`wb-view-btn${matView === "table" ? " active" : ""}`} onClick={() => setMatView("table")}>表格审阅</button>
+                <div className="seg" role="group" aria-label="材料显示方式">
+                  <button aria-pressed={matView === "list"} className={`seg-btn${matView === "list" ? " on" : ""}`} onClick={() => setMatView("list")}>列表</button>
+                  <button aria-pressed={matView === "table"} className={`seg-btn${matView === "table" ? " on" : ""}`} onClick={() => setMatView("table")}>表格审阅</button>
                 </div>
+              )}
+              {/* 第 66 批 D1：添加材料与首页、开始面板、追问同一个组件（拖放、选择文件、逐份结果；同内容已在本事项的不重复保存） */}
+              {matView === "list" && !locked && (
+                <MaterialPicker
+                  matterTitle={matter.title}
+                  matterId={matter.matter_id}
+                  sharedNote={sharedMaterialNote(teamShared)}
+                  documents={docs}
+                  showList={false}
+                  brief
+                  compact={docs.length > 0}
+                  disabled={busy}
+                  offerVersion
+                  onImport={(f) => api.importMaterial(matterId, f) as Promise<MaterialImportResult>}
+                  onMount={(f) => api.mountMaterial(matterId, f) as Promise<MaterialImportResult>}
+                  onImported={(out) => {
+                    reload();
+                    if (out.some((o) => o.ok)) notifyDataChanged();
+                  }}
+                />
               )}
               {/* 案卷文件夹（第 48 批）：关联本机的一个文件夹，手动同步新增、改过的文件；位置只在这台电脑上 */}
               {matView === "list" && <MaterialFolderBar matterId={matter.matter_id} folder={matter.folder ?? null} readOnly={locked} disabled={busy} onChanged={reload} sharedNote={sharedMaterialNote(teamShared)} />}
             </div>
-            {matView === "table" && docs.length > 0 && <TableReview matterId={matter.matter_id} docs={docs} readOnly={locked} initialTable={tableFocus} onFill={(t) => void fillTable(t)} onAsk={(t, q) => void askTable(t, q)} onExported={() => void reload()} />}
-            {/* 第 66 批 D1：添加材料与首页、开始面板、追问同一个组件（拖放、选择文件、逐份结果；同内容已在本事项的不重复保存） */}
-            {matView === "list" && !locked && (
-              <MaterialPicker
-                matterTitle={matter.title}
-                matterId={matter.matter_id}
-                sharedNote={sharedMaterialNote(teamShared)}
-                documents={docs}
-                showList={false}
-                disabled={busy}
-                offerVersion
-                onImport={(f) => api.importMaterial(matterId, f) as Promise<MaterialImportResult>}
-                onMount={(f) => api.mountMaterial(matterId, f) as Promise<MaterialImportResult>}
-                onImported={(out) => {
-                  reload();
-                  if (out.some((o) => o.ok)) notifyDataChanged();
-                }}
-              />
-            )}
+            {matView === "table" && docs.length > 0 && <TableReview matterId={matter.matter_id} docs={docs} readOnly={locked} onFill={(t, only) => void fillTable(t, only)} onAsk={(t, q) => void askTable(t, q)} onExported={() => void reload()} />}
             {/* 第 73 批收尾：只读（被移出 / 只看 / 结案）又没有材料时如实说一句，不留白（原来工具栏、添加区都收起，整页空着） */}
             {locked && docs.length === 0 && <p className="muted mat-empty-locked">这台电脑上没有这个事项的材料。</p>}
             {matView === "list" && docs.length > 0 && (
               // 材料内搜索（第 48 批）：输入即按文件名筛选下面的表；回车或停顿片刻再到材料的文字里找
-              <MaterialSearch matterId={matter.matter_id}>
+              <MaterialSearch matterId={matter.matter_id} few={docs.length < 10}>
                 {(q) => {
                   const shown = filterDocsByName(docs, q);
                   const old = supersededIds(docs);
+                  const hasReview = docs.some((d) => review.get(d.document_version_id));
                   return shown.length === 0 ? (
                     <p className="ms-empty">没有文件名含“{q.trim()}”的材料</p>
                   ) : (
               // 固定列宽（第 27 批，评审 U3-05）：1280 宽下“我方 / 对方 / 参考”曾逐字竖排折行；只有文件名列可以两行
               // 第 73 批（11c T13）：外面包一层容器，窄宽度（960 窗口）下按容器宽度收起次要列、文件名单行省略（styles-matter.css @container mat）
+              <>
               <div className="mat-table-wrap">
               <table className="data mat-table">
-                <colgroup><col /><col className="c-role" /><col className="c-triage" /><col className="c-read" /><col className="c-review" /><col className="c-time" /></colgroup>
-                <thead><tr><th>文件</th><th>用途</th><th>初判</th><th>读取</th><th>审查意见</th><th>时间</th></tr></thead>
+                <colgroup><col /><col className="c-role" /><col className="c-read" />{hasReview && <col className="c-review" />}<col className="c-time" /></colgroup>
+                <thead><tr><th>文件</th><th>用途</th><th>读取</th>{hasReview && <th>审查意见</th>}<th>时间</th></tr></thead>
                 <tbody>
                   {(() => {
                     // 第 66 批 D4：旧版本与已移除（或已隔离）的材料默认折叠在最后
@@ -706,19 +752,29 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
                     <Fragment key={d.document_version_id}>
                     <tr>
                       <td className="mat-name" title={`${d.rel_path ?? d.filename}${d.storage_mode === "mount" ? "（只引用原文件，未复制）" : "（已加密保存副本）"}`}>
-                        <span className="mat-name-text">{d.filename}</span>
+                        {d.quarantined_at ? <span className="mat-name-text">{d.filename}</span> : <button type="button" className="mat-name-text mat-open" onClick={() => openPreview(d)}>{d.filename}</button>}
                         {/* 来源（第 66 批 D7，按规则推断）：案卷文件夹 / 引用原文件 / 律师填写 / 由成果转入；普通上传不标 */}
                         {materialOrigin(d) !== "upload" && <span className="tag tag-gray">{MATERIAL_ORIGIN_LABELS[materialOrigin(d)]}</span>}
                         {old.has(d.document_version_id) && <span className="tag tag-gray mat-old" title="同一位置（或同一份当事人信息）已有新版本，这是之前的版本">旧版本</span>}
                         {/* 文件夹里的位置（目录部分）作第二行 */}
                         {relDir(d.rel_path) && <span className="mat-dir">{relDir(d.rel_path)}</span>}
-                        {/* 第 66 批 D4：预览原文、用于哪些任务、移除误放的材料 */}
+                        {/* 本机初判：是什么文书、多长；能直接办的事接在后面 */}
+                        <span className="mat-what" title={`${(Number(d.size_bytes ?? 0) / 1024).toFixed(1)} KB · 本机按文件名与开头文字判断，仅供参考`}>
+                          {triage.get(d.document_version_id) ? triageText(triage.get(d.document_version_id)!) : `${(Number(d.size_bytes ?? 0) / 1024).toFixed(1)} KB`}
+                          {d.has_notes && !d.quarantined_at && <button type="button" className="btn-link mat-suggest" onClick={() => openPreview(d, "notes")}>看批注</button>}
+                          {!locked && !matter.is_sample && triage.get(d.document_version_id) && triageSuggestion(triage.get(d.document_version_id)!, matter) && (
+                            <button className="btn-link mat-suggest" onClick={() => nav(`/start/${triageSuggestion(triage.get(d.document_version_id)!, matter)!.id}/${matterId}`)}>
+                              去做：{triageSuggestion(triage.get(d.document_version_id)!, matter)!.title}
+                            </button>
+                          )}
+                        </span>
+                        {/* 第 66 批 D4：用于哪些任务、核对引用、移除误放的材料（鼠标移上去或键盘走到这一行才显示） */}
                         {!d.quarantined_at && (
                           <span className="mat-acts">
-                            <button className="btn-link" onClick={() => openPreview(d)}>预览</button>
+                            <button className="btn-link" title="核对这份文件引用的法条和案号，先在本机比对，库里没有的可以再查华宇元典" onClick={() => setCiteDoc(d)}>核对引用</button>
                             {(usage.get(d.document_version_id)?.used_by.length ?? 0) > 0 ? (
                               <button className="btn-link" aria-expanded={usageOpen === d.document_version_id} onClick={() => setUsageOpen((x) => (x === d.document_version_id ? null : d.document_version_id))}>
-                                用于 {usage.get(d.document_version_id)!.used_by.length} 次任务 {usageOpen === d.document_version_id ? "▴" : "▾"}
+                                用于 {usage.get(d.document_version_id)!.used_by.length} 次任务<Caret open={usageOpen === d.document_version_id} />
                               </button>
                             ) : (
                               <span className="mat-unused">{(usage.get(d.document_version_id)?.readable_by_unrestricted ?? 0) > 0 ? `${usage.get(d.document_version_id)!.readable_by_unrestricted} 次任务可读全部材料（含它）` : "还没有任务用过"}</span>
@@ -732,6 +788,7 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
                                   (d.storage_mode === "mount"
                                     ? `解除对《${d.filename}》的引用：删除本产品保存的解析文字及据此提取的事实和审查意见，原文件不动，留审计记录。用过它的成果会标出待核对。`
                                     : `从本事项移除《${d.filename}》：删除本产品保存的副本与解析文字及据此提取的事实和审查意见，原文件不动，留审计记录。用过它的成果会标出待核对。`) +
+                                  (d.has_notes ? `写在它上面的批注（批注稿）也一并删掉${matter.collab_scope === "team" ? "，包括同事写的" : ""}；要留的先下载。` : "") +
                                   // 第 76 批（U-8）：团队共享事项里移除随同步发给同事，同事电脑上已同步到的副本一并移除。
                                   // R4-08/R4-12（D-355 待拍板的保守默认）：只有负责人或导入者的移除会传播——能不能传播由内核按这份材料给出（removal_reaches_team），
                                   // 不能的如实写“只从你这台电脑移除”；能的写明同事要用新版本（旧版本不认识移除记录）
@@ -743,12 +800,13 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
                           </span>
                         )}
                       </td>
-                      <td>
+                      <td className="m-role">
                         {/* 材料用途（Y4 §5 D-4）：我方 / 对方 / 参考，写进任务的材料清单 */}
                         <RolePills
                           name={d.filename}
                           value={d.role}
                           disabled={locked}
+                          {...(guessOf(d) ? { guess: guessOf(d)! } : {})}
                           onChange={(v) => {
                             void api
                               .setMaterialRole(d.document_version_id, v)
@@ -757,21 +815,7 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
                           }}
                         />
                       </td>
-                      <td title={`${(Number(d.size_bytes ?? 0) / 1024).toFixed(1)} KB · 本机按文件名与开头文字判断，仅供参考`}>
-                        {triage.get(d.document_version_id) ? (
-                          <>
-                            {triageText(triage.get(d.document_version_id)!)}
-                            {!locked && !matter.is_sample && triageSuggestion(triage.get(d.document_version_id)!, matter) && (
-                              <button className="btn-link mat-suggest" onClick={() => nav(`/start/${triageSuggestion(triage.get(d.document_version_id)!, matter)!.id}/${matterId}`)}>
-                                {triageSuggestion(triage.get(d.document_version_id)!, matter)!.title}
-                              </button>
-                            )}
-                          </>
-                        ) : (
-                          `${(Number(d.size_bytes ?? 0) / 1024).toFixed(1)} KB`
-                        )}
-                      </td>
-                      <td>
+                      <td className="m-read">
                         {d.quarantined_at ? (
                           <span className="tag tag-warn">{materialStateLabel(d)}</span>
                         ) : (
@@ -780,8 +824,9 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
                               // 第 79 批 D-406：解析说明换行写在“已读取”下面（原先这一列只放得下“已读取”三个字，长说明压到时间列上）
                               const t = parseFlagsText(d.quality_flags ?? []);
                               const i = t.indexOf("：");
-                              const short = ocrShortNote(d.quality_flags ?? []);
-                              return i < 0 ? t : (<span title={t}>{t.slice(0, i)}<span className="mat-read-note">{(short || t.slice(i + 1)).split("；").map((x) => <span key={x}>{x}</span>)}</span></span>);
+                              const short = ocrShortNote(d.quality_flags ?? [], d.unclear);
+                              const which = (d.unclear ?? []).slice(0, 10).map((u: OcrUnclear) => `\n${unclearLine(u)}`).join("");
+                              return i < 0 ? t : (<span title={`${t}${which}`}>{t.slice(0, i)}<span className="mat-read-note">{(short || t.slice(i + 1)).split("；").sort((a, b) => Number(/请|没有读取|读不/.test(b)) - Number(/请|没有读取|读不/.test(a))).join("；")}</span></span>);
                             })()}
                             {!locked && !matter.is_sample && canReocr(d.quality_flags ?? []) && (
                               <button
@@ -797,22 +842,24 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
                           </>
                         )}
                       </td>
-                      <td>
-                        {review.get(d.document_version_id) ? (
-                          <button className="btn-link" onClick={() => setWorkbench({ doc: d.document_version_id })}>
-                            {review.get(d.document_version_id)!.total} 项
-                            {/* 待处理数单独一行（V18 A10：曾整串不换行压到“时间”列上） */}
-                            {review.get(d.document_version_id)!.open > 0 && <span className="mat-review-open">待处理 {review.get(d.document_version_id)!.open}</span>}
-                          </button>
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                      <td className="nowrap" title={fmtTime(d.created_at)}>{fmtWhen(d.created_at)}</td>
+                      {hasReview && (
+                        <td className="m-review">
+                          {review.get(d.document_version_id) ? (
+                            <button className="btn-link" onClick={() => setWorkbench({ doc: d.document_version_id })}>
+                              {review.get(d.document_version_id)!.total} 项
+                              {/* 待处理数单独一行（V18 A10：曾整串不换行压到“时间”列上） */}
+                              {review.get(d.document_version_id)!.open > 0 && <span className="mat-review-open">待处理 {review.get(d.document_version_id)!.open}</span>}
+                            </button>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      )}
+                      <td className="m-time nowrap" title={fmtTime(d.created_at)}>{fmtWhen(d.created_at)}</td>
                     </tr>
                     {usageOpen === d.document_version_id && usage.get(d.document_version_id) && (
                       <tr className="mat-usage-row">
-                        <td colSpan={6}>
+                        <td colSpan={hasReview ? 5 : 4}>
                           <ul className="mat-usage">
                             {usage.get(d.document_version_id)!.used_by.map((r) => (
                               <li key={r.run_id}>
@@ -836,9 +883,9 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
                         {current.map(row)}
                         {folded.length > 0 && (
                           <tr className="mat-fold-row">
-                            <td colSpan={6}>
+                            <td colSpan={hasReview ? 5 : 4}>
                               <button className="btn-link" aria-expanded={showOld} onClick={() => setShowOld((v) => !v)}>
-                                旧版本与已移除的材料（{folded.length}）{showOld ? "▴" : "▾"}
+                                旧版本与已移除的材料（{folded.length}）<Caret open={showOld} />
                               </button>
                             </td>
                           </tr>
@@ -850,6 +897,7 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
                 </tbody>
               </table>
               </div>
+              </>
                   );
                 }}
               </MaterialSearch>
@@ -864,23 +912,7 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
         )}
         {tab === "runs" && <MatterTimeline matterId={matterId} canAsk={!locked} onFollow={setFollow} />}
         {tab === "board" && (
-          <MatterBoard
-            matter={matter}
-            runs={runs}
-            docs={docs}
-            readOnly={locked}
-            onChanged={reload}
-            onDeadlines={() => setTab("deadlines")}
-            onGo={(t) => {
-              // 待核清单的去处（v9.4 第 21 批）：事实标签、材料的表格审阅、审查工作台
-              if ("tab" in t && t.tab === "facts") setTab("facts");
-              else if ("tab" in t && t.tab === "materials") {
-                setTab("materials");
-                setMatView("table");
-                setTableFocus(t.table_id);
-              } else if ("workbench" in t) setWorkbench({ doc: t.workbench });
-            }}
-          />
+          <MatterProfile matter={matter} docs={docs} readOnly={locked || (matter.lifecycle ?? "active") !== "active" || !!matter.is_sample} onChanged={reload} />
         )}
         {tab === "deliverables" && (
           <>
@@ -888,11 +920,11 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
             <MatterDeliverables matterId={matterId} />
           </>
         )}
-        {isDeskTab(tab) && <AnalysisDesk matterId={matterId} tab={tab} dispute={(matterLine(matter) ?? "litigation") === "litigation"} docs={docs} members={members?.members ?? null} locked={locked} sample={!!matter.is_sample} sub={wanted === tab ? (sub ?? null) : null} onTab={setTab} onSub={setSub} onOpenDoc={openPreview} onBasis={() => setBasisOpen(true)} />}
-        {tab === "deadlines" && <DeadlinesPanel matterId={matterId} docs={docs} locked={locked || !!matter.is_sample} sub={wanted === "deadlines" ? (sub ?? null) : null} onSub={setSub} onOpenDoc={openPreview} />}
+        {isDeskTab(tab) && <AnalysisDesk matterId={matterId} stance={matter.stance ?? null} tab={tab} stage={matter.stage ?? null} dispute={(matterLine(matter) ?? "litigation") === "litigation"} docs={docs} members={members?.members ?? null} locked={locked} sample={!!matter.is_sample} sub={wanted === tab ? (sub ?? null) : null} onTab={setTab} onSub={setSub} onOpenDoc={openPreview} onBasis={() => setBasisOpen(true)} />}
+        {tab === "deadlines" && <DeadlinesPanel matterId={matterId} docs={docs} locked={locked || !!matter.is_sample} sub={wanted === "deadlines" ? (sub ?? null) : null} onSub={setSub} onOpenDoc={openPreview} onAsk={(text) => setSeed({ text, n: Date.now() })} />}
         {tab === "batch" && <BatchDocs matterId={matterId} matterTitle={matter.title} sharedNote={sharedMaterialNote(teamShared)} docs={docs} locked={locked || !!matter.is_sample} sub={wanted === "batch" ? (sub ?? null) : null} onSub={setSub} onOpenDoc={openPreview} onBasis={() => setBasisOpen(true)} onImported={reload} />}
         {tab === "parties" && <PartiesPanel matterId={matterId} onChanged={reload} readOnly={locked} />}
-        {tab === "egress" && <MatterEgress matterId={matterId} matter={teamShared && !removedMe ? matter : null} onRecordBasis={matter.my_role === "owner" && !locked ? () => setRecordingBasis(true) : undefined} />}
+        {tab === "egress" && <MatterEgress matterId={matterId} runs={runs} matter={teamShared && !removedMe ? matter : null} onRecordBasis={matter.my_role === "owner" && !locked ? () => setRecordingBasis(true) : undefined} />}
         {tab === "lifecycle" && <MatterLifecyclePanel matter={matter} onChanged={reload} />}
         {tab === "members" && (teamShared ? (
           <MatterMembersPanel key={shareMsg?.text ?? "members"} matter={matter} view={members} error={membersErr} onReload={() => setMembersTick((t) => t + 1)} canEnable={ws.features.teamAdmin} initialMsg={shareMsg} />
@@ -940,8 +972,8 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
             }}
           />
         )}
-        {/* V55 恢复第 3 项：事项里任何一页都能说一句话；展开了“发起任务”的大输入框时收起，不同时出现两个 */}
-        {asking && (
+        {/* V55 恢复第 3 项：事项里任何一页都能说一句话 */}
+        {!locked && (
           <MatterAsk
             key={matterId}
             matter={matter}
@@ -949,9 +981,11 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
             policy={policy}
             viewing={viewingFor(tab, wanted === tab ? sub : null, lookedAt)}
             follow={follow}
+            seed={seed}
+            focusAsk={askFocus}
             onFollowUsed={() => setFollow(null)}
             onBasis={() => setBasisOpen(true)}
-            onImport={(f) => upload(f, "import", true)}
+            onImport={(f) => upload(f, "import")}
             onChanged={reload}
           />
         )}
@@ -965,26 +999,43 @@ export function MatterPage({ matterId, tab: wanted, sub }: { matterId: string; t
           onSave={(b, rec) => {
             setBasisOpen(false);
             // 同意状态由内核按四项派生（不由界面直接改写——复核 S5-A09）；按依据记录时带上类型与出处（第 51 批），逐项编辑记为逐项
-            void patch({ basis: b, basis_source: rec.kind, basis_ref: rec.ref.trim() },basisComplete(b) ? "已记录客户授权：可以用 AI 和联网查询" : "还有授权待确认（已记录）：本事项暂时只能用不联网的本机功能");
+            void patch({ basis: b, basis_source: rec.kind, basis_ref: rec.ref.trim() },basisComplete(b) ? "已记录客户授权，可以用 AI 了" : "还有授权待确认（已记录）：本事项暂时只能用不联网的本机功能");
           }}
         />
       )}
       {sheet && <RunSheet pending={sheet} onClose={() => setSheet(null)} />}
-      {/* 预览材料原文（第 66 批 D4）：本机解析出的文字，不联网、不发给 AI */}
+      {citeDoc && <MaterialCitations matterId={matterId} doc={citeDoc} onClose={() => setCiteDoc(null)} />}
+      {linkFrom && (
+        <PassageLinker
+          matterId={matterId}
+          docs={docs.filter((d) => !d.quarantined_at)}
+          init={{ document_version_id: linkFrom, quote: "" }}
+          onClose={() => setLinkFrom(null)}
+          onSaved={() => {
+            setLinkFrom(null);
+            notifyDataChanged();
+          }}
+        />
+      )}
       {preview && (
-        <Modal title={preview.filename} subtitle="本机解析出的文字（只读预览，不发给 AI）" onClose={() => setPreview(null)} wide>
-          {preview.error ? (
-            <p className="banner banner-red" role="alert">{preview.error}</p>
-          ) : preview.text === null ? (
-            <WaitBlock title="正在读取…" />
-          ) : preview.text.trim() ? (
-            <div className="mat-preview">
-              <SafePreview filename="预览.txt" text={preview.text} />
-            </div>
-          ) : (
-            <p className="muted">这份材料没有可显示的文字（扫描件可能还没识别文字）。</p>
-          )}
-        </Modal>
+        <MaterialViewer
+          key={preview.document_version_id}
+          doc={preview}
+          notes={preview.start === "notes" || (!locked && !matter.is_sample) || docs.some((d) => d.document_version_id === preview.document_version_id && d.has_notes)}
+          {...(preview.start ? { start: preview.start } : {})}
+          onClose={() => {
+            setPreview(null);
+            // 刚写过批注的，材料那一行要跟着出“看批注”
+            if (/\.pdf$/i.test(preview.filename)) void reload();
+          }}
+          foot={
+            !locked && docs.filter((d) => !d.quarantined_at).length > 1 ? (
+              <button type="button" className="btn-ghost" onClick={() => { setLinkFrom(preview.document_version_id); setPreview(null); }}>
+                把这份里的一段连到另一份
+              </button>
+            ) : undefined
+          }
+        />
       )}
     </main>
   );
@@ -1047,11 +1098,38 @@ function RemoveLocalCopyDialog({ matter, ownerDeleted = false, onClose, onDone }
   );
 }
 
+/** 一个任务的去向：点开才去取逐次记录。 */
+function RunFlow({ g }: { g: FlowGroup }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="df-run" onToggle={(e) => e.target === e.currentTarget && setOpen(e.currentTarget.open)}>
+      <summary>
+        <span className="df-run-name">{g.name}</span>
+        <span className="muted">
+          {fmtWhen(g.at)} · {g.line}
+        </span>
+      </summary>
+      {!open ? null : g.runId ? (
+        <DataFlowCard runId={g.runId} />
+      ) : (
+        <ul className="df-run-list">
+          {g.records.map((r) => (
+            <li key={r.record_id}>
+              <span className="muted" title={fmtTime(r.created_at)}>{fmtWhen(r.created_at)}</span> {r.what ?? r.use ?? ""} · {destLabelOf(r)} · {r.chars.toLocaleString()} 字{r.outcome === "blocked" ? " · 没有发出" : ""}
+              {r.run_id && r.request_id && r.outcome !== "blocked" && !r.foreign && <SentTexts runId={r.run_id} requestId={r.request_id} />}
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
+  );
+}
+
 /**
  * 事项的数据去向记录。第 74 批：团队共享事项顶部一段“同事之间同步”（同事电脑、中软作为同步服务方、共享依据四行、停止同步的边界）；
  * 同事电脑上发起的任务留下的记录（foreign）只读——标出是谁的任务，结果不明的不要求在这台电脑上核对。
  */
-function MatterEgress({ matterId, matter = null, onRecordBasis }: { matterId: string; matter?: Matter | null; onRecordBasis?: () => void }) {
+function MatterEgress({ matterId, runs, matter = null, onRecordBasis }: { matterId: string; runs: readonly any[]; matter?: Matter | null; onRecordBasis?: () => void }) {
   const [records, setRecords] = useState<EgressRecord[] | null>(null);
   const [unresolved, setUnresolved] = useState<any[]>([]);
   useEffect(() => {
@@ -1064,35 +1142,7 @@ function MatterEgress({ matterId, matter = null, onRecordBasis }: { matterId: st
       {matter && <ShareSyncSection flows={matter.data_flows} basis={matter.share_basis} isOwner={matter.my_role === "owner"} {...(onRecordBasis ? { onRecord: onRecordBasis } : {})} />}
       {unresolved.length > 0 && <div className="banner banner-orange">有 {unresolved.length} 条记录不确定是否已经发出（发送途中软件中断），请在下面逐条核实。</div>}
       {records.length === 0 && <p className="muted">本事项还没有发出过任何内容：原件与成果都在这台电脑上。</p>}
-      {records.length > 0 && (
-        <table className="data">
-          <thead><tr><th>时间</th><th>去向</th><th>结果</th><th>字数</th><th>代号</th><th>说明</th></tr></thead>
-          <tbody>
-            {records.map((r) => {
-              let note: any = {};
-              try {
-                note = JSON.parse(r.note ?? "{}");
-              } catch {
-                note = {};
-              }
-              return (
-                <tr key={r.record_id}>
-                  <td className="nowrap" title={fmtTime(r.created_at)}>{fmtWhen(r.created_at)}</td>
-                  <td>{destLabelOf(r)}</td>
-                  {/* 第 74 批：同事电脑上的记录——结果以他电脑上的为准（这台电脑收到时它可能还没补全，不当作“结果不明”要你核对） */}
-                  <td>{r.foreign && (r.outcome === "unknown" || r.completed === 0) ? "以同事电脑为准" : r.outcome === "blocked" ? "已拦截" : r.outcome === "failed" ? "失败" : r.outcome === "unknown" ? "结果不明" : "已发出"}</td>
-                  <td>{r.chars.toLocaleString()}</td>
-                  <td>{Object.values(r.pseudonym_counts ?? {}).reduce((a: number, b: any) => a + Number(b), 0)}</td>
-                  <td>
-                    {note.reason ? reasonLabel(note.reason) : note.purpose === "search" ? "检索" : note.purpose === "research" ? "专业数据库检索" : note.purpose === "fetch" ? "抓取" : note.purpose === "model" ? "推理" : ""}
-                    {r.foreign ? `${note.reason || note.purpose ? " · " : ""}${r.by_name ? `${r.by_name}的任务` : "同事的任务"}（同事电脑上发出，只读）` : ""}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      )}
+      {groupByRun(records, runs).map((g) => <RunFlow key={g.runId ?? "none"} g={g} />)}
     </section>
   );
 }

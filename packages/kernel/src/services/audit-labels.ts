@@ -12,28 +12,31 @@ const L: Readonly<Record<string, string>> = {
   // 当事人授权与数据去向
   "ai_authorization.set": "登记客户对使用 AI 的授权", "ai_notice.ack": "确认使用 AI 的告知", "matter.consent_notice": "生成给客户的告知", "egress.reconciled": "核对发出记录", "matter.suspects_reviewed": "核对疑似姓名",
   // 材料
-  "materials.import": "导入材料", "materials.import_duplicate": "导入材料（已在事项里，没有重复保存）", "materials.from_artifact": "把成果转为材料", "materials.bundle_open": "打开压缩包或文件夹", "materials.classified_refused": "带密级标志的材料被拒收", "materials.link_folder": "关联案卷文件夹", "materials.unlink_folder": "取消关联案卷文件夹", "materials.sync_folder": "从案卷文件夹更新材料", "materials.mount": "把材料交给任务使用", "materials.quarantined": "隔离材料", "materials.reparse": "重新识别材料", "materials.set_role": "改材料的用途",
+  "materials.import": "导入材料", "materials.import_duplicate": "导入材料（已在事项里，没有重复保存）", "materials.from_artifact": "把成果转为材料", "materials.annotate": "在 PDF 材料上批注（另存批注稿）", "materials.bundle_open": "打开压缩包或文件夹", "materials.classified_refused": "带密级标志的材料被拒收", "ai.classified_refused": "带密级标志的内容没有交给 AI", "ai.classified_mentioned": "说到密级标志（加了引号，照常处理）", "materials.link_folder": "关联案卷文件夹", "materials.unlink_folder": "取消关联案卷文件夹", "materials.sync_folder": "从案卷文件夹更新材料", "materials.mount": "把材料交给任务使用", "materials.quarantined": "隔离材料", "materials.reparse": "重新识别材料", "materials.set_role": "改材料的用途",
   "word.import": "导入 Word 改稿", "word.import.share": "分享 Word 改稿的导入记录",
   // 成果与修改
   "artifact.saved": "保存成果新版本", "artifact.exported": "导出成果", "artifact.archived_internal": "内部稿另存到律所文件夹", "artifact.archived_external": "对外版另存到律所文件夹", "artifact.archive_failed": "另存到律所文件夹没有成功", "archive.set": "设置签发后另存的文件夹", "archive.clear": "不再另存到律所文件夹", "artifact.exported_external": "导出对外版", "artifact.print_pdf": "导出 PDF", "artifact.styled": "套用文书格式", "artifact.review_assign": "指定审核人", "artifact.review_withdraw": "撤回送审", "artifact.submit_review": "送审", "artifact.approved": "签发通过", "artifact.rejected": "退回",
-  "document.patch_applied": "按意见修改已写入", "document.patch_preview": "预览修改", "draft.choose": "在两版之间选定一版", "draft.commit": "保存修改", "draft.edit_run": "让 AI 按意见修改", "draft.merge": "合并两版修改", "draft.parts_saved": "保存写到一半的草稿", "request.add": "提修改意见", "check.mark": "处理交付前检查项", "citation.decided": "核对引用",
+  "document.patch_applied": "按意见修改已写入", "document.patch_preview": "预览修改", "draft.choose": "在两版之间选定一版", "draft.commit": "保存修改", "draft.restore": "恢复成以前的一版", "draft.edit_run": "让 AI 按意见修改", "editor.open": "打开文书编辑", "draft.merge": "合并两版修改", "draft.parts_saved": "保存写到一半的草稿", "request.add": "提修改意见", "check.mark": "处理交付前检查项", "citation.decided": "核对引用",
   "doc_style.set": "改文书格式", "doc_style.template_set": "设置文书模板", "doc_style.template_cleared": "清除文书模板", "writing_prefs.set": "改写作偏好",
   // 事项
   "matter.create": "新建事项", "matter.update": "改事项信息", "matter.closed": "结案", "matter.reopened": "重新打开事项", "matter.purged": "删除事项", "matter.legal_hold_set": "设置保全，不得删除", "matter.legal_hold_cleared": "解除保全", "matter.case_set": "填写案件信息", "matter.member_add": "加入事项成员", "matter.member_remove": "移出事项成员", "matter.owner_transfer": "转交负责人", "matter.owner_transfer_waiting": "转交负责人，等对方接收", "matter.owner_transfer_cancelled": "取消转交负责人",
   "matter.parties.upsert": "登记当事人", "matter.parties.remove": "删除当事人", "matter.archive_exported": "导出事项归档", "matter.export_ledger": "导出事项记录", "matter.local_copy_removed": "删除本机副本", "matter.materials_read": "后台读材料", "matter.node_authorize": "授权律所节点处理", "matter.node_revoke": "撤回律所节点授权", "matter.relay_copy_delete": "删除同步服务上的加密副本", "matter.relay_handoff": "交出同步权", "matter.relay_takeover": "接手同步权",
   "matter.risk_confirmed": "风控已确认", "matter.confirmation_seen": "收到风控的确认记录", "matter.sync_rebootstrap": "重新建立同步", "matter.tokens_restore_started": "开始恢复代号对照表", "matter.tokens_restore_throttled": "恢复代号对照表过于频繁，已限制", "matter.tokens_restored": "恢复代号对照表",
   // 期限、分析、待办
-  "service.registered": "登记送达", "service.confirmed": "核对送达日一致", "service.mismatch": "两人填的送达日不一致", "service.removed": "删除送达登记", "deadlines.exported": "导出期限表", "reminder.create": "设置提醒", "reminder.update": "改提醒", "reminder.cancel": "取消提醒", "todo.created": "新建待办", "todo.updated": "改待办", "todo.deleted": "删除待办",
-  "issue.decide": "决定争点怎么回应", "issues.sheet": "导出争点", "analysis.cross_sheet": "导出质证意见", "fact.added": "补记事实", "fact.decided": "核对事实", "outline.confirmed": "确认论点提纲", "cards.prefill": "预填开始面板",
-  "riskcard.decided": "处理风险点", "riskcard.batch_decided": "批量处理风险点", "riskcard.nature_set": "改风险点性质", "riskcards.redline_preview": "预览修订稿", "riskcards.redline_applied": "生成修订稿", "riskcards.table_exported": "导出风险清单",
-  "review_rules.saved": "保存审查要点", "review_rules.retired": "停用审查要点", "review_rules.draft_discarded": "放弃审查要点草稿", "review_table.created": "建审阅表", "review_table.drafted": "AI 填审阅表", "review_table.column_added": "审阅表加一列", "review_table.column_removed": "审阅表删一列", "review_table.exported": "导出审阅表", "review_table.facts_pushed": "审阅表写入事实", "review_cell.decided": "核对审阅表",
+  "deadlines.accepted": "登记算出来的期限", "service.registered": "登记送达", "service.confirmed": "核对送达日一致", "service.mismatch": "两人填的送达日不一致", "service.removed": "删除送达登记", "deadlines.exported": "导出期限表", "reminder.create": "设置提醒", "reminder.update": "改提醒", "reminder.cancel": "取消提醒", "todo.created": "新建待办", "todo.updated": "改待办", "todo.deleted": "删除待办",
+  "issue.decide": "决定争点怎么回应", "issues.sheet": "导出争点", "analysis.cross_sheet": "导出质证意见", "analysis.chart_save": "存成图示演示稿", "fact.added": "补记事实", "fact.decided": "核对事实", "outline.confirmed": "确认论点提纲", "cards.prefill": "预填开始面板",
+  "riskcard.decided": "处理风险点", "riskcard.batch_decided": "批量处理风险点", "riskcard.nature_set": "改风险点性质", "riskcards.redline_preview": "预览修订稿", "riskcards.redline_applied": "生成修订稿", "riskcards.table_exported": "导出风险清单", "signoff.skip_review": "不等独立复核做完，先签发",
+  "review_rules.saved": "保存审查要点", "review_rules.retired": "停用审查要点", "review_rules.draft_discarded": "放弃审查要点草稿", "review_table.created": "建审阅表", "review_table.drafted": "AI 填审阅表", "review_table.column_added": "审阅表加一列", "review_table.documents_added": "审阅表加材料", "review_table.column_removed": "审阅表删一列", "review_table.exported": "导出审阅表", "review_table.facts_pushed": "审阅表写入事实", "review_cell.decided": "核对审阅表",
   "batches.create": "建一批文书", "batches.check": "核对批量文书的一行", "batches.uncheck": "取消核对批量文书的一行", "batches.make": "生成一批文书", "batches.remove": "删除一批文书",
   // 任务
-  "run.approval_granted": "同意任务里的一步", "run.approval_rejected": "不同意任务里的一步", "run.question_answered": "回答任务的提问", "run.followup_mode_raised": "追问时调整处理方式", "run.node_enqueue": "任务交给律所节点", "run.retry": "重新运行任务", "job.create": "新建后台任务", "tool_operation.reconciled": "核对结果不明的操作", "qa.conversation_deleted": "删除对话", "research.cancelled": "停止检索", "search.titles_restored": "还原检索结果里的名称",
+  "run.approval_granted": "同意任务里的一步", "run.approval_rejected": "不同意任务里的一步", "run.question_answered": "回答任务的提问", "run.user_said": "任务进行中补充要求", "run.materials_brought": "任务进行中带上材料", "run.followup_mode_raised": "追问时调整处理方式", "run.other_matter_confirmed": "确认把提到其他事项当事人的任务放在本事项", "run.node_enqueue": "任务交给律所节点", "run.retry": "重新运行任务", "job.create": "新建后台任务", "tool_operation.reconciled": "核对结果不明的操作", "qa.conversation_deleted": "删除对话", "research.asked": "查询专业数据库", "research.exported": "导出数据库查询记录", "research.cancelled": "停止检索", "search.titles_restored": "还原检索结果里的名称",
   "prodb.connect_started": "连接专业数据库", "prodb.disconnected": "断开专业数据库",
   "office.started": "开始制作 PPT、文档等", "office.revised": "修改 PPT、文档等", "office.saved": "保存 PPT、文档等", "office.closed": "关闭 PPT、文档等任务", "office.removed": "删除 PPT、文档等任务", "office.notice_ack": "确认 PPT、文档等的数据去向",
   // 写法、要点、方法、知识库
-  "learned.method_saved": "保存我的方法", "learned.point_saved": "保存办案要点", "learned.viewed_by_signer": "签发人查看起草人用的要点", "learned.active": "启用一条写法、要点或方法", "learned.paused": "停用一条写法、要点或方法", "learned.retired": "删除一条写法、要点或方法",
+  "recurring.created": "设定时任务", "recurring.updated": "改定时任务", "recurring.removed": "删除定时任务", "recurring.fired": "定时任务到点发起",
+  "learned.restored": "把一条学到的内容退回上一版", "learned.method_saved": "保存我的方法", "learned.method_imported": "从别处带进一个方法", "learned.method_revised": "让 AI 按一句话改方法", "passage_link.saved": "把两段原文连起来", "passage_link.removed": "去掉一条原文关系", "learned.point_saved": "保存办案要点", "learned.viewed_by_signer": "签发人查看起草人用的要点", "learned.active": "启用一条写法、要点或方法", "learned.paused": "停用一条写法、要点或方法", "learned.retired": "删除一条写法、要点或方法", "learned.marked": "标出一条用得不对", "learned.unmarked": "撤掉“用得不对”的标记",
+  "kb.saved": "新写一条知识", "kb.changed": "改一条知识", "kb.deleted": "删除一条知识", "kb.imported": "导入知识", "kb.exported": "导出知识",
+  "improve.on": "打开共性问题反馈", "improve.off": "关闭共性问题反馈", "improve.note_sent": "给平台补了一句说明", "improve.erase": "要求删除已发出的共性问题",
   "library.created": "建知识库", "library.submitted": "提交到知识库", "library.approve": "批准知识库的一条", "library.reject": "退回知识库的一条", "library.retire": "停用知识库的一条",
   "firm_template.added": "加入本所范本", "firm_template.removed": "移除本所范本", "firm_template.to_matter": "把范本放进事项",
   // 团队与律所
@@ -48,7 +51,7 @@ const L: Readonly<Record<string, string>> = {
   "im.bind": "绑定即时通讯账号", "im.unbind": "解绑即时通讯账号", "relay.sync": "与同步服务同步", "sync.export": "导出同步段", "sync.import": "收到同步段", "sync.tick_error": "同步出错",
 };
 const PREFIX: readonly [string, string][] = [
-  ["matter.confirm_requested_", "请风控确认"], ["matter.confirm_", "处理风控确认"], ["matter.parties.alias_", "改当事人的别名"], ["diagnostics.upload_", "诊断包上传状态变化"], ["signoff.", "签发流程"], ["team.member_", "改团队成员"], ["learned.", "改写法、要点或方法"], ["library.", "改知识库"], ["artifact.", "改成果状态"], ["matter.", "改事项"],
+  ["matter.confirm_requested_", "请风控确认"], ["matter.confirm_", "处理风控确认"], ["matter.parties.alias_", "改当事人的别名"], ["diagnostics.upload_", "诊断包上传状态变化"], ["signoff.", "签发流程"], ["team.member_", "改团队成员"], ["learned.", "改写法、要点或方法"], ["kb.", "改知识条目"], ["library.", "改知识库"], ["artifact.", "改成果状态"], ["matter.", "改事项"],
 ];
 /** 中软服务端记的、与本所有关的动作。同名的以上表为准。 */
 const CLOUD: Readonly<Record<string, string>> = {

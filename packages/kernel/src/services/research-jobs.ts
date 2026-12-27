@@ -1,20 +1,23 @@
 /**
  * 专业数据库检索任务（第 77 批，D-374～D-376）：内核一侧的任务登记、后台取结果与本机留存。
  *
- * 流程：Agent 调 research.start（宿主按 network 类工具出确认卡，律师逐次确认）→ 本服务登记任务、经出站闸门 /m/<事项>/research（op=start）
- * 发往云端检索代理 → 云端异步执行（托管 Agent + 天眼查、华宇元典等）→ 本服务每 15 秒经闸门取一次结果（op=poll，后台令牌只绑事项、不带运行）
+ * 流程：Agent 调 research.start（宿主按 network 类工具出确认卡，律师逐次确认），或律师自己在“数据库”页点查询（V57 D-692）→ 本服务登记任务、经出站闸门 /m/<事项>/research（op=start）
+ * 发往云端检索代理 → 云端异步执行（天眼查、华宇元典等，一般二三十秒）→ 本服务经闸门取结果（刚发起的每 2 秒取一次，两分钟后每 15 秒；op=poll，后台令牌只绑事项、不带运行）
  * → 结束即把结果与原始数据文件存进本机（加密存储），再通知云端删除暂存（op=ack）。
  *
  * 结果是**外部查询记录**，不是律师确认的事实：Agent 引用时写“外部查询结果（来源库·接口·查询日）”，不得自动进事实清单的“已确认”；
  * “无记录”只说明该库该接口未检出（D-376）。
  */
-import { request } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
 import { DomainError } from "@zr-legal/domain";
 import { describeRequest, RESEARCH_JOB_RE, validateResearchResult, type ResearchRequestV1, type ResearchResultV1, type ResearchSource } from "@zr-legal/research-contract";
+import { readProgress, type JobProgress } from "@zr-legal/research-contract/progress";
 import { errFields, slog } from "@zr-legal/safe-log";
-import type { KernelDb } from "../db.ts";
+import { parseJson, type KernelDb } from "../db.ts";
 import type { BlobStore } from "../blobs.ts";
+import { gateCall } from "../egress/gate-call.ts";
+import { backfillResearchCases, recordResearchCases } from "./external-cases.ts";
+import { recordResearchLaws } from "./external-laws.ts";
 
 export type ResearchJobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 
@@ -28,7 +31,7 @@ export interface ResearchTask {
 
 /** 闸门通道（内核进程内：本机套接字 + 内核自己签发的任务令牌）。 */
 export interface ResearchGatePort {
-  call(task: ResearchTask, body: { op: "start" | "poll" | "ack"; request?: ResearchRequestV1; job_id?: string }, o?: { background?: boolean }): Promise<{ status: number; json: any }>;
+  call(task: ResearchTask, body: { op: "start" | "poll" | "ack"; request?: ResearchRequestV1; job_id?: string; key?: string }, o?: { background?: boolean }): Promise<{ status: number; json: any }>;
 }
 
 interface JobRow {
@@ -70,6 +73,8 @@ export interface ResearchJobView {
   sources: ResearchSource[];
   created_at: string;
   finished_at: string | null;
+  /** 进行中才有：固定步骤名与次数（云端没给时为 null）。 */
+  progress: JobProgress | null;
   error: { code: string; message: string } | null;
   result: ResearchResultV1 | null;
   files: ResearchFileRef[];
@@ -80,51 +85,16 @@ export interface ResearchJobView {
   run_id: string | null;
 }
 
+/** 请求发出去了、没收到云端的应答：不能说“没有发出”，云端也许已经开始查、开始计费。 */
+const UNSURE = "research_start_unknown";
+const UNSURE_TEXT = "没有收到云端的答复，不确定这次检索开始了没有。照原样再发起一次即可：已经开始的会接上，不重复查、不重复计费";
+
 const TERMINAL = new Set<ResearchJobStatus>(["done", "failed", "cancelled"]);
 
 /** 本机套接字上的闸门调用（POST /m/<事项>/research；响应 ≤ 16 MiB）。 */
 export function socketGatePort(o: { socket: () => Promise<string>; token: (task: ResearchTask, background: boolean) => string; timeoutMs?: number }): ResearchGatePort {
   return {
-    async call(task, body, opt) {
-      const socketPath = await o.socket();
-      const payload = Buffer.from(JSON.stringify(body));
-      return new Promise((resolve, reject) => {
-        const req = request(
-          {
-            socketPath,
-            path: `/m/${encodeURIComponent(task.mid)}/research`,
-            method: "POST",
-            headers: { "content-type": "application/json", "content-length": payload.byteLength, authorization: `Bearer ${o.token(task, opt?.background === true)}`, host: "gate.kwl" },
-            timeout: o.timeoutMs ?? 70_000,
-          },
-          (res) => {
-            const chunks: Buffer[] = [];
-            let size = 0;
-            res.on("data", (c: Buffer) => {
-              size += c.byteLength;
-              if (size > 16 * 1024 * 1024) {
-                req.destroy(new Error("research_response_too_large"));
-                return;
-              }
-              chunks.push(c);
-            });
-            res.on("end", () => {
-              let json: any = {};
-              try {
-                json = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-              } catch {
-                json = {};
-              }
-              resolve({ status: res.statusCode ?? 0, json });
-            });
-            res.on("error", reject);
-          },
-        );
-        req.on("timeout", () => req.destroy(new Error("gate_timeout")));
-        req.on("error", reject);
-        req.end(payload);
-      });
-    },
+    call: (task, body, opt) => gateCall({ socket: o.socket, name: "research", path: `/m/${encodeURIComponent(task.mid)}/research`, token: o.token(task, opt?.background === true), body, timeoutMs: o.timeoutMs ?? 70_000, maxMiB: 16 }),
   };
 }
 
@@ -141,7 +111,11 @@ export interface ResearchJobsDeps {
 
 export class ResearchJobs {
   private timer: NodeJS.Timeout | null = null;
+  private active = false;
   private ticking = false;
+  private readonly polling = new Map<string, Promise<void>>();
+  /** 进度只在内存：重启后下一次轮询就有，不值得落库。 */
+  private readonly progress = new Map<string, JobProgress>();
   private readonly waiters = new Map<string, Set<() => void>>();
 
   private readonly d: ResearchJobsDeps;
@@ -153,43 +127,73 @@ export class ResearchJobs {
     return this.d.now?.() ?? Date.now();
   }
 
-  /** 后台取结果（每 15 秒；只有运行中的任务时才发请求）。 */
+  /** 后台取结果：只有还没收尾的任务时才发请求；刚发起的查得勤，查久了的放慢。 */
   startPolling(): void {
-    if (this.timer) return;
-    this.timer = setInterval(() => void this.tick(), this.d.pollMs ?? 15_000);
+    if (this.active) return;
+    this.active = true;
+    backfillResearchCases(this.d.db, this.d.blobs);
+    void this.round();
+  }
+
+  private async round(): Promise<void> {
+    await this.tick();
+    if (this.active) this.arm();
+  }
+
+  private arm(): void {
+    if (this.timer) clearTimeout(this.timer);
+    const since = new Date(this.now() - 120_000).toISOString();
+    const fresh = this.d.db.get(`SELECT 1 AS x FROM research_jobs WHERE status = 'running' AND created_at > ? LIMIT 1`, [since]);
+    this.timer = setTimeout(() => void this.round(), this.d.pollMs ?? (fresh ? 2_000 : 15_000));
     this.timer.unref();
-    void this.tick();
   }
 
   stop(): void {
-    if (this.timer) clearInterval(this.timer);
+    this.active = false;
+    if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }
 
-  /** 发起（research.start 工具在律师确认后调用）。 */
-  async start(task: Required<Pick<ResearchTask, "tid" | "uid" | "mid">> & ResearchTask, request: ResearchRequestV1): Promise<ResearchJobView> {
-    const running = this.d.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM research_jobs WHERE matter_id = ? AND status IN ('queued','running')`, [task.mid])!.n;
-    if (running >= 2) throw new DomainError("research_busy", "本事项已有 2 个检索任务在进行：请先用 research.result 取回结果", 429);
+  /** 没收到应答的那次：同样的检索再发起时用它当编号，云端认得出来就接上，不重复查。云端的结果留 24 小时。 */
+  private unanswered(mid: string, uid: string, request: string): string | null {
+    const since = new Date(this.now() - 23 * 3600_000).toISOString();
+    return this.d.db.get<{ job_id: string }>(`SELECT job_id FROM research_jobs WHERE matter_id = ? AND user_id = ? AND request = ? AND status = 'failed' AND error_code = ? AND created_at > ? ORDER BY created_at LIMIT 1`, [mid, uid, request, UNSURE, since])?.job_id ?? null;
+  }
+
+  /** 发起：research.start 工具在律师确认后调用；律师在“数据库”页自己点查询时没有运行（rid 不给），闸门按这个任务编号认。 */
+  async start(task: ResearchTask, request: ResearchRequestV1): Promise<ResearchJobView> {
+    // 云端 8 分钟没查完就停：半小时前的还挂着，是取不到结果，不该一直占名额
+    const running = this.d.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM research_jobs WHERE matter_id = ? AND status IN ('queued','running') AND created_at > ?`, [task.mid, new Date(this.now() - 30 * 60_000).toISOString()])!.n;
+    if (running >= 2) throw new DomainError("research_busy", "本事项已有 2 个检索任务在进行：请等其中一个查完", 429);
     const jobId = `lrj_${randomUUID().replace(/-/g, "")}`;
     const at = new Date(this.now()).toISOString();
     const summary = describeRequest(request);
+    const asked = JSON.stringify(request);
+    const key = this.unanswered(task.mid, task.uid, asked) ?? jobId;
     this.d.db.run(`INSERT INTO research_jobs (job_id, tenant_id, matter_id, run_id, user_id, request, summary, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)`, [
       jobId,
       task.tid,
       task.mid,
       task.rid ?? null,
       task.uid,
-      JSON.stringify(request),
+      asked,
       summary,
       at,
     ]);
     let r: { status: number; json: any };
     try {
-      r = await this.d.gate.call(task, { op: "start", request });
+      r = await this.d.gate.call(task.rid ? task : { ...task, rid: jobId }, { op: "start", request, key });
     } catch (e) {
-      this.fail(jobId, "research_gate_unreachable", "出站闸门不可用：检索没有发出");
       slog.event("KERNEL_RESEARCH_START_FAILED", errFields(e));
-      throw new DomainError("research_unavailable", "出站闸门不可用：检索没有发出", 503);
+      // 闸门没起来，确定没发；连上之后才断的，说不准云端开始查没有
+      const never = ["ECONNREFUSED", "ENOENT"].includes(String((e as { code?: unknown })?.code));
+      const [code, msg] = never ? ["research_gate_unreachable", "出站闸门不可用：检索没有发出"] : [UNSURE, UNSURE_TEXT];
+      this.fail(jobId, code, msg);
+      throw new DomainError("research_unavailable", msg, 503);
+    }
+    if (r.json?.error?.code === "research_upstream_unreachable") {
+      this.fail(jobId, UNSURE, UNSURE_TEXT);
+      throw new DomainError("research_unavailable", UNSURE_TEXT, 502, { code: UNSURE });
     }
     if (r.status !== 202 || !RESEARCH_JOB_RE.test(String(r.json?.job_id ?? ""))) {
       // 云端没有检索代理（1.11.0 及以前，或没配 research 段）时检索服务回通用 404“没有这条路由”：换成律师看得懂的话
@@ -199,8 +203,11 @@ export class ResearchJobs {
       this.fail(jobId, code, msg);
       throw new DomainError("research_unavailable", msg, r.status >= 400 && r.status < 600 ? r.status : 502, { code });
     }
+    // 接上了：原来那条不再算“没收到答复”，以后再发起同样的检索是新的一次
+    if (key !== jobId) this.d.db.run(`UPDATE research_jobs SET error_code = 'research_start_resumed', error_message = '当时没有收到云端的答复，后来重新发起的那次接上了' WHERE job_id = ?`, [key]);
     this.d.db.run(`UPDATE research_jobs SET remote_job_id = ?, status = 'running', sources = ?, started_at = ? WHERE job_id = ?`, [r.json.job_id, JSON.stringify(r.json.sources ?? []), new Date(this.now()).toISOString(), jobId]);
-    this.startPolling();
+    if (this.active) this.arm();
+    else this.startPolling();
     return this.get(task.mid, jobId)!;
   }
 
@@ -210,11 +217,16 @@ export class ResearchJobs {
 
   get(matterId: string, jobId: string): ResearchJobView | null {
     const row = this.d.db.get<JobRow>(`SELECT * FROM research_jobs WHERE job_id = ? AND matter_id = ?`, [jobId, matterId]);
-    return row ? viewOf(row) : null;
+    return row ? this.view(row) : null;
   }
 
   list(matterId: string, limit = 50): ResearchJobView[] {
-    return this.d.db.all<JobRow>(`SELECT * FROM research_jobs WHERE matter_id = ? ORDER BY created_at DESC LIMIT ?`, [matterId, limit]).map(viewOf);
+    return this.d.db.all<JobRow>(`SELECT * FROM research_jobs WHERE matter_id = ? ORDER BY created_at DESC LIMIT ?`, [matterId, limit]).map((r) => this.view(r));
+  }
+
+  private view(row: JobRow): ResearchJobView {
+    const v = viewOf(row);
+    return v.status === "running" ? { ...v, progress: this.progress.get(v.job_id) ?? null } : v;
   }
 
   setArtifact(jobId: string, artifactId: string): void {
@@ -246,17 +258,31 @@ export class ResearchJobs {
     if (this.ticking) return;
     this.ticking = true;
     try {
+      // 发起到一半程序就关了：没有云端编号，等不来结果；不收掉会一直显示“排队”、占着名额
+      const stale = new Date(this.now() - 5 * 60_000).toISOString();
+      for (const q of this.d.db.all<{ job_id: string; matter_id: string }>(`SELECT job_id, matter_id FROM research_jobs WHERE status = 'queued' AND created_at < ?`, [stale])) {
+        this.fail(q.job_id, UNSURE, UNSURE_TEXT);
+        this.notify(q.matter_id, q.job_id, "failed");
+      }
       const rows = this.d.db.all<{ job_id: string }>(`SELECT job_id FROM research_jobs WHERE (status = 'running' AND remote_job_id IS NOT NULL) OR (status IN ('done','failed','cancelled') AND remote_job_id IS NOT NULL AND acked_at IS NULL) ORDER BY created_at LIMIT 20`, []);
       for (const r of rows) await this.pollOne(r.job_id).catch((e) => slog.event("KERNEL_RESEARCH_POLL_FAILED", errFields(e)));
-      const left = this.d.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM research_jobs WHERE remote_job_id IS NOT NULL AND (status = 'running' OR acked_at IS NULL)`, [])!.n;
+      const left = this.d.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM research_jobs WHERE status = 'queued' OR (remote_job_id IS NOT NULL AND (status = 'running' OR acked_at IS NULL))`, [])!.n;
       if (left === 0) this.stop();
     } finally {
       this.ticking = false;
     }
   }
 
-  /** 取一次：运行中 → 不变；结束 → 落本机并通知云端删除暂存。 */
-  async pollOne(jobId: string): Promise<void> {
+  /** 取一次：运行中 → 不变；结束 → 落本机并通知云端删除暂存。同一个任务同时只取一次。 */
+  pollOne(jobId: string): Promise<void> {
+    const now = this.polling.get(jobId);
+    if (now) return now;
+    const p = this.fetchOne(jobId).finally(() => this.polling.delete(jobId));
+    this.polling.set(jobId, p);
+    return p;
+  }
+
+  private async fetchOne(jobId: string): Promise<void> {
     const row = this.d.db.get<JobRow>(`SELECT * FROM research_jobs WHERE job_id = ?`, [jobId]);
     if (!row?.remote_job_id) return;
     const task: ResearchTask = { tid: row.tenant_id, uid: row.user_id, mid: row.matter_id };
@@ -271,9 +297,22 @@ export class ResearchJobs {
       this.notify(row.matter_id, jobId, "failed");
       return;
     }
-    if (r.status !== 200) return; // 暂时性错误：下一轮再取
+    if (r.status !== 200) {
+      // 一时取不到的下一轮再取；太大的取多少遍都一样，超过一天的云端已经删了
+      const big = r.json?.error?.code === "research_response_too_large";
+      if (!big && this.now() - Date.parse(row.created_at) < 25 * 3600_000) return;
+      this.fail(jobId, big ? "research_response_too_large" : "research_job_lost", big ? "查到的内容太多，取不回来：减少企业或检查项，分几次查。已经用掉的用量照常计入额度" : "一天多没能取回结果，云端已经删除：请重新发起");
+      this.notify(row.matter_id, jobId, "failed");
+      if (big) await this.ack({ ...row, status: "failed" }, task);
+      else this.d.db.run(`UPDATE research_jobs SET acked_at = ? WHERE job_id = ?`, [new Date(this.now()).toISOString(), jobId]);
+      return;
+    }
     const st = r.json?.status;
-    if (st === "running") return;
+    if (st === "running") {
+      const p = readProgress(r.json?.progress);
+      if (p) this.progress.set(jobId, p);
+      return;
+    }
     const at = new Date(this.now()).toISOString();
     if (st === "done") {
       const files: ResearchFileRef[] = [];
@@ -313,6 +352,21 @@ export class ResearchJobs {
         at,
         jobId,
       ]);
+      // 案号（D-490）与法条（D-692）登记：原始返回里对不上的写进核对提示，不登记
+      try {
+        const raw = (n: string): Buffer | null => {
+          const f = files.find((x) => x.name === n);
+          return f ? this.d.blobs.read(f.storage_uri) : null;
+        };
+        const asked = viewOf(row).request;
+        const more = [
+          ...recordResearchCases(this.d.db, { matterId: row.matter_id, jobId, runId: row.run_id, caseQueries: [...(asked.case_queries ?? []), ...(asked.case_numbers ?? [])], finishedAt: at }, chk.result, raw),
+          ...recordResearchLaws(this.d.db, { matterId: row.matter_id, jobId, finishedAt: at }, chk.result, raw),
+        ];
+        if (more.length > 0) this.d.db.run(`UPDATE research_jobs SET problems = ? WHERE job_id = ?`, [JSON.stringify([...(this.get(row.matter_id, jobId)?.problems ?? []), ...more].slice(0, 60)), jobId]);
+      } catch (e) {
+        slog.event("KERNEL_EXTERNAL_CASES_FAILED", errFields(e));
+      }
       this.notify(row.matter_id, jobId, "done");
     } else if (st === "failed" || st === "cancelled") {
       this.d.db.run(`UPDATE research_jobs SET status = ?, error_code = ?, error_message = ?, usage = ?, finished_at = ? WHERE job_id = ? AND status = 'running'`, [
@@ -338,7 +392,10 @@ export class ResearchJobs {
   async cancel(matterId: string, jobId: string, task: ResearchTask): Promise<ResearchJobView | null> {
     const row = this.d.db.get<JobRow>(`SELECT * FROM research_jobs WHERE job_id = ? AND matter_id = ?`, [jobId, matterId]);
     if (!row) return null;
-    if (row.status === "running" && row.remote_job_id) {
+    if (row.status === "queued") {
+      this.d.db.run(`UPDATE research_jobs SET status = 'cancelled', error_code = 'research_cancelled', error_message = '律师取消了这次检索', finished_at = ? WHERE job_id = ? AND status = 'queued'`, [new Date(this.now()).toISOString(), jobId]);
+      this.notify(matterId, jobId, "cancelled");
+    } else if (row.status === "running" && row.remote_job_id) {
       const r = await this.d.gate.call(task, { op: "ack", job_id: row.remote_job_id }, { background: true }).catch(() => null);
       this.d.db.run(`UPDATE research_jobs SET status = 'cancelled', error_code = 'research_cancelled', error_message = '律师取消了这次检索', finished_at = ?, acked_at = ? WHERE job_id = ? AND status = 'running'`, [
         new Date(this.now()).toISOString(),
@@ -351,6 +408,7 @@ export class ResearchJobs {
   }
 
   private notify(matterId: string, jobId: string, status: ResearchJobStatus): void {
+    this.progress.delete(jobId);
     for (const w of this.waiters.get(jobId) ?? []) w();
     this.waiters.delete(jobId);
     try {
@@ -362,27 +420,20 @@ export class ResearchJobs {
 }
 
 function viewOf(r: JobRow): ResearchJobView {
-  const parse = <T>(s: string | null, d: T): T => {
-    if (!s) return d;
-    try {
-      return JSON.parse(s) as T;
-    } catch {
-      return d;
-    }
-  };
-  const u = parse<{ usage?: ResearchJobView["usage"]; fees?: ResearchJobView["fees"] } | null>(r.usage, null);
+  const u = parseJson<{ usage?: ResearchJobView["usage"]; fees?: ResearchJobView["fees"] } | null>(r.usage, null);
   return {
     job_id: r.job_id,
     status: r.status,
     summary: r.summary,
-    request: parse(r.request, {} as ResearchRequestV1),
-    sources: parse<ResearchSource[]>(r.sources, []),
+    request: parseJson(r.request, {} as ResearchRequestV1),
+    sources: parseJson<ResearchSource[]>(r.sources, []),
     created_at: r.created_at,
     finished_at: r.finished_at,
+    progress: null,
     error: r.error_code ? { code: r.error_code, message: r.error_message ?? "" } : null,
-    result: parse<ResearchResultV1 | null>(r.result, null),
-    files: parse<ResearchFileRef[]>(r.files, []),
-    problems: parse<string[]>(r.problems, []),
+    result: parseJson<ResearchResultV1 | null>(r.result, null),
+    files: parseJson<ResearchFileRef[]>(r.files, []),
+    problems: parseJson<string[]>(r.problems, []),
     usage: u?.usage ?? null,
     fees: u?.fees ?? null,
     artifact_id: r.artifact_id,

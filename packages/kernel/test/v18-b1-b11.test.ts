@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createDocx, readZipText } from "@zr-legal/docx-engine";
 import { checkDeliverable, headingNumberIssues } from "../src/services/deliverable-check.ts";
-import { FACT_NOTE, FACT_NOTE_LEGACY_PREFIX, factSection, hasFactSection, isFactNote, stripFactSection } from "../src/services/fact-refs.ts";
+import { FACT_NOTE, FACT_NOTE_LEGACY_PREFIX, factSection, isFactNote, stripFactSection } from "../src/services/fact-refs.ts";
 import { sectionsOfDocx } from "../src/tools/tools/edit-draft.ts";
 import { agentGoalPrompt, DIRECT_START_LINE, PLAN_FIRST_LINE } from "../src/executor/executor.ts";
 
@@ -90,8 +90,8 @@ test("B1 事实对照说明：新写法不提“系统”“页”；新旧两�
   legacy.paragraphs = [`${FACT_NOTE_LEGACY_PREFIX}，序号与事项“事实”页一致；正文改动后随之更新。“待确认”的事实尚未经律师确认。）`];
   for (const sec of [factSection(rows, 0), legacy]) {
     const xml = readZipText(createDocx("案情分析备忘录", [{ heading: "一、事实", paragraphs: ["双方签订合同（事实 1）。"] }, sec]), "word/document.xml")!;
-    assert.ok(hasFactSection(xml));
     const stripped = stripFactSection(xml);
+    assert.notEqual(stripped, xml);
     assert.equal(stripped.includes("双方签订合同（事实 1）。"), true);
     assert.equal(/事实对照|本节/.test(stripped), false);
   }

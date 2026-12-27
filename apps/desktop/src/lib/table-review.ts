@@ -163,3 +163,10 @@ export const COLUMN_FORMATS: readonly { value: TableColumnView["format"]; label:
 export function draftLabel(template: TableView["template"]): string {
   return template === "evidence_list" ? "据此起草证据目录" : template === "dd_contract_summary" ? "据此起草尽调发现" : "据此设到期提醒";
 }
+
+/** 整行还没填过的材料（V56：先试填几份、只填新加的）。 */
+export function blankDocs(docs: readonly { document_version_id: string; internal?: true }[], cells: readonly Pick<CellView, "document_version_id">[]): string[] {
+  const has = new Set(cells.map((c) => c.document_version_id));
+  // 标了“内部，不提交”的排在最后：先试填的几份不拿它们（P1-7）
+  return [...docs].sort((a, b) => Number(!!a.internal) - Number(!!b.internal)).map((d) => d.document_version_id).filter((id) => !has.has(id));
+}

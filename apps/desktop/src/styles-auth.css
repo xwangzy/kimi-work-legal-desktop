@@ -9,13 +9,13 @@
  *   页脚   一句隐私说明（锁形图标）；特定情况下的补充各一行
  * 无边框窗口：卡片以外的页面区域可拖动窗口。颜色、字号、圆角只用令牌（style-tokens.test.ts）。
  */
-.auth-page { position: relative; min-height: 100vh; box-sizing: border-box; display: grid; place-items: start center; padding: max(40px, calc(50vh - 330px)) 16px 32px; background: var(--bg-sidebar); -webkit-app-region: drag; }
+.auth-page { position: relative; min-height: calc(100 * var(--vh)); box-sizing: border-box; display: grid; place-items: start center; padding: max(40px, calc(calc(50 * var(--vh)) - 330px)) 16px 32px; background: var(--bg-sidebar); -webkit-app-region: drag; }
 .auth-page .auth-card { -webkit-app-region: no-drag; }
 
 /* ── 卡片 ── */
-.auth-card { display: flex; flex-direction: column; min-height: 532px; box-sizing: border-box; width: min(420px, 100%); padding: 0; overflow: hidden; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--r-lg); box-shadow: var(--shadow-composer); }
+.auth-card { display: flex; flex-direction: column; min-height: 532px; box-sizing: border-box; width: min(420px, 100%); padding: 0; overflow: hidden; background: var(--bg-surface); border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-lg); box-shadow: var(--shadow-composer); }
 .auth-card.wide { width: min(420px, 100%); }
-.auth-card-head, .auth-card-head.brand { position: relative; display: flex; align-items: center; height: 64px; padding: 0 32px; background: var(--bg-subtle); border-bottom: 1px solid var(--border-subtle); }
+.auth-card-head, .auth-card-head.brand { position: relative; display: flex; align-items: center; height: 64px; padding: 0 32px; background: var(--bg-subtle); border-bottom: var(--hairline) solid var(--border-subtle); }
 /* 品牌条右侧的细点纹（Kimi 登录框同样的处理），向左渐隐 */
 .auth-card-head::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 58%; pointer-events: none; background-image: radial-gradient(var(--border-default) 0.9px, transparent 1.2px); background-size: 8px 8px; -webkit-mask-image: linear-gradient(to left, var(--text-primary), transparent); mask-image: linear-gradient(to left, var(--text-primary), transparent); }
 .auth-card-head .brand-lockup { position: relative; z-index: 1; }
@@ -46,8 +46,6 @@
 .auth-links .btn-link:hover, .auth-devlimit .btn-link.auth-alt-link:hover { text-decoration-color: currentColor; }
 .auth-title-side { display: inline-flex; align-items: baseline; gap: 10px; }
 /* 第三轮：本机还有别的账号（身份卡下方一行，不在卡底） */
-.auth-others { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: -8px 0 16px; padding: 0 2px; font-size: var(--fs-caption); color: var(--text-secondary); }
-.auth-others .btn-link { padding: 0; font-size: var(--fs-caption); font-weight: var(--fw-medium); color: var(--text-primary); text-decoration: underline; text-decoration-color: var(--border-hover); text-underline-offset: 3px; }
 .auth-step-count { flex: none; font-size: var(--fs-caption); color: var(--text-label); white-space: nowrap; }
 .auth-card .activate-foot { font-size: var(--fs-meta); }
 
@@ -68,18 +66,18 @@
  * 已填的字段也看得出是什么（原来邮箱、密码一填就只剩内容）。不增加框高；标题始终对读屏软件可读。
  */
 .auth-card :is(.auth-form.quiet, .login-box) .field { position: relative; }
-.auth-card :is(.auth-form.quiet, .login-box) .field > span:first-child, .auth-card :is(.auth-form.quiet, .login-box) .field > label > span { position: absolute; z-index: 1; top: 6px; left: 17px; max-width: calc(100% - 140px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); line-height: 14px; color: transparent; pointer-events: none; transform: translateY(3px); transition: color var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard); }
+.auth-card :is(.auth-form.quiet, .login-box) .field > span:first-child, .auth-card :is(.auth-form.quiet, .login-box) .field > label > span { position: absolute; z-index: 1; top: 6px; left: 17px; max-width: calc(100% - 140px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); line-height: 14px; color: transparent; pointer-events: none; transform: translateY(3px); transition: color var(--motion-base) var(--ease-standard), transform var(--motion-base) var(--ease-standard); }
 .auth-card :is(.auth-form.quiet, .login-box) .field:has(.auth-input:not(:placeholder-shown)) > span:first-child, .auth-card :is(.auth-form.quiet, .login-box) .field:has(.auth-input:not(:placeholder-shown)) > label > span, .auth-card :is(.auth-form.quiet, .login-box) .field.auth-readonly-field > span:first-child { color: var(--text-label); transform: none; }
 .auth-card :is(.auth-form.quiet, .login-box) .field .auth-input:not(:placeholder-shown), .auth-card :is(.auth-form.quiet, .login-box) .field:has(.auth-input:not(:placeholder-shown)) .auth-prefix { padding-top: 15px; }
 .auth-card :is(.auth-form.quiet, .login-box) .field:has(.auth-input:not(:placeholder-shown)) .pw-toggle { top: 50%; }
-.auth-card .auth-input, .auth-card .activate-code { box-sizing: border-box; width: 100%; height: 46px; padding: 0 16px; border: 1px solid transparent; border-radius: var(--r-md); background: var(--bg-muted); color: var(--text-primary); font-size: var(--fs-md); box-shadow: none; transition: border-color var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard); }
+.auth-card .auth-input, .auth-card .activate-code { box-sizing: border-box; width: 100%; height: 46px; padding: 0 16px; border: var(--hairline) solid transparent; border-radius: var(--r-md); background: var(--bg-muted); color: var(--text-primary); font-size: var(--fs-md); box-shadow: none; transition: border-color var(--motion-base) var(--ease-standard), background var(--motion-base) var(--ease-standard); }
 .auth-card .activate-code { font-family: var(--font-mono); letter-spacing: 0.04em; }
 .auth-card textarea.activate-code { height: auto; padding: 12px 16px; }
 .auth-card .auth-input:hover, .auth-card .activate-code:hover { border-color: var(--border-default); }
 /* 第 71 批（独立评分区域 1-3）：只有正在输入的框有光晕；浏览器自动填充不另染底色（看起来像两个框同时聚焦） */
 .auth-card .auth-input:not(:focus), .auth-card .activate-code:not(:focus) { box-shadow: none; }
 .auth-card .auth-input:-webkit-autofill { -webkit-box-shadow: 0 0 0 40px var(--bg-muted) inset; -webkit-text-fill-color: var(--text-primary); }
-.auth-card .auth-input:focus, .auth-card .activate-code:focus { outline: none; background: var(--bg-surface); border-color: var(--focus-ring); box-shadow: 0 0 0 3px var(--focus-glow); }
+.auth-card .auth-input:focus, .auth-card .activate-code:focus { outline: none; background: var(--bg-surface); border-color: var(--focus-ring); box-shadow: var(--ring); }
 .auth-card .pw-wrap .auth-input { padding-right: 64px; }
 .auth-card .pw-toggle { right: 14px; font-size: var(--fs-caption); color: var(--text-secondary); }
 .auth-card .pw-toggle:hover, .auth-card .pw-toggle:focus-visible { color: var(--text-primary); text-decoration: none; }
@@ -91,38 +89,38 @@
 .auth-card .pw-rules.idle { display: none; }
 
 /* 手机号：“+86”前缀与输入框是一个整体 */
-.auth-input-group { display: flex; align-items: center; min-width: 0; border: 1px solid var(--border-default); border-radius: var(--r-md); background: var(--bg-main); }
+.auth-input-group { display: flex; align-items: center; min-width: 0; border: var(--hairline) solid var(--border-default); border-radius: var(--r-md); background: var(--bg-main); }
 .auth-input-group:focus-within { border-color: var(--focus-ring); }
-.auth-input-group .auth-prefix { flex: none; padding: 0 10px 0 12px; color: var(--text-primary); font-size: var(--fs-base); border-right: 1px solid var(--border-subtle); line-height: 1; }
+.auth-input-group .auth-prefix { flex: none; padding: 0 10px 0 12px; color: var(--text-primary); font-size: var(--fs-base); border-right: var(--hairline) solid var(--border-subtle); line-height: 1; }
 .auth-input-group .auth-input { flex: 1 1 auto; min-width: 0; border: 0; background: transparent; box-shadow: none; }
 .auth-input-group .auth-input:focus { outline: none; box-shadow: none; }
-.auth-card .auth-input-group { height: 46px; border-color: transparent; background: var(--bg-muted); transition: border-color var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard); }
+.auth-card .auth-input-group { height: 46px; border-color: transparent; background: var(--bg-muted); transition: border-color var(--motion-base) var(--ease-standard), background var(--motion-base) var(--ease-standard); }
 .auth-card .auth-input-group:hover { border-color: var(--border-default); }
-.auth-card .auth-input-group:focus-within { background: var(--bg-surface); border-color: var(--focus-ring); box-shadow: 0 0 0 3px var(--focus-glow); }
+.auth-card .auth-input-group:focus-within { background: var(--bg-surface); border-color: var(--focus-ring); box-shadow: var(--ring); }
 .auth-card .auth-input-group .auth-prefix { padding: 0 12px 0 16px; font-size: var(--fs-md); }
 .auth-card .auth-input-group .auth-input, .auth-card .auth-input-group .auth-input:focus, .auth-card .auth-input-group .auth-input:hover { height: 44px; border: 0; background: transparent; box-shadow: none; }
 
 /* 第 71 批（V45）：重新登录时手机号只读（发出验证码后显示云端回的打码号），不是输入框：无底色、虚线描边 */
-.auth-card .auth-input-group.is-readonly { background: var(--bg-subtle); border: 1px solid transparent; } /* 第 72 批第三轮：只读不用虚线（虚线只表示空槽） */
+.auth-card .auth-input-group.is-readonly { background: var(--bg-subtle); border: var(--hairline) solid transparent; } /* 第 72 批第三轮：只读不用虚线（虚线只表示空槽） */
 .auth-card .auth-input-group.is-readonly:hover { border-color: var(--border-default); }
 .auth-card .auth-input-group.is-readonly .auth-prefix { padding-top: 15px; color: var(--text-secondary); }
 .auth-readonly { flex: 1 1 auto; min-width: 0; padding: 15px 16px 0; font-size: var(--fs-md); color: var(--text-primary); font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
 .auth-readonly.is-pending { color: var(--text-secondary); letter-spacing: 0; }
 
 /* 验证码：输入框内嵌“获取验证码”（竖线隔开的文字按钮） */
-.auth-card .sms-row { display: flex; align-items: center; gap: 0; height: 46px; border: 1px solid transparent; border-radius: var(--r-md); background: var(--bg-muted); transition: border-color var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard); }
+.auth-card .sms-row { display: flex; align-items: center; gap: 0; height: 46px; border: var(--hairline) solid transparent; border-radius: var(--r-md); background: var(--bg-muted); transition: border-color var(--motion-base) var(--ease-standard), background var(--motion-base) var(--ease-standard); }
 .auth-card .sms-row:hover { border-color: var(--border-default); }
-.auth-card .sms-row:focus-within { background: var(--bg-surface); border-color: var(--focus-ring); box-shadow: 0 0 0 3px var(--focus-glow); }
+.auth-card .sms-row:focus-within { background: var(--bg-surface); border-color: var(--focus-ring); box-shadow: var(--ring); }
 .auth-card .sms-row .auth-input, .auth-card .sms-row .auth-input:focus, .auth-card .sms-row .auth-input:hover { height: 44px; border: 0; background: transparent; box-shadow: none; }
 .auth-card .sms-row .sms-send { position: relative; flex: none; height: 44px; padding: 0 16px; border: 0; border-radius: 0 var(--r-md) var(--r-md) 0; background: transparent; color: var(--text-primary); font-size: var(--fs-base); font-weight: var(--fw-medium); white-space: nowrap; }
-.auth-card .sms-row .sms-send::before { content: ""; position: absolute; left: 0; top: 13px; bottom: 13px; border-left: 1px solid var(--border-default); }
+.auth-card .sms-row .sms-send::before { content: ""; position: absolute; left: 0; top: 13px; bottom: 13px; border-left: var(--hairline) solid var(--border-default); }
 .auth-card .sms-row .sms-send:hover:not(:disabled) { background: var(--bg-hover-soft); }
 .auth-card .sms-row .sms-send:disabled { color: var(--text-secondary); cursor: default; }
 .auth-card .sms-hint { padding: 0 4px; font-size: var(--fs-meta); color: var(--text-secondary); }
 .auth-card .sms-hint.sms-hint-warn { color: var(--status-warning-text); }
 
 /* ── 按钮 ── */
-.auth-card .activate-submit, .auth-card .auth-btn { width: 100%; height: 46px; margin-top: 4px; padding: 0 16px; border-radius: var(--r-md); font-size: var(--fs-md); font-weight: var(--fw-medium); }
+.auth-card .activate-submit, .auth-card .auth-btn { width: 100%; margin-top: 4px; padding: 0 16px; border-radius: var(--r-md); font-size: var(--fs-md); font-weight: var(--fw-medium); }
 /* 不可点：实心中灰白字（不用半透明：部分合成层上出现竖向接缝），既不像输入框，也不像可点的黑按钮 */
 .auth-card .activate-submit:disabled, .auth-card .auth-btn:disabled { background: var(--btn-primary-disabled); border-color: transparent; color: var(--btn-primary-disabled-text); opacity: 1; cursor: default; }
 .auth-card .activate-actions { gap: 10px; margin-top: 16px; }
@@ -145,8 +143,7 @@
 .auth-links .btn-link { padding: 0; font-size: var(--fs-caption); color: var(--text-primary); font-weight: var(--fw-medium); }
 .auth-links .btn-link:hover { text-decoration: underline; }
 .auth-links-end { margin-left: auto; }
-.auth-links-note { margin-left: auto; font-size: var(--fs-meta); color: var(--text-label); }
-.auth-alt { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 28px; margin: auto 0 0; padding-top: 16px; border-top: 1px solid var(--border-subtle); }
+.auth-alt { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 28px; margin: auto 0 0; padding-top: 16px; border-top: var(--hairline) solid var(--border-subtle); }
 .auth-card-body > form + .auth-alt, .auth-card-body > .login-box + .auth-alt { margin-top: 22px; }
 .auth-alt .btn-link { padding: 0; font-size: var(--fs-caption); color: var(--text-secondary); }
 .auth-alt .btn-link:hover { color: var(--text-primary); }
@@ -159,27 +156,26 @@
 /* ── 取登录方式期间的骨架与“取不到” ── */
 .auth-skeleton { display: flex; flex-direction: column; gap: 12px; }
 .auth-skel-tabs { display: flex; gap: 24px; margin: 0 0 8px; }
-.auth-skel-bar { display: block; border-radius: var(--r-md); background: linear-gradient(90deg, var(--bg-muted) 0%, var(--bg-subtle) 50%, var(--bg-muted) 100%); background-size: 200% 100%; animation: auth-shimmer 1.4s var(--ease-standard) infinite; }
+.auth-skel-bar { display: block; border-radius: var(--r-md); background: var(--bg-muted); animation: kwl-shimmer 1.2s var(--ease-in-out) infinite; }
 .auth-skel-bar.w-tab { width: 76px; height: 20px; border-radius: var(--r-xs); }
 .auth-skel-bar.w-input { height: 46px; }
 .auth-skel-bar.w-btn { height: 46px; margin-top: 4px; }
 .auth-skel-label { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 6px 0 0; font-size: var(--fs-caption); color: var(--text-secondary); }
 .auth-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: auth-dot 1.2s var(--ease-standard) infinite; }
-@keyframes auth-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @keyframes auth-dot { 0%, 100% { transform: scale(0.7); } 50% { transform: scale(1.15); } }
 @media (prefers-reduced-motion: reduce) { .auth-skel-bar, .auth-dot { animation: none; } }
-.auth-unavailable { padding: 18px 18px 16px; border-radius: var(--r-md); background: var(--status-warning-bg-soft); border: 1px solid var(--status-warning-border); }
+.auth-unavailable { padding: 18px 18px 16px; border-radius: var(--r-md); background: var(--status-warning-bg-soft); border: var(--hairline) solid var(--status-warning-border); }
 .auth-unavailable-title { font-size: var(--fs-md); font-weight: var(--fw-strong); color: var(--text-primary); margin: 0 0 6px; }
 .auth-unavailable-text { margin: 0 0 14px; font-size: var(--fs-body); line-height: 1.65; color: var(--text-strong); }
 .auth-unavailable-actions { display: flex; align-items: center; gap: 12px; }
 .auth-unavailable-actions .auth-btn { width: auto; min-width: 96px; height: 40px; margin: 0; }
 
 /* 等待批准、核对码等在卡片里的间距 */
-.auth-card .activate-checkcode { margin: 6px 0 14px; border-radius: var(--r-md); border: 1px solid var(--border-subtle); background: var(--bg-subtle); color: var(--text-primary); }
+.auth-card .activate-checkcode { margin: 6px 0 14px; border-radius: var(--r-md); border: var(--hairline) solid var(--border-subtle); background: var(--bg-subtle); color: var(--text-primary); }
 .auth-card .section-title { margin: 18px 0 8px; font-size: var(--fs-body); }
 
 /* ── 重新登录：上次登录的账号（头像 + 姓名 + 邮箱） ── */
-.auth-reloginwho { display: flex; align-items: center; gap: 12px; margin: 0 0 18px; padding: 12px 14px; border-radius: var(--r-md); background: var(--bg-subtle); border: 1px solid var(--border-subtle); }
+.auth-reloginwho { display: flex; align-items: center; gap: 12px; margin: 0 0 18px; padding: 12px 14px; border-radius: var(--r-md); background: var(--bg-subtle); border: var(--hairline) solid var(--border-subtle); }
 .auth-reloginwho .user-avatar { flex: none; width: 34px; height: 34px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-bg); color: var(--accent-text); font-weight: var(--fw-strong); font-size: var(--fs-body); }
 .auth-reloginwho-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-body); }
 .auth-reloginwho-text b { font-weight: var(--fw-strong); color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -187,54 +183,43 @@
 
 /* ── 电脑数已满：选一台移除（单选卡片列表） ── */
 /* 重新登录页里登录框换成“选一台移除”时，外层的标题行与上次账号让位（一张卡只有一个标题） */
-.auth-card-body:has([data-auth-step="device-limit"]) > .auth-title-row, .auth-card-body:has([data-auth-step="device-limit"]) > .auth-reloginwho, .auth-card-body:has([data-auth-step="device-limit"]) > .auth-lead, .auth-card-body:has([data-auth-step="forgot"]) > .auth-title-row, .auth-card-body:has([data-auth-step="forgot"]) > .auth-reloginwho, .auth-card-body:has([data-auth-step="forgot"]) > .auth-lead, .auth-card-body:has([data-auth-step="forgot"]) > .auth-others, .auth-card-body:has([data-auth-step="device-limit"]) > .auth-others, .auth-card-body:has(.auth-switching) > .auth-others, .auth-card-body:has(.auth-switching) > .auth-title-row, .auth-card-body:has(.auth-switching) > .auth-reloginwho { display: none; }
+.auth-card-body:has([data-auth-step="device-limit"]) > .auth-title-row, .auth-card-body:has([data-auth-step="device-limit"]) > .auth-reloginwho, .auth-card-body:has([data-auth-step="device-limit"]) > .auth-lead, .auth-card-body:has([data-auth-step="forgot"]) > .auth-title-row, .auth-card-body:has([data-auth-step="forgot"]) > .auth-reloginwho, .auth-card-body:has([data-auth-step="forgot"]) > .auth-lead, .auth-card-body:has(.auth-switching) > .auth-title-row, .auth-card-body:has(.auth-switching) > .auth-reloginwho { display: none; }
 .auth-devlimit { display: flex; flex-direction: column; gap: 12px; }
-.auth-devlimit .auth-title-row { margin-bottom: 8px; }
-.auth-devlimit .auth-lead { margin: 0 0 6px; }
 .auth-devlimit .auth-lead b { font-weight: var(--fw-medium); color: var(--text-primary); }
-.auth-device-tag { padding: 1px 6px; border-radius: var(--r-xs); background: var(--bg-muted); color: var(--text-secondary); font-size: var(--fs-meta); font-weight: var(--fw-medium); }
+.auth-device-tag { padding: 1px 6px; border-radius: var(--r-full); background: var(--bg-muted); color: var(--text-secondary); font-size: var(--fs-meta); font-weight: var(--fw-medium); }
 .auth-devices { display: flex; flex-direction: column; gap: 8px; }
-.auth-device-row { display: flex; align-items: center; gap: 12px; width: 100%; box-sizing: border-box; padding: 12px 14px; border: 1px solid var(--border-subtle); border-radius: var(--r-md); background: var(--bg-surface); color: var(--text-primary); text-align: left; font: inherit; transition: border-color var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard); }
+.auth-device-row { display: flex; align-items: center; gap: 12px; width: 100%; box-sizing: border-box; padding: 12px 14px; border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-md); background: var(--bg-surface); color: var(--text-primary); text-align: left; font: inherit; transition: border-color var(--motion-base) var(--ease-standard), background var(--motion-base) var(--ease-standard); }
 button.auth-device-row { cursor: pointer; }
 button.auth-device-row:hover:not(:disabled) { border-color: var(--border-hover); background: var(--bg-subtle); }
-button.auth-device-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+button.auth-device-row:focus-visible { outline: 2px solid transparent; box-shadow: var(--ring); }
 .auth-device-row.on, button.auth-device-row.on:hover:not(:disabled) { border-color: var(--text-primary); box-shadow: inset 0 0 0 1px var(--text-primary); background: var(--bg-surface); }
 .auth-device-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: var(--r-sm); background: var(--bg-muted); color: var(--text-label); }
 .auth-device-icon svg { width: 18px; height: 18px; }
 .auth-device-text { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
 .auth-device-text b { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-body); font-weight: var(--fw-strong); color: var(--text-primary); }
-.auth-device-text > span { font-size: var(--fs-caption); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.auth-device-live { padding: 1px 6px; border-radius: var(--r-xs); background: var(--status-success-bg); color: var(--status-success-text); font-size: var(--fs-meta); font-weight: var(--fw-medium); }
-.auth-device-radio { flex: none; width: 18px; height: 18px; box-sizing: border-box; border: 2px solid var(--border-hover); border-radius: 50%; }
-.auth-device-row.on .auth-device-radio { border: 5px solid var(--text-primary); }
+.auth-device-text > span { font-size: var(--fs-caption); color: var(--text-secondary); }
 /* 第 71 批（V45，D-298）：不能选的行（已退出登录的电脑不占名额、这台电脑本身）——降低对比、不响应悬停 */
 .auth-device-row.off { background: var(--bg-subtle); }
 .auth-device-row.off .auth-device-text b, .auth-device-row.off .auth-device-icon { color: var(--text-secondary); }
-.auth-device-row.off .auth-device-radio { visibility: hidden; }
 /* 第 71 批（V45，独立评分区域 9）：这台电脑——虚线框、不置灰（不是“不可用”，是“你在这里”），标签反白；只有一台可选时整行就是目标（实线框、无单选） */
 .auth-device-row.is-this { background: var(--bg-subtle); border-style: solid; border-color: var(--border-subtle); } /* 第 72 批第二轮：虚线只表示“空槽 / 可放入”（设计评分跨页第 6 条），这台电脑改实线浅底 */
 .auth-device-row.is-this .auth-device-text b, .auth-device-row.is-this .auth-device-icon { color: var(--text-primary); }
 .auth-device-tag.is-this { background: var(--text-primary); color: var(--bg-surface); }
 .auth-device-row.is-target { border-color: var(--text-primary); box-shadow: inset 0 0 0 1px var(--text-primary); }
-.auth-device-row.is-target.is-danger { border-color: var(--status-danger-border); box-shadow: inset 0 0 0 1px var(--status-danger-border); }
-.auth-card .auth-warn { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 9px 12px; border-radius: var(--r-sm); border: 1px solid var(--status-warning-border); background: var(--status-warning-bg-soft); color: var(--status-warning-text); font-size: var(--fs-caption); line-height: 1.6; }
+.auth-device-row.is-target.is-danger { border-color: var(--status-danger-border); }
+.auth-card .auth-warn { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 9px 12px; border-radius: var(--r-sm); border: var(--hairline) solid var(--status-warning-border); background: var(--status-warning-bg-soft); color: var(--status-warning-text); font-size: var(--fs-caption); line-height: 1.6; }
 .auth-card .auth-warn svg { flex: none; margin-top: 2px; }
 button.auth-device-row.off { cursor: default; }
 .auth-devlimit .btn-danger-solid.activate-submit { border-radius: var(--r-md); }
 .auth-devlimit .auth-alt-link { align-self: center; margin-top: 2px; }
 
 /* 旧类名的兼容（设置页里的就地登录框沿用） */
-.auth-card .auth-sub { margin: -10px 0 4px; font-size: var(--fs-caption); line-height: 1.6; color: var(--text-secondary); }
-.auth-card .auth-check { margin: 2px 0 0; font-size: var(--fs-caption); color: var(--text-secondary); }
-.auth-card .auth-check-note { margin: -6px 0 0 22px; font-size: var(--fs-meta); line-height: 1.6; color: var(--text-secondary); }
-.auth-foot-lead { display: block; margin-bottom: 4px; }
 
 @media (max-width: 520px) {
   .auth-card-body { padding: 24px 20px 20px; }
   .auth-card-head, .auth-card-head.brand { padding: 0 20px; }
   .auth-card-foot { padding: 0 20px 18px; }
 }
-.auth-card .auth-seg { margin: 0 0 4px; }
 
 /* 第 69 批第三轮（独立评审 R2-4）：深色下输入框比卡片亮一档、禁用主按钮压暗（原来输入框与卡片几乎同色，禁用按钮反而最亮） */
 :root[data-theme="dark"] .auth-card .auth-input, :root[data-theme="dark"] .auth-card .activate-code, :root[data-theme="dark"] .auth-card .auth-input-group, :root[data-theme="dark"] .auth-card .sms-row { background: var(--bg-elevated); }
@@ -248,7 +233,7 @@ button.auth-device-row.off { cursor: default; }
 .auth-devlimit .auth-lead { margin: 0 0 4px; }
 .auth-device-text > span { overflow: visible; white-space: normal; text-overflow: clip; }
 .auth-device-dot { flex: none; width: 6px; height: 6px; border-radius: var(--r-full); background: var(--status-success-text); }
-.auth-device-check { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: var(--r-full); border: 1px solid var(--border-default); color: transparent; }
+.auth-device-check { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: var(--r-full); border: var(--hairline) solid var(--border-default); color: transparent; }
 .auth-device-check svg { width: 12px; height: 12px; }
 .auth-device-check.on { border-color: var(--btn-primary); background: var(--btn-primary); color: var(--btn-primary-text); }
 .auth-device-row.on, button.auth-device-row.on:hover:not(:disabled), .auth-device-row.is-target { border-color: var(--text-primary); box-shadow: none; }

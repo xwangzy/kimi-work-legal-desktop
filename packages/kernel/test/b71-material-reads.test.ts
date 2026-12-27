@@ -95,6 +95,9 @@ test("D1：没勾材料的任务经本机工具端点读了 2 份（其中一份
 test("D1：勾了材料照旧按发起时载入的份数；老任务没有 on_demand 记录的如实标“没有逐份读取记录”，不推算成 0/0", () => {
   assert.deepEqual(materialsCheckOf({ requested: 2, loaded: 2, failed: 0 }, new Set(), () => null), { loaded: 2, requested: 2, failed: 0 });
   assert.deepEqual(materialsCheckOf({ requested: 3, loaded: 2, failed: 1 }, new Set(["x"]), () => null), { loaded: 2, requested: 3, failed: 1 });
+  // 有逐份打开的记录：写打开过几份，没打开的点名（V56）
+  const pv = [{ document_version_id: "x" }, { document_version_id: "y" }];
+  assert.deepEqual(materialsCheckOf({ requested: 2, loaded: 2, failed: 0, parse_versions: pv }, new Set(["x"]), (d) => `${d}.docx`), { loaded: 2, requested: 2, failed: 0, read: 1, unread_files: ["y.docx"] });
   assert.deepEqual(materialsCheckOf({ requested: 0, loaded: 0, failed: 0 }, new Set(), () => null), { on_demand: true, tracked: false });
   assert.deepEqual(materialsCheckOf(null, new Set(), () => null), { note: "非任务产出" });
   // 本事项没有材料

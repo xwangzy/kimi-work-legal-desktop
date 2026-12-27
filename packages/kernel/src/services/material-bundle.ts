@@ -15,7 +15,7 @@ import { crc32, inflateRawSync } from "node:zlib";
 import { randomUUID } from "node:crypto";
 import { DomainError } from "@zr-legal/domain";
 import { legacyFormatNotice } from "./parser.ts";
-import { FOLDER_MAX_FILES, MIME_BY_EXT, UNSUPPORTED_REASON, appDataRoot, ignoredFolderEntry, realOrSelf, walkFolder, within, type FolderSkip } from "./matter-folder.ts";
+import { FOLDER_MAX_FILES, MIME_BY_EXT, UNSUPPORTED_REASON, appDataRoot, ignoredFolderEntry, importable, realOrSelf, walkFolder, within, type FolderSkip } from "./matter-folder.ts";
 
 /** 单份上限（与 materials.import 一致）。 */
 export const BUNDLE_MAX_FILE_BYTES = 100 * 1024 * 1024;
@@ -207,7 +207,7 @@ export function scanZip(buf: Buffer): { items: { rel: string; zip: ZipItem }[]; 
       skipped.push({ rel_path: rel, reason: "压缩包里的压缩包没有展开：请先解压它，再导入里面的文件" });
       continue;
     }
-    if (!MIME_BY_EXT[ext]) {
+    if (!importable(ext)) {
       skipped.push({ rel_path: rel, reason: legacyFormatNotice(leaf) ?? UNSUPPORTED_REASON });
       continue;
     }

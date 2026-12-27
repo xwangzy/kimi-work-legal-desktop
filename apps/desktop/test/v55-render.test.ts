@@ -5,116 +5,46 @@
  */
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { createReadStream, existsSync, mkdtempSync, rmSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import { dirname, extname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { AI_REVISION_AUTHOR } from "../../../packages/kernel/src/services/structured-patch.ts";
 import { makeKernel, type TestKernel } from "../../../packages/kernel/test/helpers.ts";
 import { editBlockText, projectDocx } from "@zr-legal/docx-engine";
 import { answerDocx, newMatter, putArtifact } from "../../../packages/kernel/test/v55-helpers.ts";
-
-const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
-
-async function browserOf(): Promise<any | null> {
-  for (const c of [process.env.KWL_PLAYWRIGHT, "playwright", join(dirname(process.execPath), "..", "lib", "node_modules", "playwright", "index.mjs")]) {
-    if (!c) continue;
-    try {
-      return await (await import(c)).chromium.launch({ headless: true });
-    } catch {
-      /* 换下一处 */
-    }
-  }
-  return null;
-}
+import { NO_BROWSER, openRig, type Rig, type Seat } from "./ui-rig.ts";
 
 let k: TestKernel;
-let server: Server;
-let browser: any = null;
+let rig: Rig | null = null;
 let page: any;
-let out = "";
-let base = "";
+let open: Seat["open"];
+let skipGuide: Seat["skipGuide"];
+let seen: Seat["seen"];
 let M = "";
 let A = "";
-const errors: string[] = [];
 
 before(async () => {
-  browser = await browserOf();
-  if (!browser) return;
+  rig = await openRig();
+  if (!rig) return;
   k = await makeKernel({}, "render-firm");
   M = await newMatter(k, { client_name: "青禾设备有限公司", counterparty: "云岚贸易有限公司" });
   // 稿子里留着 AI 改过、律师还没看的一处
   const d = answerDocx();
   const i = projectDocx(d).blocks.find((b) => b.text.includes("未举证"))!.index;
   A = putArtifact(k, M, editBlockText(d, i, "原告至今没有提交证明实际损失的证据。", { author: AI_REVISION_AUTHOR }), { tenant: k.kernel.identity.tenantId, user: k.kernel.identity.userId, filename: "民事答辩状.docx" });
-  out = mkdtempSync(join(tmpdir(), "kwl-render-"));
-  const { build } = await import("vite");
-  await build({ root: ROOT, configFile: join(ROOT, "vite.config.ts"), logLevel: "error", build: { outDir: out, emptyOutDir: true } });
-  server = createServer((req, res) => {
-    const f = join(out, decodeURIComponent((req.url ?? "/").split("?")[0]!).replace(/^\/+/, "") || "index.html");
-    if (!f.startsWith(out) || !existsSync(f)) return void res.writeHead(404).end();
-    res.writeHead(200, { "content-type": MIME[extname(f)] ?? "application/octet-stream" });
-    createReadStream(f).pipe(res);
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  base = `http://127.0.0.1:${(server.address() as { port: number }).port}/index.html`;
-  page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
-  page.on("pageerror", (e: Error) => errors.push(e.message));
-  await page.exposeFunction("__kernel", async (method: string, params: unknown) => {
-    try {
-      return { ok: true, result: await k.inv(method, params ?? {}) };
-    } catch (e) {
-      return { ok: false, error: { code: (e as { code?: string }).code ?? "internal", message: (e as Error).message } };
-    }
-  });
-  await page.addInitScript(() => {
-    const w = window as any;
-    w.zrKernel = {
-      platform: "darwin",
-      frameless: false,
-      onEvent: () => () => {},
-      setWindowTheme: () => {},
-      updateStatus: async () => null,
-      rendererNet: async () => ({ blocked: 0 }),
-      reportUnsaved: (n: number) => void (w.__unsaved = n),
-      onSaveNow: (cb: () => Promise<number>) => {
-        w.__saveNow = cb;
-        return () => {};
-      },
-      invoke: async (m: string, p: unknown) => {
-        const r = await w.__kernel(m, p);
-        if (!r.ok) throw Object.assign(new Error(r.error.message), { code: r.error.code });
-        return r.result;
-      },
-    };
-  });
+  ({ page, open, skipGuide, seen } = await rig.seat((m, p) => k.inv(m, p as any)));
 });
 after(async () => {
-  await browser?.close();
-  server?.close();
+  await rig?.close();
   await k?.kernel.close();
-  if (out) rmSync(out, { recursive: true, force: true });
 });
 
-const open = async (hash: string): Promise<void> => {
-  await page.goto(`${base}#${hash}`);
-};
-/** 新装第一次打开有上手导览，和律师一样点“跳过”。 */
-const skipGuide = async (): Promise<void> => {
-  const skip = page.getByRole("button", { name: "跳过", exact: true }).first();
-  await skip.waitFor({ timeout: 10_000 }).then(() => skip.click(), () => {});
-};
-const seen = async (text: string | RegExp): Promise<void> => void (await page.getByText(text).first().waitFor({ timeout: 15_000 }));
-
 test("首页 → 稿子 → 签发 → 导出：律师看到的字与点了之后去哪", { timeout: 180_000 }, async (t) => {
-  if (!browser) return t.skip("没有找到 Playwright 或浏览器：npm i -g playwright && npx playwright install chromium，或设 KWL_PLAYWRIGHT");
+  if (!rig) return t.skip(NO_BROWSER);
 
-  await t.test("首页列出待看的稿子，点一下打开的就是那一份", async () => {
+  await t.test("首页一行说有几件等我处理；任务页列出待看的稿子，点一下打开的就是那一份", async () => {
     await open("/home");
     await skipGuide();
-    await seen(/等我处理的/);
+    await page.locator(".brief-line").waitFor({ timeout: 15_000 });
+    await open("/tasks/todo");
+    await seen(/待我看的稿子/);
     const row = page.locator(".hi-row", { hasText: "民事答辩状 第 1 版" });
     await row.first().waitFor({ timeout: 15_000 });
     await row.first().click();
@@ -192,5 +122,31 @@ test("首页 → 稿子 → 签发 → 导出：律师看到的字与点了之�
     await page.locator(".an-nav").first().waitFor({ state: "detached", timeout: 15_000 });
   });
 
-  assert.deepEqual(errors, [], "页面没有抛出异常");
+  await t.test("技能越用越合手：两次都补过同样的要求，技能页提示；勾选、改好、存成自己的一份，再打开就不提示了", async () => {
+    const who = k.kernel.identity;
+    let n = 0;
+    const run = (mid: string, snap: Record<string, unknown>): string => {
+      const id = `run_tune_${++n}`;
+      k.kernel.db.run(`INSERT INTO runs (run_id, tenant_id, matter_id, scenario, workflow_version, status, idempotency_key, input_snapshot, budget_points, points_reserved, created_by, created_at) VALUES (?,?,?,'a1.agent_task','t','succeeded',?,?,1,0,?,?)`, [id, who.tenantId, mid, id, JSON.stringify(snap), who.userId, new Date(Date.now() - 60_000 + n * 1000).toISOString()]);
+      return id;
+    };
+    const N = await newMatter(k, { title: "另一个案子（虚构）" });
+    for (const mid of [M, N]) run(mid, { skill: "defense-draft", followup_of: run(mid, { skill: "defense-draft", goal: "写答辩状" }), goal: "先写结论再写理由；每条理由后面注明证据编号" });
+    await open("/methods/mine");
+    await seen(/每次之后你都又补了要求/);
+    if (process.env.KWL_SHOT) await page.screenshot({ path: `${process.env.KWL_SHOT}/tune-1.png` });
+    await page.getByRole("button", { name: "存成我的一份" }).click();
+    await seen("用过之后你补过的要求");
+    await page.getByLabel("第 2 条要求").fill("每条理由后面注明证据编号和页码");
+    if (process.env.KWL_SHOT) await page.screenshot({ path: `${process.env.KWL_SHOT}/tune-2.png` });
+    await page.getByRole("button", { name: "加成步骤" }).click();
+    assert.equal(await page.getByLabel("第 2 步", { exact: true }).inputValue(), "每条理由后面注明证据编号和页码");
+    await page.getByRole("button", { name: "确认保存" }).click();
+    await seen(/已存成你的技能/);
+    const [m] = (await k.inv("learned.methods", {})).mine;
+    assert.deepEqual([m.body.base_skill, m.body.steps.map((s: any) => s.text)], ["defense-draft", ["先写结论再写理由", "每条理由后面注明证据编号和页码"]]);
+    assert.deepEqual((await k.inv("learned.skill_hints", {})).hints, []);
+  });
+
+  assert.deepEqual(rig!.errors, [], "页面没有抛出异常");
 });

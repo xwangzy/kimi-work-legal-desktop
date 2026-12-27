@@ -1,10 +1,10 @@
 /**
- * 第 7 批界面纯函数：执行页步骤时刻（Y4 R-12）与子任务折叠（Y4 #33）。
+ * 第 7 批界面纯函数：执行页步骤时刻（Y4 R-12）；旧任务里派过子任务的记录照常打开。
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fmtShortTime, stepTime } from "../src/lib/labels.ts";
-import { buildSteps, groupSubtaskSteps, keyStepKeys, type Step } from "../src/lib/timeline.ts";
+import { buildSteps, flowOf, keyStepKeys, type Step } from "../src/lib/timeline.ts";
 
 test("R-12 步骤时刻：律师层相对时间、处理细节时分秒，悬停完整时间；时间不再拼进说明文字", () => {
   const now = Date.parse("2026-10-15T10:00:00+08:00");
@@ -27,16 +27,24 @@ test("R-12 步骤时刻：律师层相对时间、处理细节时分秒，悬停
   assert.ok(steps.every((s) => !/\d{1,2}:\d{2}:\d{2}/.test(s.meta ?? "")));
 });
 
-test("#33 子任务折叠（复核 S7B-05）：同一子任务的步骤归为一组（交错也归到一起），只有一步的不成组，联网步骤不折叠，按出现顺序称子任务 1、2", () => {
-  const st = (key: string, agent?: string, icon: Step["icon"] = "ok", title = `步骤 ${key}`): Step => ({ key, level: "lawyer", icon, title, ...(agent ? { agent } : {}) });
-  const items = groupSubtaskSteps([st("1"), st("2", "ag_x"), st("3", "ag_y", "wait"), st("4", "ag_x", "fail"), st("5", "ag_x", "ok", "联网查资料"), st("6"), st("7", "ag_x"), st("8", "ag_z")]);
-  const view = items.map((i) => (i.kind === "step" ? `${i.label ? `${i.label}/` : ""}${i.step.key}` : `${i.label}:${i.steps.map((s) => s.key).join(",")}`));
-  assert.deepEqual(view, ["1", "子任务 1:2,4,7", "子任务 2/3", "子任务 1/5", "6", "子任务 3/8"]);
-  const g = items[1]!;
-  assert.ok(g.kind === "sub" && g.failed && g.done, "组内有失败即标失败；没有在等待的步骤即已结束");
-  assert.ok(!JSON.stringify(items.map((i) => (i.kind === "sub" ? i.label : i.label ?? ""))).includes("ag_"), "不显示引擎内部编号");
-  const running = groupSubtaskSteps([st("a", "ag_q"), st("b", "ag_q", "wait")])[0]!;
-  assert.ok(running.kind === "sub" && !running.done && !running.failed);
+test("旧任务里派过子任务的记录：照常打开——子任务的步骤和别的步骤一样排，起止不再单列，不露英文与内部编号", () => {
+  const at = "2026-10-15T09:58:00+08:00";
+  const events = [
+    ["run.started", {}],
+    ["agent.tool_started", { tool_call_id: "a", tool: "Agent", agent_id: "main", description: "核对第七条" }],
+    ["agent.subagent", { subagent_id: "ag_x", event: "spawned", swarm_index: null, background: false, tokens: null }],
+    ["agent.tool_started", { tool_call_id: "b", tool: "Read", agent_id: "ag_x" }],
+    ["agent.tool_result", { tool_call_id: "b", agent_id: "ag_x", is_error: false }],
+    ["agent.subagent", { subagent_id: "ag_x", event: "failed", swarm_index: null, background: false, tokens: 125 }],
+    ["agent.tool_result", { tool_call_id: "a", agent_id: "main", is_error: false }],
+    ["agent.approval_requested", { approval_id: "p", tool: "AgentSwarm", reason: "over_budget", agent_id: "main" }],
+    ["agent.approval_decided", { approval_id: "p", decision: "approve", scope: "once" }],
+    ["run.succeeded", {}],
+  ].map(([type, payload], i) => ({ event_id: i + 1, seq: i + 1, type, payload, created_at: at }));
+  const steps = buildSteps(events as never);
+  assert.deepEqual(steps.map((s) => s.title), ["已收到任务", "子任务", "阅读材料", "你已同意：子任务", "已完成"]);
+  assert.deepEqual(flowOf(steps).map((x) => x.kind), ["step", "activity", "step", "step"]);
+  assert.doesNotMatch(JSON.stringify(steps.map((s) => [s.title, s.detail, s.meta])), /ag_x|Agent|subagent/);
 });
 
 test("R-12 关键步骤（复核 S7B-06）：律师层只有第一步、最后一步、等你处理和没有完成的步骤显示时刻", () => {

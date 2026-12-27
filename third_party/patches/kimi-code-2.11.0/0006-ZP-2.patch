@@ -1,0 +1,31 @@
+ZP-2 项目级 MCP 配置不加载
+
+diff --git a/packages/agent-core-v2/src/features/mcp/app/mcpConfig/configLoader.ts b/packages/agent-core-v2/src/features/mcp/app/mcpConfig/configLoader.ts
+index 9431cfa5113cd8fde25b6f9903f0655593a2ae70..21a58925ca5565c41c853f06e5e7b1e12908213b 100644
+--- a/packages/agent-core-v2/src/features/mcp/app/mcpConfig/configLoader.ts
++++ b/packages/agent-core-v2/src/features/mcp/app/mcpConfig/configLoader.ts
+@@ -1,4 +1,4 @@
+-import { dirname, join, normalize } from 'pathe';
++import { join, normalize } from 'pathe';
+ 
+ import { resolveKimiHome } from '#/app/bootstrap/bootstrap';
+ import {
+@@ -93,17 +93,7 @@ export async function loadMcpConfigLayers(
+     origin: paths.user,
+     servers: await readMcpJson(input.fs, paths.user),
+   };
+-  if (input.includeProject === false) return [user, ...managedLayers];
+-  const [projectRoot, project] = await Promise.all([
+-    readMcpJson(input.fs, paths.projectRoot, { stdioCwdBase: dirname(paths.projectRoot) }),
+-    readMcpJson(input.fs, paths.project),
+-  ]);
+-  return [
+-    user,
+-    { sourceId: 'project-root', origin: paths.projectRoot, servers: projectRoot },
+-    { sourceId: 'workspace', origin: paths.project, servers: project },
+-    ...managedLayers,
+-  ];
++  return [user, ...managedLayers];
+ }
+ 
+ export function mergeMcpServerEntries(

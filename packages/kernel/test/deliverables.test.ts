@@ -96,7 +96,8 @@ test("S1b: 回稿比对检出静默改动并产出报告与差异表（本机完
   assert.match(repText, /旧稿《我方稿\.docx》；新稿（回稿）《对方回稿\.docx》/);
   assert.match(repText, /【修改·未标修订（静默）】旧稿第 \d+ 段 → 新稿第 \d+ 段/);
   assert.match(repText, /比对范围：正文段落/);
-  assert.match(repText, /对方回稿：比对与重审/);
+  assert.doesNotMatch(repText, /抽查|会调用 AI|需要律师/, "报告会另存对外版：不写给自己人看的话（V56 界面评审 N13）");
+  assert.equal((await inv("artifacts.citations", { artifact_version_id: rep.artifact_version_id })).citations.unrecognized, 0, "合同自己的条款号不报成没认出的法条");
   assert.equal(/§\d/.test(repText), false, "报告里没有内部编号");
   const tbl = artifacts.find((a: any) => a.kind === "s1b_diff_table");
   const sheet = readZipText(await downloadArtifact(inv, tbl.artifact_version_id), "xl/worksheets/sheet1.xml") ?? "";

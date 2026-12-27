@@ -62,7 +62,7 @@ test("合读提示：建工解释（一）→ 法释〔2026〕12号；民间借�
     assert.match(c1.read_with[0], /法释〔2026〕12号.*以前发布的司法解释与本解释不一致的，以本解释为准/);
     const pl5 = lawGetArticle(lawdb, { law: "民间借贷规定", article: 5, as_of: AS_OF }) as any;
     assert.match(pl5.read_with[0], /法释〔2026〕19号.*此前发布的司法解释与本规定不一致的，以本规定为准/);
-    assert.equal((lawGetArticle(lawdb, { law: "民间借贷规定", article: 1, as_of: AS_OF }) as any).read_with, undefined, "与民刑交叉无关的条没有合读提示");
+    assert.equal((lawGetArticle(lawdb, { law: "民间借贷规定", article: 2, as_of: AS_OF }) as any).read_with, undefined, "与民刑交叉无关的条没有合读提示");
     const cp93 = verdict(lawdb, "民诉法解释", 93, AS_OF);
     assert.ok(cp93.reasons.some((r: string) => r.startsWith("read_with:") && r.includes("已为生效刑事裁判所认定的事实")), JSON.stringify(cp93.reasons));
     const i32 = lawGetArticle(lawdb, { law: "劳动争议解释（一）", article: 32, as_of: AS_OF }) as any;
@@ -78,7 +78,7 @@ test("合读提示：建工解释（一）→ 法释〔2026〕12号；民间借�
 test("库外法源：拦截原因是 unknown_source、未匹配法名（界面据此说“法规库未收录”，不说成条号不对）", () => {
   const lawdb = openLawdb(repo("content/lawdb/dist/lawdb.sqlite"), { expectedSignerPubPem: pub });
   try {
-    const v = verdict(lawdb, "网络安全法", 21, AS_OF);
+    const v = verdict(lawdb, "电子签名法", 13, AS_OF);
     assert.equal(v.state, CitationState.intercepted);
     assert.equal(v.matched_law_name, null);
     assert.ok(v.reasons.some((r: string) => r.startsWith("unknown_source:")));

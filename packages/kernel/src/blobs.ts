@@ -44,12 +44,6 @@ export function sealBlob(matterId: string, matterKey: Uint8Array, epoch: number,
   return Buffer.concat([head, Buffer.from(matterId, "utf8"), nonce, ct, cipher.getAuthTag()]);
 }
 
-export interface BlobEnvelope {
-  matterId: string;
-  epoch: number;
-  plain: Buffer;
-}
-
 export function isSealedBlob(envelope: Buffer): boolean {
   return envelope.length >= 10 && envelope.subarray(0, 4).equals(MAGIC);
 }

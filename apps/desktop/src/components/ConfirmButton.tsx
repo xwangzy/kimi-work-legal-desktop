@@ -4,7 +4,7 @@
  * 第 26 批（评审 U2-21）：说明超过 20 字的改成居中的对话框（标题“{label}？”，正文是后果），不再把长句塞进表格行；
  * 放弃按钮缺省“取消”（原来“不了”）；危险操作的确认按钮红色实心，和放弃按钮分得开；默认焦点在放弃上，Esc 放弃。
  */
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Modal } from "./Modal.tsx";
 
 /** 行内确认的说明上限（字）；更长的用对话框。 */
@@ -29,9 +29,19 @@ export function ConfirmButton(p: {
 }) {
   const [asking, setAsking] = useState(false);
   const danger = p.danger ?? true;
+  // 收起说明后光标回到原来那个按钮：不然落到容器里第一个控件上，跳出不相干的说明（V56 第七轮界面评审 Q11）
+  const trigger = useRef<HTMLButtonElement>(null);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asking) asked.current = true;
+    else if (asked.current) {
+      asked.current = false;
+      trigger.current?.focus({ preventScroll: true });
+    }
+  }, [asking]);
   if (!asking) {
     return (
-      <button className={p.className ?? (danger ? "btn-ghost btn-danger" : "btn-ghost")} disabled={p.disabled} onClick={() => setAsking(true)}>
+      <button ref={trigger} className={p.className ?? (danger ? "btn-ghost btn-danger" : "btn-ghost")} disabled={p.disabled} onClick={() => setAsking(true)}>
         {p.label}
       </button>
     );

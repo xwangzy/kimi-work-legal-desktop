@@ -6,7 +6,9 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { makeKernel, importText, type TestKernel } from "./helpers.ts";
-import { AI_NOTICE_VERSION, AI_SUBPROCESSORS } from "../src/services/ai-authorization.ts";
+import { AI_NOTICE_VERSION, AI_SUBPROCESSORS, CORE_SUBPROCESSORS } from "../src/services/ai-authorization.ts";
+/** D-513：测试内核没接外部数据库，记录与事项详情按核心清单（只列模型推理三家）。 */
+const REC = CORE_SUBPROCESSORS.version;
 import { kapMatterPolicy } from "../src/index.ts";
 import { DEVICE_LOCAL_COLUMNS } from "../src/sync-engine.ts";
 
@@ -27,7 +29,7 @@ const evidenceOf = (m: { basis_source: unknown; basis_ref: unknown; basis_notice
 
 test("常量与设置视图：次处理者清单随 ai_authorization.get 返回；新列团队同步与 basis_source 同口径（不在本机专属列）", async () => {
   // 第 78 批：清单换为 sp-2026-12，列入托管智能体、天眼查、华宇元典与本所自有订阅库
-  assert.equal(AI_SUBPROCESSORS.version, "sp-2026-12b");
+  assert.equal(AI_SUBPROCESSORS.version, "sp-2026-12c");
   assert.deepEqual(AI_SUBPROCESSORS.items.map((i) => i.name), ["中软国际（法律网关）", "中软国际（MaaS 平台）", "月之暗面", "月之暗面（托管智能体 KHA）", "天眼查", "华宇元典", "北大法宝、威科先行（本所自有订阅）"]);
   assert.equal(AI_NOTICE_VERSION, "notice-2026-12b");
   const view = await tk.inv("ai_authorization.get", {});
@@ -40,13 +42,13 @@ test("按委托合同条款：无出处且无常用出处被拒；给出处被�
   await assert.rejects(inv("matters.create", { title: "无出处", stance: "原告", basis: FULL, basis_source: "engagement_terms" }), /请写明授权依据的出处：委托合同名称或编号、条款号/);
   await assert.rejects(inv("matters.create", { title: "空白出处", stance: "原告", basis: FULL, basis_source: "engagement_terms", basis_ref: "   " }), /请写明授权依据的出处/);
   const { matter } = await inv("matters.create", { title: "有出处", stance: "原告", basis: FULL, basis_source: "engagement_terms", basis_ref: `  ${REF}  ` });
-  assert.deepEqual(evidenceOf(matter), ["engagement_terms", REF, AI_SUBPROCESSORS.version]);
+  assert.deepEqual(evidenceOf(matter), ["engagement_terms", REF, REC]);
   assert.equal(matter.basis_reconfirm, false);
   const got = await inv("matters.get", { matter_id: matter.matter_id });
-  assert.deepEqual(evidenceOf(got.matter), ["engagement_terms", REF, AI_SUBPROCESSORS.version]);
+  assert.deepEqual(evidenceOf(got.matter), ["engagement_terms", REF, REC]);
   const list = await inv("matters.list", {});
   const row = list.matters.find((m: { matter_id: string }) => m.matter_id === matter.matter_id);
-  assert.deepEqual(evidenceOf(row), ["engagement_terms", REF, AI_SUBPROCESSORS.version]);
+  assert.deepEqual(evidenceOf(row), ["engagement_terms", REF, REC]);
   // 委托/保密授权未确认：三列都不记
   const { matter: pending } = await inv("matters.create", { title: "未确认", stance: "原告", basis: PENDING, basis_source: "engagement_terms", basis_ref: REF });
   assert.deepEqual(evidenceOf(pending), [null, null, null]);
@@ -86,7 +88,7 @@ test("客户单独书面同意须有出处；出处超过 200 字被拒；逐项
   const { inv } = tk;
   await assert.rejects(inv("matters.create", { title: "书面同意", stance: "原告", basis: FULL, basis_source: "separate_consent" }), /请写明客户书面同意的出处，例如日期与方式/);
   const { matter: sc } = await inv("matters.create", { title: "书面同意", stance: "原告", basis: FULL, basis_source: "separate_consent", basis_ref: "2026-11-18 客户邮件书面同意" });
-  assert.deepEqual(evidenceOf(sc), ["separate_consent", "2026-11-18 客户邮件书面同意", AI_SUBPROCESSORS.version]);
+  assert.deepEqual(evidenceOf(sc), ["separate_consent", "2026-11-18 客户邮件书面同意", REC]);
   await assert.rejects(inv("matters.create", { title: "超长", stance: "原告", basis: FULL, basis_source: "separate_consent", basis_ref: "字".repeat(201) }), /至多 200 字/);
   await assert.rejects(inv("matters.update", { matter_id: sc.matter_id, patch: { basis: FULL, basis_source: "engagement_terms", basis_ref: "字".repeat(201) } }), /至多 200 字/);
   const ok200 = await inv("matters.update", { matter_id: sc.matter_id, patch: { basis: FULL, basis_source: "engagement_terms", basis_ref: "字".repeat(200) } });
@@ -94,10 +96,10 @@ test("客户单独书面同意须有出处；出处超过 200 字被拒；逐项
   await assert.rejects(inv("matters.create", { title: "非法", stance: "原告", basis: FULL, basis_source: "lawyer_said_ok" }), /basis_source 须为 engagement_terms \/ separate_consent \/ confirmed/);
   await assert.rejects(inv("matters.create", { title: "旧值", stance: "原告", basis: FULL, basis_source: "confirmed" }), /逐项记录同样须写明授权依据的出处/);
   const { matter: legacy } = await inv("matters.create", { title: "旧值", stance: "原告", basis: FULL, basis_source: "confirmed", basis_ref: "委托合同 第 9 条" });
-  assert.deepEqual(evidenceOf(legacy), ["confirmed", "委托合同 第 9 条", AI_SUBPROCESSORS.version]);
+  assert.deepEqual(evidenceOf(legacy), ["confirmed", "委托合同 第 9 条", REC]);
   // 只记录授权依据（不改四项）：按现有四项核；只给出处不给类型被拒
   const rec = await inv("matters.update", { matter_id: legacy.matter_id, patch: { basis_source: "separate_consent", basis_ref: "2026-11-19 客户回函" } });
-  assert.deepEqual(evidenceOf(rec.matter), ["separate_consent", "2026-11-19 客户回函", AI_SUBPROCESSORS.version]);
+  assert.deepEqual(evidenceOf(rec.matter), ["separate_consent", "2026-11-19 客户回函", REC]);
   await assert.rejects(inv("matters.update", { matter_id: legacy.matter_id, patch: { basis_ref: "只给出处" } }), /basis_source/);
   await assert.rejects(inv("matters.update", { matter_id: legacy.matter_id, patch: { basis_source: "separate_consent" } }), /书面同意的出处/);
 });
@@ -117,12 +119,12 @@ test("来源清为 NULL 的路径同时清空出处与版本：当事人拒绝�
   assert.deepEqual(evidenceOf(cleared.matter), [null, null, null]);
   // 重新记录后逐项编辑：清空
   const again = await inv("matters.update", { matter_id: matter.matter_id, patch: rec });
-  assert.deepEqual(evidenceOf(again.matter), ["separate_consent", "2026-11-18 客户邮件书面同意", AI_SUBPROCESSORS.version]);
+  assert.deepEqual(evidenceOf(again.matter), ["separate_consent", "2026-11-18 客户邮件书面同意", REC]);
   const manual = await inv("matters.update", { matter_id: matter.matter_id, patch: { basis: FULL } });
   assert.deepEqual(evidenceOf(manual.matter), [null, null, null]);
   // 次处理者“不适用”（不使用模型）后改回标准端点：该项改回待确认，来源、出处、版本一并清空
   const { matter: none } = await inv("matters.create", { title: "端点", stance: "原告", model_endpoint: "none", basis: { ...FULL, subprocessor: "not_applicable" }, basis_source: "confirmed", basis_ref: "委托合同 第 9 条" });
-  assert.deepEqual(evidenceOf(none), ["confirmed", "委托合同 第 9 条", AI_SUBPROCESSORS.version]);
+  assert.deepEqual(evidenceOf(none), ["confirmed", "委托合同 第 9 条", REC]);
   const reopened = await inv("matters.update", { matter_id: none.matter_id, patch: { model_endpoint: "standard" } });
   assert.equal(reopened.matter.basis.subprocessor, "pending");
   assert.deepEqual(evidenceOf(reopened.matter), [null, null, null]);
@@ -162,7 +164,7 @@ test("次处理者清单变更须重新确认：旧版本 → 估价 consent + r
   tk.kernel.db.run(`UPDATE matters SET basis_notice_version = 'sp-2025-01' WHERE matter_id = ?`, [matter.matter_id]);
   const before = tk.kernel.db.get<{ policy_version: number }>(`SELECT policy_version FROM matters WHERE matter_id = ?`, [matter.matter_id])!.policy_version;
   const rec = await inv("matters.update", { matter_id: matter.matter_id, patch: { basis_source: "engagement_terms", basis_ref: REF } });
-  assert.equal(rec.matter.basis_notice_version, AI_SUBPROCESSORS.version);
+  assert.equal(rec.matter.basis_notice_version, REC);
   assert.equal(rec.matter.basis_reconfirm, false);
   const after = tk.kernel.db.get<{ policy_version: number }>(`SELECT policy_version FROM matters WHERE matter_id = ?`, [matter.matter_id])!.policy_version;
   assert.equal(after, before + 1, "只记依据同样算策略变更");

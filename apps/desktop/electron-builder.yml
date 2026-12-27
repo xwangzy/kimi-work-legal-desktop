@@ -57,7 +57,7 @@ win:
   icon: build/icon.ico
   requestedExecutionLevel: asInvoker
   # 随包 node.exe 保留 OpenJS 基金会的原签名、不重签（其摘要锁定在 asar 内的运行时清单里，重签会改变摘要）
-  signExts: ["!node.exe", "!kwl-egress.exe", "!kwl-host.exe", "!kwl-parse.exe"]
+  signExts: ["!node.exe", "!kwl-egress.exe", "!kwl-host.exe", "!kwl-parse.exe", "!x2t.exe"]
   # 签名：由 package-desktop.mjs 按 --sign 注入 CSC_LINK / CSC_KEY_PASSWORD（dev 为自签名测试证书；正式发布用中软 EV/OV 证书）
   signtoolOptions:
     signingHashAlgorithms: [sha256]

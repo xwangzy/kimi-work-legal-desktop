@@ -9,12 +9,13 @@ import type { InvokeCtx } from "../registry.ts";
 import type { KernelDb } from "../../db.ts";
 import { digestForAgent, type Reader } from "../../services/analysis.ts";
 import { artOf, setDraftRefs, type PageDeps } from "../../services/doc-page.ts";
+import { outOfScope } from "../../services/run-materials.ts";
 import { applyMarksToSections, forAgent, PLACEHOLDER_RE, submitIssues, type SubmitInput } from "../../services/issues.ts";
 import { docTypeOf } from "../../services/delivery-checks.ts";
 import { localToday } from "../../services/local-date.ts";
 import { listIssues } from "../../services/matter-record.ts";
 import { followUpChain, lawyerAnswers } from "../../services/run-answers.ts";
-import { writeBack, type WriteBackInput } from "../../services/write-back.ts";
+import { writeBack, withoutCardText, type WriteBackInput } from "../../services/write-back.ts";
 
 export interface WorkDeps extends PageDeps {
   materialText: (matterId: string, documentVersionId: string) => string | null;
@@ -35,13 +36,13 @@ function need(ctx: InvokeCtx): { deps: WorkDeps; matterId: string; userId: strin
 export function issuesSubmit(ctx: InvokeCtx, p: SubmitInput) {
   const { deps, matterId, userId } = need(ctx);
   const d = { ...deps, restore: (mid: string, t: string) => deps.restore?.(mid, t).text ?? t };
-  return deps.db.tx(() => submitIssues(d, { matterId, userId }, p));
+  return deps.db.tx(() => submitIssues(d, { matterId, userId, hide: outOfScope(ctx.db, matterId, String(ctx.claims.rid), ctx.tokens) }, p));
 }
 
 export async function issuesGet(ctx: InvokeCtx) {
   const { deps, matterId } = need(ctx);
   const brief = await readBrief(ctx.db, ctx.claims.rid);
-  return { ...forAgent(deps, matterId), ...brief };
+  return { ...forAgent(deps, matterId, outOfScope(ctx.db, matterId, String(ctx.claims.rid), ctx.tokens)), ...brief };
 }
 
 /** record.write_back：律师说过的话从委托说明、方法参数、各轮追问与作答里取（还原成真名后比对），不认材料里的话。 */
@@ -52,8 +53,8 @@ export function recordWriteBack(ctx: InvokeCtx, p: WriteBackInput) {
   const chain = followUpChain(ctx.db, runId);
   const said = chain.flatMap((rid) => {
     try {
-      const s = JSON.parse(ctx.db.get<{ s: string | null }>(`SELECT input_snapshot AS s FROM runs WHERE run_id = ? AND matter_id = ?`, [rid, matterId])?.s ?? "{}") as { goal?: unknown; skill_args?: Record<string, unknown> };
-      return [String(s.goal ?? ""), ...Object.values(s.skill_args ?? {}).map(String)].map(restore);
+      const s = JSON.parse(ctx.db.get<{ s: string | null }>(`SELECT input_snapshot AS s FROM runs WHERE run_id = ? AND matter_id = ?`, [rid, matterId])?.s ?? "{}") as { goal?: unknown; goal_card?: unknown; skill_args?: Record<string, unknown> };
+      return [withoutCardText(String(s.goal ?? ""), String(s.goal_card ?? "")), ...Object.values(s.skill_args ?? {}).map(String)].map(restore);
     } catch {
       return [];
     }
@@ -107,12 +108,21 @@ export async function materialsDigest(ctx: InvokeCtx, p: { document_version_ids:
 }
 
 const RESPONSE_DOCS = new Set(["answer", "statement", "cross_exam"]);
+/**
+ * 只有逐项回应对方主张的文书（答辩状、代理词、质证意见）才因“律师还没定”留空：承认还是否认有自认的后果。
+ * 起诉状、催告函里说到对方诉前提过的异议，是在讲我方的理由，写好的话照留（V57 真实起诉状：驳质量抗辩的整段被换成八个“第 N 项：回应方式待定”）。
+ */
+const blanks = (title: string): boolean => {
+  const type = docTypeOf(`${title.replace(/\.docx$/i, "")}.docx`);
+  // 名字认不出是哪一类的（“答辩稿”）仍按要留空处理
+  return RESPONSE_DOCS.has(type) || (type === "other" && !/反诉状|函|备忘录|意见书|报告|分析|清单|方案|申请书/.test(title));
+};
 
 /** 起草前处理标记。没有记录依赖（单独用例）时返回 null，标记原样——正式形态一定有。 */
 export function issueMarks(ctx: InvokeCtx, p: { title?: unknown; sections?: unknown }): { sections: { paragraphs?: unknown }[]; marked: { text: string; issues: string[] }[]; blanked: number[]; missing: number[]; unknown: number[] } | null {
   if (!ctx.work || !ctx.claims.mid || !ctx.claims.rid || !Array.isArray(p.sections)) return null;
   const { deps, matterId } = need(ctx);
-  const r = applyMarksToSections(p.sections as { paragraphs?: unknown }[], listIssues(deps, matterId));
+  const r = applyMarksToSections(p.sections as { paragraphs?: unknown }[], listIssues(deps, matterId), blanks(String(p.title ?? "")));
   return docTypeOf(`${String(p.title ?? "")}.docx`) === "answer" ? r : { ...r, missing: [] };
 }
 
@@ -161,7 +171,7 @@ export function assertPlaceholdersKept(ctx: InvokeCtx, before: readonly string[]
 }
 
 /** 这次要写的文字里的标记：换成正文（没定的换成占位），并记下对应。 */
-export function marksInPatches(ctx: InvokeCtx, texts: readonly string[]): { texts: string[]; marked: { text: string; issues: string[] }[] } {
+export function marksInPatches(ctx: InvokeCtx, texts: readonly string[], title: string): { texts: string[]; marked: { text: string; issues: string[] }[] } {
   if (!ctx.work || !ctx.claims.mid || !ctx.claims.rid) return { texts: [...texts], marked: [] };
   const { deps, matterId } = need(ctx);
   const issues = listIssues(deps, matterId);
@@ -169,7 +179,7 @@ export function marksInPatches(ctx: InvokeCtx, texts: readonly string[]): { text
   return {
     texts: texts.map((t) => {
       if (!t.includes("〖")) return t;
-      const r = applyMarksToSections([{ paragraphs: t.split("\n") }], issues);
+      const r = applyMarksToSections([{ paragraphs: t.split("\n") }], issues, blanks(title));
       marked.push(...r.marked);
       return (r.sections[0]!.paragraphs as string[]).join("\n");
     }),

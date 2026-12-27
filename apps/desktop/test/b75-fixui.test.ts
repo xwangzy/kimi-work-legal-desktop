@@ -4,14 +4,13 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
-import { factMarksText, previewMarksOf, summaryFactsLine, withDecidedCitations, type ArtifactMarks } from "../src/lib/preview-marks.ts";
+import { factMarksText, previewMarksOf, pendingFacts, withDecidedCitations, type ArtifactMarks } from "../src/lib/preview-marks.ts";
 import type { ArtifactCitations, FactMarkView } from "../src/lib/citation-review.ts";
 import { bindDismiss, type DismissDoc } from "../src/lib/dismiss.ts";
 import { FACTS_NOTE } from "../src/lib/facts.ts";
 import { cardGets, SCENARIOS, sceneRowTitle } from "../src/lib/scenarios.ts";
-import { noteCompact, previewNoteText } from "../src/lib/fit-note.ts";
 import { clearRelayResume, markRelayExport, relayExportPending, requestRelayBack, takeRelayBack, RELAY_RESUME_ACTION, RELAY_RESUME_TEXT } from "../src/lib/firm-root.ts";
 import { smsHintClass, smsHintWarn, smsSentHint } from "../src/lib/account.ts";
 
@@ -62,13 +61,13 @@ test("预览角标口径：核验过才加引用角标；事实角标只要有�
   assert.equal(factMarksText(FACTS), "3 月 15 日交付验收\n验收合格\n约定 30 日内付款\n");
 });
 
-test("源码：成果页预览取 artifacts.citations，把引用与事实角标传给 SafePreview，并订阅数据变化重新取", () => {
+test("源码：成果页预览取 artifacts.citations，把引用与事实的核对结果传给预览，并订阅数据变化重新取", () => {
   const c = code("components/DeliverablePreview.tsx");
   assert.match(c, /\.artifactCitations\(id\)/);
   assert.match(c, /useEffect\(\(\) => onDataChanged\(\(\) => setMarksNonce\(\(n\) => n \+ 1\)\), \[\]\);/);
   assert.match(c, /\[cur\.artifact_version_id, cur\.matter_id, marksNonce\]/);
   assert.match(c, /previewMarksOf\(curMarks\?\.c, curMarks\?\.facts,/);
-  assert.match(c, /<SafePreview filename=\{cur\.filename\} text=\{preview\.text\} tokenMap=\{shownTokens\} office=\{preview\.office\} compactNote \{\.\.\.\(cites \? \{ cites \} : \{\}\)\} \/>/);
+  assert.match(c, /<OfficeView source=\{\{ artifact_version_id: cur\.artifact_version_id \}\}[^>]*marks=\{cites\}/);
   // 事实原句里的代号只并入这一份成果自己的（同一事项），不把别的事项的代号表混进来
   assert.match(c, /factTokens\.id === cur\.artifact_version_id/);
 });
@@ -187,10 +186,10 @@ test("源码：模型菜单、开始面板的事项菜单与“怎么做”“�
 /* ── 第 6 条：事实页说明照实写 ── */
 
 test("事实页说明：助手起草时也会用未确认的事实、预览标“未确认事实”、签发前逐条确认或改正；不再说“只有确认过的才会被采用”", () => {
-  assert.equal(FACTS_NOTE, "都是“材料里这么写”的记载，不是认定。助手起草时也会用到未确认的事实，文书预览里会标“未确认事实”；签发前请逐条确认或改正。");
+  assert.ok(FACTS_NOTE.length <= 60, "一行说完（V56 UI 评审）");
   assert.match(FACTS_NOTE, /未确认事实/, "与预览角标同一说法");
   const fp = code("components/FactsPanel.tsx");
-  assert.match(fp, /<p className="facts-note muted">\{FACTS_NOTE\}<\/p>/);
+  assert.match(fp, /<Tip text=\{FACTS_NOTE\}/, "收进问号，不常占一行（V57 界面评审 5）");
   assert.doesNotMatch(fp, /只有你确认过的|只有确认过的事实会被/, "界面文字里不再有这句（注释里记着改前原句）");
 });
 
@@ -203,32 +202,10 @@ test("首页方法：悬停写全“需要 / 得到”", () => {
     assert.ok(t.endsWith(`得到：${cardGets(c)}`), c.title);
   }
   // V55 B2b：首页只留四个常用方法的胶囊，“需要 / 得到”写在悬停提示里；带“得到”一行的清单在方法页
-  assert.match(code("pages/Home.tsx"), /className="scene-chip" title=\{sceneRowTitle\(c\)\}/);
+  assert.match(code("components/AreaPicker.tsx"), /title=\{sceneRowTitle\(c\)\}/);
 });
 
 /* ── 第 8 条：任务页预览说明不截断 ── */
-
-test("预览说明：量过全文宽度、放不下才换短说明；变宽放得下换回全文；没量过先按全文", () => {
-  assert.equal(noteCompact(0, 400), false, "还没量过");
-  assert.equal(noteCompact(560, 600), false);
-  assert.equal(noteCompact(560, 560), false);
-  assert.equal(noteCompact(560, 559), true);
-  assert.equal(noteCompact(560, 0), false, "还没布局（宽度 0）不换");
-  for (const k of ["doc", "sheet", "html"] as const) {
-    const n = previewNoteText(k);
-    assert.ok(n.short.length < n.full.length / 2, k);
-  }
-  assert.equal(previewNoteText("doc").short, "近似预览 · 以 Word 打开为准");
-  assert.equal(previewNoteText("sheet").short, "近似预览 · 以 Excel 打开为准");
-});
-
-test("源码：说明一格悬停总有全文；成果页右侧（compactNote）固定短说明；宽度变化时重新比", () => {
-  const c = code("components/SafePreview.tsx");
-  assert.match(c, /<span ref=\{ref\} className="sp-note-text" title=\{full\}>\s*\{fixed \|\| compact \? short : full\}/);
-  assert.match(c, /new ResizeObserver\(check\)/);
-  assert.match(c, /if \(!compact\) need\.current = el\.scrollWidth;\s*setCompact\(noteCompact\(need\.current, el\.clientWidth\)\);/);
-  assert.match(c, /<FitNote full=\{note\.full\} short=\{note\.short\} fixed=\{!!compactNote\} \/>/);
-});
 
 /* ── 第 18 条：导出整机恢复包后回去开通 ── */
 
@@ -297,24 +274,28 @@ test("暗色：代号还原高亮换深色提醒浅底（令牌）；纸面容�
 
 test("复核页：两栏时预览栏停在视口里，框高随视口；单栏不停", () => {
   const css = src("styles-review.css");
-  assert.match(css, /@media \(min-width: 1281px\) \{\s*\.review-preview \{ position: sticky; top: var\(--sp-3\); \}\s*\.review-preview \.sp-frame \{ height: calc\(100vh - 220px\); min-height: 360px; \}\s*\}/);
+  assert.match(css, /@media \(min-width: 1281px\) \{\s*\.review-preview \{ position: sticky; top: var\(--sp-3\); \}\s*\}/);
+  assert.match(src("styles-editor.css"), /\.review-preview > \.office-view \{ height: calc\(calc\(100 \* var\(--vh\)\) - 220px\); min-height: 480px; \}/);
   assert.match(src("styles.css"), /@media \(max-width: 1280px\) \{\s*\.review-cols \{ grid-template-columns: minmax\(0, 1fr\); \}/, "与两栏 / 单栏的分界一致");
 });
 
 /* ── 第 22 条：任务页左侧摘要的事实确认情况 ── */
 
-test("答复摘要：写一句答复摘要全文与主文书里事项事实已确认 / 未确认几处、逐段见右侧预览角标；有未确认用提醒色；都没写到事实不写", () => {
-  assert.equal(summaryFactsLine([]), null);
-  assert.equal(summaryFactsLine([{ name: "答复摘要全文", marks: [] }, { name: "《民事起诉状》", marks: null }]), null, "都没有写到事项事实：不写");
-  assert.deepEqual(summaryFactsLine([{ name: "答复摘要全文", marks: FACTS }]), { text: "另有事实待你确认：答复摘要全文 2 处写到事项事实（已确认 1 · 未确认 1）。逐处状态见右侧成果预览里事实右上角的小标；签发前请到事项“事实”里确认或改正。", warn: true });
-  assert.deepEqual(summaryFactsLine([{ name: "答复摘要全文", marks: [FACTS[0]!] }]), { text: "写到的事项事实：答复摘要全文 1 处写到事项事实（已确认 1）。逐处状态见右侧成果预览里事实右上角的小标。", warn: false });
-  // 真实走查的情形：答复摘要全文没有一处挂上事实，角标都在主文书里——照样写，不因答复摘要为空就不写
-  assert.deepEqual(summaryFactsLine([{ name: "答复摘要全文", marks: [] }, { name: "《民事起诉状》", marks: [FACTS[1]!, FACTS[1]!] }]), { text: "另有事实待你确认：《民事起诉状》2 处写到事项事实（未确认 2）。逐处状态见右侧成果预览里事实右上角的小标；签发前请到事项“事实”里确认或改正。", warn: true });
-  assert.deepEqual(summaryFactsLine([{ name: "答复摘要全文", marks: [FACTS[0]!] }, { name: "《民事起诉状》", marks: [FACTS[1]!] }])?.text, "另有事实待你确认：答复摘要全文 1 处写到事项事实（已确认 1）；《民事起诉状》1 处写到事项事实（未确认 1）。逐处状态见右侧成果预览里事实右上角的小标；签发前请到事项“事实”里确认或改正。");
+test("任务页：文书里还有几处案件事实没确认；都确认过、没写到事实的不出这一句", () => {
+  const n = (proposed: number, unlisted = 0) => ({ proposed, unlisted });
+  const pending = (...a: Parameters<typeof pendingFacts>) => {
+    const { proposed, unlisted } = pendingFacts(...a);
+    return { proposed, unlisted };
+  };
+  assert.deepEqual(pending([]), n(0));
+  assert.deepEqual(pending([{ name: "", marks: [] }, { name: "", marks: null }]), n(0));
+  assert.deepEqual(pending([{ name: "", marks: FACTS }]), n(1));
+  assert.deepEqual(pending([{ name: "", marks: [FACTS[0]!] }]), n(0));
+  assert.deepEqual(pending([{ name: "", marks: [FACTS[1]!, FACTS[1]!] }]), n(1), "同一条写在两处算一条");
+  assert.deepEqual(pending([{ name: "", marks: [{ ...FACTS[1]!, facts: FACTS[1]!.facts.map((f) => ({ ...f, status: "confirmed" as const })), unmatched: ["2026年4月14日"] }] }]), n(0, 1), "事实都确认过、只是写了算出来的日期：不叫没确认");
   const c = code("pages/RunView.tsx");
   assert.match(c, /marksOf\(replyId\), marksOf\(primaryId\)/, "答复摘要与主文书都取");
   assert.match(c, /\[terminal, replyId, primaryId, factsNonce\]/, "确认 / 驳回事实后重新取");
   assert.match(c, /isPrimaryFile\(String\(a\.filename \?\? ""\), primaryName\)\) \?\? doneFiles\.current\[0\]/, "主文书按方法的主交付物名认，认不出取第一份交付文件");
-  assert.match(c, /<p className=\{`done-summary-facts\$\{replyFactsLine\.warn \? " is-warn" : ""\}`\} role="note">/);
-  assert.match(src("styles.css"), /\.done-summary \.done-summary-facts\.is-warn \{ color: var\(--status-warning-text\); \}/);
+  assert.match(c, /nav\(`\/matter\/\$\{matterId\}\/facts`\)/, "给出去核对的入口");
 });

@@ -22,6 +22,7 @@ export function readUiZoom(): number {
 export function applyUiZoom(v: number, persist = false): void {
   const z = UI_ZOOM_OPTIONS.some((o) => o.value === v) ? v : 1;
   document.documentElement.style.setProperty("zoom", z === 1 ? "" : String(z));
+  document.documentElement.style.setProperty("--ui-zoom", String(z));
   if (!persist) return;
   try {
     if (z === 1) window.localStorage.removeItem(UI_ZOOM_KEY);
@@ -63,6 +64,11 @@ function systemDarkQuery(): MediaQueryList | null {
 
 let themePref: UiTheme = "system";
 let themeWatch = false;
+/** data-theme 给我方令牌层；data-color-scheme 给原厂组件（vendor.css 按它切深色） */
+function paint(mode: "light" | "dark"): void {
+  document.documentElement.dataset.theme = mode;
+  document.documentElement.dataset.colorScheme = mode;
+}
 
 /**
  * 应用外观：在 <html> 上写 data-theme（令牌层据此切换语义色，tokens.css）；跟随系统时监听系统切换。
@@ -71,18 +77,18 @@ let themeWatch = false;
 export function applyUiTheme(pref: UiTheme, persist = false): void {
   themePref = UI_THEME_OPTIONS.some((o) => o.value === pref) ? pref : "system";
   const q = systemDarkQuery();
-  document.documentElement.dataset.theme = resolveTheme(themePref, q?.matches ?? false);
+  paint(resolveTheme(themePref, q?.matches ?? false));
   if (!themeWatch) {
     themeWatch = true;
     q?.addEventListener?.("change", () => {
-      if (themePref === "system") document.documentElement.dataset.theme = resolveTheme("system", q.matches);
+      if (themePref === "system") paint(resolveTheme("system", q.matches));
     });
     // 打印（“数据去向说明”另存 PDF 给客户等）一律按浅色：深色下浅字印在白纸上看不清
     window.addEventListener("beforeprint", () => {
-      document.documentElement.dataset.theme = "light";
+      paint("light");
     });
     window.addEventListener("afterprint", () => {
-      document.documentElement.dataset.theme = resolveTheme(themePref, systemDarkQuery()?.matches ?? false);
+      paint(resolveTheme(themePref, systemDarkQuery()?.matches ?? false));
     });
   }
   if (!persist) return;

@@ -1,5 +1,5 @@
 // 第 48 批：问答等待体验。推理型模型先静默“思考”1～3 分钟才出第一个字（实测 K3.1-Pro 首字约 194 秒），
-// 所以：① 思考增量（reasoning_content）只数字数、不收内容，进度经 chat.progress 推给界面；② “深度思考”开关：缺省快速回答（给上游传 thinking: disabled）。
+// 所以：① 思考增量（reasoning_content）不进回答，单独收着，经 chat.progress 边想边推给界面、随回答存下（V56 D-540）；② “深度思考”开关：缺省快速回答（给上游传 thinking: disabled）。
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { makeKernel } from "./helpers.ts";
@@ -18,22 +18,22 @@ async function* sse(...payloads: string[]): AsyncIterable<string> {
 const think = (s: string) => JSON.stringify({ choices: [{ index: 0, delta: { reasoning_content: s }, finish_reason: null }] });
 const delta = (content: string, finish: string | null = null) => JSON.stringify({ choices: [{ index: 0, delta: content ? { content } : {}, finish_reason: finish }] });
 
-test("collectStreamText：思考增量只回调字数、不进回答；没有思考增量的流照旧", async () => {
-  const counts: number[] = [];
+test("collectStreamText：思考增量单独回调、不进回答；没有思考增量的流照旧", async () => {
+  const thoughts: string[] = [];
   const pieces: string[] = [];
-  const text = await collectStreamText(sse(think("先看第五百八十五条"), think("再看司法解释"), delta("违约金过高的，"), delta("法院可以调整。", "stop"), "[DONE]"), (p) => pieces.push(p), (n) => counts.push(n));
+  const text = await collectStreamText(sse(think("先看第五百八十五条"), think("再看司法解释"), delta("违约金过高的，"), delta("法院可以调整。", "stop"), "[DONE]"), (p) => pieces.push(p), (t) => thoughts.push(t));
   assert.equal(text, "违约金过高的，法院可以调整。", "回答里没有思考内容");
-  assert.deepEqual(counts, [9, 6], "只给字数");
+  assert.deepEqual(thoughts, ["先看第五百八十五条", "再看司法解释"]);
   assert.deepEqual(pieces, ["违约金过高的，", "法院可以调整。"]);
   // 不给回调也不影响
   assert.equal(await collectStreamText(sse(think("想"), delta("答", "stop"))), "答");
   // 空的思考增量不回调
-  const none: number[] = [];
+  const none: string[] = [];
   await collectStreamText(sse(think(""), delta("答", "stop")), undefined, (n) => none.push(n));
   assert.deepEqual(none, []);
 });
 
-test("回答进度：思考中带字数（每秒至多一次），第一段正文时推一次撰写中；没有流编号不推", async () => {
+test("回答进度：边想边推思考的文字，第一段正文时推一次撰写中；思考随回答存下；没有流编号不推", async () => {
   const got: { id: string; p: QaProgress }[] = [];
   const asks: QaAskInput[] = [];
   const qa = new QaChatService({
@@ -42,14 +42,14 @@ test("回答进度：思考中带字数（每秒至多一次），第一段正�
     onProgress: (id, p) => got.push({ id, p }),
     ask: async (input) => {
       asks.push(input);
-      // 一连收到几段思考：第一段立刻推，其余落在 1 秒节流窗口内
-      input.onReasoning!(120);
-      input.onReasoning!(80);
-      input.onReasoning!(50);
+      // 一连收到几段思考：第一段立刻推（末尾 32 字先不推，等内容检查），其余落在节流窗口内
+      input.onReasoning!(`${"先看约定。".repeat(8)}`);
+      input.onReasoning!("再看损失。");
+      input.onReasoning!("最后看过错。");
       input.onDelta!("这是");
       input.onDelta!("回答");
       // 开始写正文之后的思考增量（不该再出现，出现也不再推“思考中”）
-      input.onReasoning!(10);
+      input.onReasoning!("（收尾）");
       return "这是回答";
     },
   });
@@ -57,17 +57,20 @@ test("回答进度：思考中带字数（每秒至多一次），第一段正�
   assert.deepEqual(
     got.map((g) => g.p),
     [
-      { phase: "thinking", thought_chars: 120 },
-      { phase: "writing", thought_chars: 250 },
+      { phase: "thinking", thought_chars: 40, thought: "先看约定。先看" + "约" },
+      { phase: "writing", thought_chars: 51, thought: `${"先看约定。".repeat(8)}再看损失。最后看过错。` },
     ],
   );
+  const saved = r.messages.find((m) => m.role === "assistant")!.thinking!;
+  assert.match(saved.text, /^先看约定。.*最后看过错。（收尾）$/);
+  assert.ok(saved.ms >= 0 && saved.ms < 5_000);
   assert.ok(got.every((g) => g.id === "qs_prog_0001"));
   assert.equal(r.messages.find((m) => m.role === "assistant")!.text, "这是回答");
-  // 没有 streamId：不推，也不给提供方回调
+  // 没有 streamId：不推，照样存下
   got.length = 0;
   await qa.send({ conversationId: r.conversation_id, text: "还有呢？" }, TID, UID);
   assert.equal(got.length, 0);
-  assert.equal(asks.at(-1)!.onReasoning, undefined);
+  assert.ok(asks.at(-1)!.onReasoning);
 });
 
 test("深度思考开关：缺省快速回答（deep=false）；send 可显式开；defaultDeep 改缺省", async () => {
@@ -139,4 +142,22 @@ test("模型通道（第 49 批按官方参数表）：K3 只发 reasoning_effor
   assert.equal("thinking" in gateBody(k26, { model: "legal/k2.6", messages: [], thinking: { type: "auto" } as any }, false), false);
   // 仍可为将来可调温度的模型发数字温度
   assert.equal(gateBody({ ...k26, temperature: 0.3 }, { model: "legal/k2.6", messages: [] }, false).temperature, 0.3);
+});
+
+test("问里像人名又没换成代号：先问一句，不发；换成代号的以后都换，说过不是人名的不再问；侧栏标题看得懂（V56 D-541、N5）", async () => {
+  const asks: QaAskInput[] = [];
+  const qa = new QaChatService({ db: k.kernel.db, tokens: noParties, ask: async (input) => (asks.push(input), "可以。") });
+  const q = "写给段晓北的函要不要盖章";
+  const first = await qa.send({ text: q }, TID, UID);
+  assert.deepEqual([first.names_ask, first.conversation_id, asks.length], [["段晓北"], "", 0], "没问清之前不建问答、不外发");
+  const r = await qa.send({ text: q, names: { replace: ["段晓北"] } }, TID, UID);
+  assert.equal(r.names_ask, undefined);
+  assert.ok(!JSON.stringify(asks[0]!.messages).includes("段晓北"));
+  assert.equal(r.messages[0]!.text, q, "给律师看的仍是原话");
+  assert.equal(qa.list(TID, UID).find((c) => c.conversation_id === r.conversation_id)!.title, q);
+  await qa.send({ conversationId: r.conversation_id, text: "段晓北说不用盖" }, TID, UID);
+  assert.ok(!JSON.stringify(asks[1]!.messages).includes("段晓北"), "同一个问答里以后都换");
+  const kept = await qa.send({ text: q, names: { keep: ["段晓北"] } }, TID, UID);
+  assert.equal(kept.names_ask, undefined);
+  assert.equal((await qa.send({ text: "写给段晓北的函" }, TID, UID)).names_ask, undefined, "说过不是人名的不再问");
 });

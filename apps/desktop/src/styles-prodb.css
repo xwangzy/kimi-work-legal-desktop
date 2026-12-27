@@ -1,5 +1,5 @@
 /* 设置 · 专业数据库（第 78 批）：对照 Kimi 客户端“插件”页两栏卡片。只用语义令牌（style-tokens 门禁）。 */
-.pdb { display: flex; flex-direction: column; gap: var(--sp-4); }
+.pdb { display: flex; flex-direction: column; gap: var(--sp-4); margin-top: var(--sp-6); }
 .pdb-head { display: flex; flex-direction: column; gap: var(--sp-1); }
 .pdb-head p { margin: 0; font-size: var(--fs-body); line-height: 1.7; max-width: 760px; }
 .pdb-head-2 { margin-top: var(--sp-5); }
@@ -7,28 +7,27 @@
 @media (max-width: 980px) { .pdb-grid { grid-template-columns: minmax(0, 1fr); } }
 .pdb-card {
   display: flex; flex-direction: column; gap: var(--sp-3);
-  padding: var(--sp-5); border: 1px solid var(--border-subtle); border-radius: var(--radius-card);
-  background: var(--bg-surface); box-shadow: var(--shadow-xs);
-  transition: border-color var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
+  padding: var(--sp-5); border-radius: var(--r-lg); background: var(--bg-muted);
 }
-.pdb-card:hover { border-color: var(--border-default); box-shadow: var(--shadow-sm); }
 .pdb-off { background: var(--bg-subtle); box-shadow: none; }
 .pdb-card-top { display: flex; align-items: center; gap: var(--sp-3); }
 .pdb-mark {
   flex: none; width: 40px; height: 40px; border-radius: var(--r-md); overflow: hidden;
   display: inline-flex; align-items: center; justify-content: center;
   font-size: var(--fs-caption); font-weight: var(--fw-strong);
-  background: var(--bg-surface); color: var(--text-strong); border: 1px solid var(--border-subtle);
+  background: var(--bg-surface); color: var(--text-strong); border: var(--hairline) solid var(--border-subtle);
 }
 /* 第 79 批：官方标识；深色主题换深色版 */
 .pdb-logo { width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-select: none; }
 .pdb-logo-dark { display: none; }
+/* 深色下标识一律垫白底：北大法宝是暗红字，压在深底上看不见（V57 界面评审 40） */
+:root[data-theme="dark"] .pdb-mark:has(.pdb-logo) { background: var(--bg-paper); color: var(--text-on-paper); }
 :root[data-theme="dark"] .pdb-logo-light { display: none; }
 :root[data-theme="dark"] .pdb-logo-dark { display: block; }
 .pdb-off .pdb-logo { filter: grayscale(0.6); }
 .pdb-card-title { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; flex-wrap: wrap; }
 .pdb-card-title b { font-size: var(--fs-md); font-weight: var(--fw-strong); }
-.pdb-state { font-size: var(--fs-xs); padding: 1px var(--sp-2); border-radius: var(--r-xs); border: 1px solid transparent; }
+.pdb-state { font-size: var(--fs-xs); padding: 1px var(--sp-2); border-radius: var(--r-full); border: var(--hairline) solid transparent; }
 .pdb-ok { background: var(--status-success-bg); color: var(--status-success-text); border-color: var(--status-success-border); }
 .pdb-warn { background: var(--status-warning-bg); color: var(--status-warning-text); border-color: var(--status-warning-border); }
 .pdb-bad { background: var(--status-danger-bg); color: var(--status-danger-text); border-color: var(--status-danger-border); }

@@ -2,14 +2,17 @@
  * 事项页“争点”（V55 06 §4.2、§4.2b，04 §3.4）：程序性事项、我方可以打的点、对方的主张，逐项由律师定。
  * AI 只摆依据、对“否认”“不知情”给建议；没有“全部按建议确认”，回车在这一页什么都不接受。没定的项在稿里是占位，不写实质内容。
  */
+import { Caret } from "./Icons.tsx";
+import { firstDoc } from "../lib/card-layout.ts";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api.ts";
 import { casework, type IssueRow, type IssueType, type IssuesView } from "../api-casework.ts";
 import { analysis } from "../api-analysis.ts";
 import { nav } from "../App.tsx";
-import { byFocus, issueTag } from "../lib/analysis-page.ts";
+import { byFocus, issueTag, TRACK_NAMES, trackOf, type Track } from "../lib/analysis-page.ts";
 import { notifyDataChanged, onDataChanged } from "../lib/events.ts";
-import { ADMIT_HINT, adviceReady, canExplain, CHOICE_TEXT, choiceButton, countLine, countOpponent, decided, decidedLine, GROUP_MAX, groupable, issueKey, NEEDS_TEXT, opponentDocs, OPPONENT_KEYS, orderProcedural, proceduralDue, proceduralFront, stepId, undecidedLine, UNKNOWN_HINT } from "../lib/issues-page.ts";
+import { returnTo, setReturn } from "../lib/return-to.ts";
+import { ADMIT_HINT, adviceReady, canExplain, CHOICE_TEXT, choiceButton, countLine, countOpponent, decided, decidedLine, GROUP_MAX, groupable, issueKey, NEEDS_TEXT, opponentDocs, OPPONENT_KEYS, orderProcedural, proceduralDue, proceduralFront, proceduralRest, stepId, undecidedLine, UNKNOWN_HINT, ownWordsAgainst } from "../lib/issues-page.ts";
 import { fmtWhen } from "../lib/labels.ts";
 import type { Desk } from "./AnalysisDesk.tsx";
 import { ConfirmButton } from "./ConfirmButton.tsx";
@@ -18,6 +21,7 @@ import { MatterRecord } from "./MatterRecord.tsx";
 import { Modal } from "./Modal.tsx";
 import { OpponentCompare } from "./OpponentCompare.tsx";
 import { Select } from "./Select.tsx";
+import { KbOfMatter } from "./KbOfMatter.tsx";
 
 export interface CaseDoc {
   document_version_id: string;
@@ -109,8 +113,8 @@ export function Evidence(p: { issue: IssueRow; docs: readonly CaseDoc[]; onOpenD
       )}
       {p.issue.reason && p.issue.type !== "procedural" && (
         <p>
-          <span className="cw-ev-label">AI 的理由</span>
-          {p.issue.reason}
+          <span className="cw-ev-label">{/^对方可能反驳：/.test(p.issue.reason) ? "对方可能反驳" : "AI 的理由"}</span>
+          {p.issue.reason.replace(/^对方可能反驳：/, "")}
         </p>
       )}
       {p.issue.evidence.map((e, i) => {
@@ -139,6 +143,7 @@ const COURT_HINT = "法庭归纳的争议焦点（一条一条录入，之后的
 
 export function IssuesPanel(p: {
   matterId: string;
+  stance?: string | null;
   docs: readonly CaseDoc[];
   members: readonly CaseMember[] | null;
   /** 结案、只看、已移出：只能看 */
@@ -158,6 +163,8 @@ export function IssuesPanel(p: {
   const [openEv, setOpenEv] = useState<ReadonlySet<string>>(new Set());
   const [editing, setEditing] = useState<string | null>(null);
   const [form, setForm] = useState<{ id: string; choice: string } | null>(null);
+  const [otherTracks, setOtherTracks] = useState(false);
+  const track = trackOf(desk.view.case.case_type, desk.stage);
   const [onlyOpen, setOnlyOpen] = useState(false);
   const [wantFocus, setWantFocus] = useState(false);
   const [allOurs, setAllOurs] = useState(false);
@@ -235,14 +242,18 @@ export function IssuesPanel(p: {
 
   const issues = view?.issues ?? [];
   const procedural = useMemo(() => orderProcedural(issues), [issues]);
-  const ours = useMemo(() => issues.filter((i) => i.type === "ours"), [issues]);
+  // 过时的（律师已在对方那一项里定了怎么答）收起来；冲突的、认对方主张的排在后面、标红
+  const allOursRows = useMemo(() => issues.filter((i) => i.type === "ours"), [issues]);
+  const ours = useMemo(() => allOursRows.filter((i) => i.problem?.kind !== "stale"), [allOursRows]);
+  const staleOurs = useMemo(() => allOursRows.filter((i) => i.problem?.kind === "stale"), [allOursRows]);
+  const [showStale, setShowStale] = useState(false);
   const opponent = useMemo(() => issues.filter((i) => i.type === "opponent"), [issues]);
   const court = useMemo(() => issues.filter((i) => i.type === "court"), [issues]);
   // 按法庭归纳的焦点重排（06 §4.2b）：只换排法，序号与决定都不变；归到几个焦点的，在第一个下面定，其余只列一行
   const focusView = wantFocus && court.length > 0;
   const groups = useMemo(() => byFocus(issues, desk.view.focus), [issues, desk.view.focus]);
   const shownOpp = focusView ? [...new Set(groups.flatMap((g) => g.items))].filter((i) => i.type === "opponent") : onlyOpen ? opponent.filter((i) => !decided(i) || i.issue_id === active) : opponent;
-  const frontProc = allProc ? procedural : procedural.filter(proceduralFront);
+  const frontProc = allProc ? procedural : procedural.filter((i) => proceduralFront(i) || i.issue_id === active);
   const shownOurs = allOurs ? ours : ours.slice(0, 8);
   const counts = countOpponent(issues);
   const others = (p.members ?? []).filter((m) => !m.is_me && ["owner", "editor", "issuer"].includes(m.matter_role));
@@ -278,6 +289,13 @@ export function IssuesPanel(p: {
     }
   };
   const told = teller ? { told_by: teller } : {};
+  const jumpToOpp = (order: number): void => {
+    const o = opponent.find((x) => x.order === order);
+    if (!o) return;
+    setOnlyOpen(false);
+    setActive(o.issue_id);
+    requestAnimationFrame(() => document.getElementById(`cw-${o.issue_id}`)?.scrollIntoView({ block: "center" }));
+  };
   const decide = async (i: IssueRow, choice: string, extra: { scope?: string; reason?: string } = {}) => {
     const ok = await run(() => casework.decide(matterId, { issue_id: i.issue_id, choice, ...extra, ...told }));
     if (ok) {
@@ -328,6 +346,7 @@ export function IssuesPanel(p: {
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  const back = returnTo(matterId);
   if (loadErr && !view) return <LoadError what="争点" message={loadErr} onRetry={load} />;
   if (!view) return <ListSkeleton rows={5} />;
 
@@ -395,7 +414,8 @@ export function IssuesPanel(p: {
           改
         </button>
       );
-    const list = i.choices.filter((c) => c !== "undecided" || decided(i));
+    // 和律师已定的回应冲突、或是在认对方主张的：不能设为主打或备用（内核同样拒）
+    const list = i.choices.filter((c) => (c !== "undecided" || decided(i)) && !(i.problem && (c === "lead" || c === "backup")));
     return (
       <span className="cw-choices" role="group" aria-label="怎么定">
         {i.type === "opponent" && !decided(i) && i.advice && (
@@ -408,7 +428,8 @@ export function IssuesPanel(p: {
           .map((c) => (
             <button key={c} type="button" className={`btn-ghost btn-sm${i.choice === c ? " on" : ""}`} disabled={busy} aria-pressed={i.choice === c} title={c === "unknown" ? UNKNOWN_HINT : c === "admit" ? ADMIT_HINT : undefined} onClick={() => choose(i, c)}>
               {choiceButton(c)}
-              {i.type === "opponent" && OPPONENT_KEYS.includes(c as never) && i.issue_id === active && <kbd>{OPPONENT_KEYS.indexOf(c as never) + 1}</kbd>}
+              {/* 数字一直占着位置：点下去这一行才变成选中，数字这时冒出来会把按钮挤走，第一下点空、第二下落到旁边那个（U4） */}
+              {i.type === "opponent" && OPPONENT_KEYS.includes(c as never) && <kbd className={i.issue_id === active ? undefined : "cw-kbd-off"} aria-hidden={i.issue_id !== active || undefined}>{OPPONENT_KEYS.indexOf(c as never) + 1}</kbd>}
             </button>
           ))}
         {decided(i) && (
@@ -489,15 +510,51 @@ export function IssuesPanel(p: {
                 {decided(i) && <span className={`pill ${i.choice === "admit" || i.choice === "partial" ? "pill-orange" : "pill-gray"}`}>{CHOICE_TEXT[i.choice]}</span>}
               </p>
             )}
+            {i.problem && (
+              <p className={i.problem.kind === "stale" ? "cw-hint" : "cw-need"}>
+                {i.problem.text}
+                {i.problem.with !== null && (
+                  <button type="button" className="btn-link" onClick={() => jumpToOpp(i.problem!.with!)}>
+                    看对方第 {i.problem.with} 项
+                  </button>
+                )}
+              </p>
+            )}
+            {i.moved && !editText && (
+              <p className="cw-need">
+                《{i.moved[0]!.title}》第 {i.moved[0]!.version} 版已经改为 {i.moved.map((m) => m.now).join("、")}，这里还写着 {i.moved.map((m) => m.was).join("、")}。
+                {!locked && (
+                  <>
+                    改后是“{i.moved[0]!.after}”
+                    <button type="button" className="btn-link" disabled={busy} onClick={() => void run(() => casework.setIssue(matterId, { issue_id: i.issue_id, text: i.moved![0]!.after }))}>
+                      这里也改
+                    </button>
+                  </>
+                )}
+              </p>
+            )}
             {i.own_record && (i.choice === "unknown" || !decided(i)) && (
               <p className={i.choice === "unknown" ? "cw-need" : "cw-hint"}>
                 我方《{i.own_record.filename}》写着这件事：“{i.own_record.quote}”{i.choice === "unknown" ? "。答“不知情”可能站不住，请再看一眼。" : "。不宜答“不知情”。"}
               </p>
             )}
+            {i.said && !decided(i) && !locked && form?.id !== i.issue_id && (
+              <p className="cw-hint">
+                你说过“{i.said.quote}”，按这个定？
+                <button type="button" className="btn-link" disabled={busy} onClick={() => void decide(i, i.said!.choice, i.said!.choice === "waive" ? { reason: `律师交代：${i.said!.quote}` } : {})}>
+                  {CHOICE_TEXT[i.said.choice]}
+                </button>
+              </p>
+            )}
             <p className="cw-sub">
               {i.type === "opponent" && !decided(i) && <span className={i.advice ? "" : "cw-need"}>{i.advice ? `AI 建议：${CHOICE_TEXT[i.advice]}` : "需要你定"}</span>}
               {due && <span className={due.tone === "plain" ? "" : `cw-due-${due.tone}`}>{due.text}</span>}
-              {i.type === "procedural" && i.reason && <span className="cw-hint">{i.reason}</span>}
+              {i.type === "procedural" && i.reason && (
+                <span className="cw-hint">
+                  {i.reason}
+                  {i.stale_date && <span className="cw-need">（{i.stale_date}。以登记的为准）</span>}
+                </span>
+              )}
               {decided(i) && <span>{decidedLine(i, view.names, view.me)}</span>}
               {canExplain(i) && !locked && form?.id !== i.issue_id && (
                 <button type="button" className="btn-link" onClick={() => setForm({ id: i.issue_id, choice: i.choice })}>
@@ -518,7 +575,7 @@ export function IssuesPanel(p: {
                     })
                   }
                 >
-                  {ev > 0 ? `依据 ${ev} 处` : "看原话"} {evOpen ? "▴" : "▾"}
+                  {ev > 0 ? `依据 ${ev} 处` : i.quote ? "看原话" : i.type === "ours" ? "对方会怎么说" : "看说明"}<Caret open={evOpen} />
                 </button>
               )}
               {i.type === "procedural" && !i.due?.due && i.proc && i.proc.due !== "none" && !locked && (
@@ -536,8 +593,9 @@ export function IssuesPanel(p: {
               )}
             </p>
             {focusView && i.type !== "court" && i.type !== "procedural" && focusPick(i)}
+            {((own) => own && <p className="cw-sub" role="note">定的是{CHOICE_TEXT[i.choice]}，客户自己在《{own.filename}》里写的是“{own.quote}”。对外这样答之前先核对，拿不准的可以改成“部分承认”并写明范围。</p>)(ownWordsAgainst(i, p.docs))}
             {evOpen && <Evidence issue={i} docs={p.docs} onOpenDoc={p.onOpenDoc} />}
-            {form?.id === i.issue_id && <ReasonForm key={form.choice} issue={i} choice={form.choice} presets={view.waive_reasons} busy={busy} onCancel={() => setForm(null)} onSave={(v) => void decide(i, form.choice, v)} />}
+            {form?.id === i.issue_id && <ReasonForm key={form.choice} issue={i} choice={form.choice} presets={i.waive_reasons ?? []} busy={busy} onCancel={() => setForm(null)} onSave={(v) => void decide(i, form.choice, v)} />}
           </div>
           {i.type !== "court" && <div className="cw-act">{actions(i)}</div>}
         </div>
@@ -546,21 +604,29 @@ export function IssuesPanel(p: {
   };
 
   const empty = issues.length === 0;
-  const start = (): void => nav(`/start/defense/${matterId}`);
+  // 我方先发起的（原告、申请人、劳动者）：起草的是起诉状、申请书，不叫他去写答辩状（V56 第八轮界面评审 S10）
+  const first = firstDoc(p.stance ?? null, track);
+  const start = (): void => nav(`/start/${first.card}/${matterId}`);
   const pickedRows = opponent.filter((i) => picked.has(i.issue_id) && groupable(i));
 
   const oursSec = (
     <div className="cw-sec">
       <div className="section-title-row">
         <h2 className="section-title h-sub">我方可以打的点</h2>
-        {ours.length === 0 && <span className="muted">还没有列出</span>}
+        {ours.length === 0 && <span className="muted">{staleOurs.length > 0 ? "没有还要定的" : "还没有列出"}</span>}
       </div>
       {ours.length > 0 && <ul className="cw-list">{shownOurs.map(rowOf)}</ul>}
       {ours.length > shownOurs.length && (
         <button type="button" className="btn-link" onClick={() => setAllOurs(true)}>
-          还有 {ours.length - shownOurs.length} 条 ▾
+          还有 {ours.length - shownOurs.length} 条<Caret />
         </button>
       )}
+      {staleOurs.length > 0 && (
+        <button type="button" className="btn-link" aria-expanded={showStale} onClick={() => setShowStale((x) => !x)}>
+          已过时、撤下的 {staleOurs.length} 条<Caret open={showStale} />
+        </button>
+      )}
+      {showStale && <ul className="cw-list">{staleOurs.map(rowOf)}</ul>}
       {addRow("ours", "我来加一条", "我方可以打的点")}
     </div>
   );
@@ -572,6 +638,11 @@ export function IssuesPanel(p: {
           {!locked && opponent.length > 0 && <span className="cw-keys">J、K 上下移动，1～4 选回应，A 接受建议</span>}
         </p>
         <div className="cw-head-actions">
+          {back && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => { setReturn(null); nav(back.path); }}>
+              {back.label}
+            </button>
+          )}
           <button type="button" className="btn-ghost btn-sm" onClick={() => p.onSub("compare")}>
             对照对方文书
           </button>
@@ -657,21 +728,26 @@ export function IssuesPanel(p: {
 
       {empty && (
         <div className="cw-empty">
-          <p>AI 写答辩状之前会先把对方的主张逐条列在这里，由你定怎么回应；没定的，稿里只留空，不替你写。</p>
+          <p>{first.ours ? `起草${first.name}时你确认过的论点会列到这里，对方已经提过的抗辩也逐条列出来，由你定怎么回应。` : "AI 写答辩状之前会先把对方的主张逐条列在这里，由你定怎么回应；没定的，稿里只留空，不替你写。"}</p>
           {!locked && (
             <div className="cw-form-actions cw-start">
               <button type="button" className="btn-primary" onClick={start}>
-                开始写答辩状
+                开始写{first.name}
               </button>
-              <button type="button" className="btn-ghost" disabled={busy} onClick={() => void run(() => casework.seedIssues(matterId, "litigation"))}>
-                先列诉讼的程序性事项
+              <button type="button" className="btn-ghost" disabled={busy} onClick={() => void run(() => casework.seedIssues(matterId, track))}>
+                先列{TRACK_NAMES[track]}的程序性事项
               </button>
-              <button type="button" className="btn-ghost" disabled={busy} onClick={() => void run(() => casework.seedIssues(matterId, "arbitration"))}>
-                先列商事仲裁的程序性事项
+              <button type="button" className="btn-link" aria-expanded={otherTracks} onClick={() => setOtherTracks((x) => !x)}>
+                换一种程序<Caret open={otherTracks} />
               </button>
-              <button type="button" className="btn-ghost" disabled={busy} onClick={() => void run(() => casework.seedIssues(matterId, "labor"))}>
-                先列劳动仲裁的程序性事项
-              </button>
+              {otherTracks &&
+                (Object.keys(TRACK_NAMES) as Track[])
+                  .filter((t) => t !== track)
+                  .map((t) => (
+                    <button key={t} type="button" className="btn-ghost" disabled={busy} onClick={() => void run(() => casework.seedIssues(matterId, t))}>
+                      {TRACK_NAMES[t]}
+                    </button>
+                  ))}
             </div>
           )}
           {!locked && <div className="cw-add-empty">{addRow("ours", "我来加一条我方的点", "我方可以打的点")}{addRow("opponent", "我来加一条对方的主张", "对方的主张（照对方文书的说法写）")}</div>}
@@ -700,7 +776,7 @@ export function IssuesPanel(p: {
             <h2 className="section-title h-sub">程序性事项</h2>
             {frontProc.length === 0 && (
               <button type="button" className="btn-link" onClick={() => setAllProc(true)}>
-                {procedural.length} 项，都没有到期日 ▾
+                {proceduralRest(procedural)}<Caret />
               </button>
             )}
           </div>
@@ -708,7 +784,7 @@ export function IssuesPanel(p: {
           {frontProc.length > 0 && <ul className="cw-list">{frontProc.map(rowOf)}</ul>}
           {frontProc.length > 0 && procedural.length > frontProc.length && (
             <button type="button" className="btn-link" onClick={() => setAllProc(true)}>
-              还有 {procedural.length - frontProc.length} 项 ▾
+              {proceduralRest(procedural.filter((i) => !frontProc.includes(i)))}<Caret />
             </button>
           )}
         </div>
@@ -778,7 +854,7 @@ export function IssuesPanel(p: {
               )}
             </p>
           )}
-          {opponent.length === 0 && <p className="muted">还没有列出对方的主张。开始写答辩状时 AI 会逐条列出来，也可以自己加。</p>}
+          {opponent.length === 0 && <p className="muted">{first.ours ? `对方还没有交文书，这里先空着。${ours.some((i) => i.reason) ? "对方可能怎么反驳，写在上面每条论点的“对方会怎么说”里。" : ""}收到答辩后加进材料，AI 会逐条列出来，也可以自己加。` : "还没有列出对方的主张。开始写答辩状时 AI 会逐条列出来，也可以自己加。"}</p>}
           {onlyOpen && shownOpp.length === 0 && opponent.length > 0 && <p className="muted">都定了。</p>}
           {pickedRows.length > 0 && (
             <div className="cw-group" role="toolbar" aria-label="一起定">
@@ -830,7 +906,8 @@ export function IssuesPanel(p: {
         </div>
       )}
 
-      <MatterRecord matterId={matterId} locked={locked} />
+      <MatterRecord matterId={matterId} locked={locked} docs={p.docs} />
+      <KbOfMatter matterId={matterId} />
 
       {grouping && (
         <Modal title={`一起定为${CHOICE_TEXT[grouping]}（${pickedRows.length} 项）`} wide onClose={() => setGrouping(null)}>

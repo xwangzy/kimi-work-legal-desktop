@@ -4,7 +4,7 @@
  * - 发送视图显示模型会看到的样子（代号为胶囊，悬停时经受审计、限量的还原接口逐个还原；疑似姓名橙色标出）；
  * - 疑似姓名核对：逐个判定“是姓名 → 加入当事人名单”“不是姓名 → 本事项不再提示”；L3a 事项核对完之前不能开始。
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type SendPreview, type SendSummaryView, type SuspectView } from "../api.ts";
 import { restoreTokens } from "../lib/tokens.ts";
 import { TOKEN_CATEGORY_LABELS } from "../lib/labels.ts";
@@ -25,6 +25,7 @@ export function SendSummary({
   mustReview,
   onReviewed,
   followup,
+  open,
 }: {
   matterId: string;
   summary: SendSummaryView;
@@ -34,38 +35,42 @@ export function SendSummary({
   onReviewed: () => void;
   /** 追问：上一轮的对话也会作为上下文再次发出（复核 S5B-17）。 */
   followup?: boolean;
+  /** 从“去核对”进来的：核对表直接打开 */
+  open?: boolean;
 }) {
   const [preview, setPreview] = useState<string | null>(null);
-  const [review, setReview] = useState(false);
+  const [review, setReview] = useState(!!open);
   const n = summary.suspects.unreviewed;
+  // 没勾材料的，助手读得到的都能先看
+  const seen = useMemo(() => (documentIds.length > 0 ? documentIds : (summary.preview_ids ?? [])), [documentIds, summary.preview_ids]);
   // 取消勾选的材料不再预览（复核 S5B-07）
   useEffect(() => {
-    if (preview && !documentIds.includes(preview)) setPreview(documentIds[0] ?? null);
-  }, [documentIds, preview]);
+    if (preview && !seen.includes(preview)) setPreview(seen[0] ?? null);
+  }, [seen, preview]);
   return (
     <div className="send-summary" aria-label="将发送什么">
       {followup && <div className="muted">追问时，上一轮对话（已换成代号）也会一起发给 AI。</div>}
       <div>
-        {summary.docs > 0 ? `${summary.docs} 份材料约 ${summary.chars.toLocaleString()} 字` : `任务说明约 ${summary.chars.toLocaleString()} 字`}
+        {summary.docs > 0 ? `${summary.every ? "没有勾材料，助手可以读这个事项的 " : ""}${summary.docs} 份材料${summary.every ? "，" : ""}约 ${summary.chars.toLocaleString()} 字` : `任务说明约 ${summary.chars.toLocaleString()} 字`}
         {summary.truncated ? "（只统计了前一部分）" : ""}：{replacedLine(summary)}
         {summary.orgs_kept ? "；公司名称保留原文" : "；当事人名单里的公司名称也换成代号"}
       </div>
       {n > 0 && (
         <div className={mustReview ? "send-suspects send-suspects-block" : "send-suspects"}>
           另有 {n} 处像姓名的文字没有换成代号
-          {mustReview ? "，这是敏感事项：核对完才能开始。" : "。"}
+          {mustReview ? "，这个事项要求都换成代号：核对完才能开始。" : "。"}
           <button className="btn-link" onClick={() => setReview(true)}>
             核对
           </button>
         </div>
       )}
-      {documentIds.length > 0 && (
-        <button className="btn-link" onClick={() => setPreview(documentIds[0]!)}>
+      {seen.length > 0 && (
+        <button className="btn-link" onClick={() => setPreview(seen[0]!)}>
           看看 AI 会看到什么 ▸
         </button>
       )}
       {/* 核对后重新估价：计数变了就重新取发送视图（按计数作键，避免显示核对前的旧版本） */}
-      {preview && <SendPreviewDrawer key={`${summary.replaced_total}:${summary.suspects.unreviewed}`} matterId={matterId} documentIds={documentIds} initial={preview} onClose={() => setPreview(null)} />}
+      {preview && <SendPreviewDrawer key={`${summary.replaced_total}:${summary.suspects.unreviewed}`} matterId={matterId} documentIds={seen} initial={preview} onClose={() => setPreview(null)} />}
       {review && (
         <SuspectReview
           matterId={matterId}
@@ -221,8 +226,37 @@ export function SendPreviewDrawer({ matterId, documentIds, initial, onClose }: {
   );
 }
 
-export function SuspectReview({ matterId, documentIds, goal, onClose, onDone }: { matterId: string; documentIds: string[]; goal?: string; onClose: () => void; onDone: () => void }) {
+/** 敏感、全部化名的事项让 AI 读材料：像姓名的没核对完不读（隐私第十四轮 M4）。写明几份，核对完接着读。 */
+export function NamesFirst({ matterId, ids, busy, onDone }: { matterId: string; ids: readonly string[]; busy: boolean; onDone: () => void }) {
+  const [open, setOpen] = useState(false);
+  if (ids.length === 0) return null;
+  return open ? (
+    <SuspectReview
+      matterId={matterId}
+      documentIds={[...ids]}
+      onClose={() => setOpen(false)}
+      onDone={() => {
+        setOpen(false);
+        onDone();
+      }}
+    />
+  ) : (
+    <p role="status">
+      {ids.length} 份里还有像姓名的文字没核对，没有让 AI 读。
+      <button type="button" className="btn-link" disabled={busy} onClick={() => setOpen(true)}>
+        核对姓名，再接着读
+      </button>
+    </p>
+  );
+}
+
+export function SuspectReview({ matterId, documentIds, goal, onClose, onDone, skip }: { matterId: string; documentIds: string[]; goal?: string; onClose: () => void; onDone: () => void; skip?: { label: string; run: () => void } }) {
   const [items, setItems] = useState<SuspectView[] | null>(null);
+  const box = useRef<HTMLElement>(null);
+  // 核对表开在按钮下面，常落在屏幕外：读出来就滚到眼前
+  useEffect(() => {
+    if (items) void box.current?.scrollIntoView({ block: "center" });
+  }, [items]);
   const docKey = useMemo(() => documentIds.join(","), [documentIds]);
   const [decisions, setDecisions] = useState<Record<string, "name" | "not_name">>({});
   const [busy, setBusy] = useState(false);
@@ -241,7 +275,7 @@ export function SuspectReview({ matterId, documentIds, goal, onClose, onDone }: 
     try {
       const r = await api.reviewSuspects(
         matterId,
-        all.filter((s) => decisions[s.value]).map((s) => ({ value: s.value, decision: decisions[s.value]! })),
+        all.filter((s) => decisions[s.value]).map((s) => ({ value: s.value, decision: decisions[s.value]!, ...(s.full ? { full: s.full } : {}) })),
       );
       // 不能加入名单的条目（例如常用词）如实告诉律师，不当作已处理（复核 S5B-08）
       if (r.rejected.length > 0) {
@@ -256,7 +290,7 @@ export function SuspectReview({ matterId, documentIds, goal, onClose, onDone }: 
     }
   };
   return (
-    <section className="send-panel" aria-label="核对像姓名的文字">
+    <section ref={box} className="send-panel" aria-label="核对像姓名的文字">
       <div className="send-panel-head">
         <b>核对像姓名的文字</b>
       </div>
@@ -279,6 +313,7 @@ export function SuspectReview({ matterId, documentIds, goal, onClose, onDone }: 
                 <td>
                   <b>{s.value}</b>
                   {s.occurrences > 1 ? <span className="muted"> × {s.occurrences}</span> : null}
+                  {s.full && <div className="muted">可能就是{s.full}</div>}
                 </td>
                 <td className="muted">…{s.context}…</td>
                 <td>
@@ -300,6 +335,11 @@ export function SuspectReview({ matterId, documentIds, goal, onClose, onDone }: 
         <button className="btn-ghost btn-sm" onClick={onClose}>
           稍后
         </button>
+        {skip && (
+          <button className="btn-ghost btn-sm" onClick={skip.run}>
+            {skip.label}
+          </button>
+        )}
         <button className="btn-primary btn-sm" disabled={busy || all.length === 0 || decided < all.length} onClick={() => void save()}>
           {decided < all.length ? `还有 ${all.length - decided} 处未判断` : "保存判断"}
         </button>

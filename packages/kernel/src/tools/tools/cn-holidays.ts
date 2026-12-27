@@ -108,6 +108,31 @@ export const CN_HOLIDAYS: readonly HolidayYear[] = [
       { date: "2026-10-10", name: "国庆节调休上班" },
     ],
   },
+  {
+    year: 2027,
+    title: "国务院办公厅关于2027年部分节假日安排的通知",
+    doc_no: "国办发明电〔2026〕10号",
+    published: "2026-11-05",
+    url: "https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm",
+    verified_on: "2026-12-25",
+    verified_how: HOW,
+    off: [
+      { name: "元旦", from: "2027-01-01", to: "2027-01-03" },
+      { name: "春节", from: "2027-02-05", to: "2027-02-13" },
+      { name: "清明节", from: "2027-04-03", to: "2027-04-05" },
+      { name: "劳动节", from: "2027-05-01", to: "2027-05-05" },
+      { name: "端午节", from: "2027-06-09", to: "2027-06-09" },
+      { name: "中秋节", from: "2027-09-15", to: "2027-09-15" },
+      { name: "国庆节", from: "2027-10-01", to: "2027-10-07" },
+    ],
+    workdays: [
+      { date: "2027-01-31", name: "春节调休上班" },
+      { date: "2027-02-14", name: "春节调休上班" },
+      { date: "2027-05-08", name: "劳动节调休上班" },
+      { date: "2027-09-26", name: "国庆节调休上班" },
+      { date: "2027-10-09", name: "国庆节调休上班" },
+    ],
+  },
 ];
 
 const byYear = new Map<number, HolidayYear>(CN_HOLIDAYS.map((y) => [y.year, y]));
@@ -172,7 +197,7 @@ export interface DayStatus {
 /**
  * 《全国年节及纪念日放假办法》规定日期固定（公历）的全体公民假日：未收录当年放假通知的年份至少认这些天是休假日（v9.4 复核 Q1-01：
  * 原来只按周末判断，跨年期间会把 1 月 1 日当成届满日）。2025 年起劳动节 2 天（5 月 1、2 日）；此前 1 天。
- * 春节（含除夕）、清明、端午、中秋按农历或节气，2027～2030 年的日期见 LUNAR_STATUTORY，其余年份未知；调休与补假只能看当年通知，由调用方写警告。
+ * 春节（含除夕）、清明、端午、中秋按农历或节气，到 2030 年为止的日期见 LUNAR_STATUTORY，其余年份未知；调休与补假只能看当年通知，由调用方写警告。
  */
 function fixedHoliday(date: string): string | null {
   const y = Number(date.slice(0, 4));

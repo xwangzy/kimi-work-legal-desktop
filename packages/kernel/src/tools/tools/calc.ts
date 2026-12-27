@@ -5,6 +5,7 @@
  * LPR 种子：历史公开报价（1 年期），演示种子，生产接入授权数据源后校准。
  */
 import { DomainError } from "@zr-legal/domain";
+import { roundHalfUpCents as round2 } from "./court-fee.ts";
 
 export interface RateSpecFixed {
   kind: "fixed";
@@ -56,14 +57,12 @@ export const LPR_1Y: readonly { effective: string; pct: number }[] = [
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MS_DAY = 86_400_000;
 
-function daysBetween(a: string, b: string): number {
-  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / MS_DAY);
+export function addDays(date: string, n: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + n * MS_DAY).toISOString().slice(0, 10);
 }
 
-function round2(n: number): number {
-  // 四舍五入到分（half-up，按绝对值）
-  // 第 57 批全量验收：先按 15 位有效数字取整消掉浮点尾差再四舍五入（原先 1.005→1.00、2.675→2.67，x.xx5 上约 4.6% 舍错）
-  return (Math.sign(n) * Math.round(Number((Math.abs(n) * 100).toPrecision(15)))) / 100;
+export function daysBetween(a: string, b: string): number {
+  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / MS_DAY);
 }
 
 function rateAt(spec: RateSpec, date: string): { annual_pct: number; lpr_effective: string | null } {

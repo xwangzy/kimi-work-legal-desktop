@@ -83,7 +83,7 @@ export function capabilityLedger(f: DeviceFacts): CapabilityRow[] {
       current: "pending",
       stage: "G0",
       evidence: "断电后续接；跨事项不串",
-      note: `会话创建与子会话可用；追问（同一会话继续）已经业务 API 开放；重启后续接、分叉与导出尚未开放；${f.encryptedStorage ? "会话、事件日志、引擎状态区、工作区草稿与材料快照加密落盘（ZP-9 第 1、2 步，按事项工作区密钥；材料快照运行结束即删除）；文件名、目录结构、文件数量、精确明文长度（分块格式可由盘上长度算出；追加日志可见每条记录的长度与条数）与时间不加密" : "会话与工作区未加密（开发形态未下发事项工作区密钥）"}`,
+      note: `会话创建、追问（同一会话继续，重启后亦可）已经业务 API 开放；分叉与导出尚未开放；${f.encryptedStorage ? "会话、引擎状态区、工作区草稿与材料快照加密落盘（ZP-9 第 1、2 步，按事项工作区密钥；材料快照运行结束即删除）；文件名、目录结构、文件数量、精确明文长度（分块格式可由盘上长度算出；追加日志可见每条记录的长度与条数）与时间不加密" : "会话与工作区未加密（开发形态未下发事项工作区密钥）"}`,
     },
     {
       family: "上下文压缩",
@@ -94,11 +94,11 @@ export function capabilityLedger(f: DeviceFacts): CapabilityRow[] {
       stage: "G0",
       evidence: "压缩请求经闸门令牌化；压缩后摘要、任务说明、可信区工作准则与数据边界仍在（引用与不确定性的保持未单独验收）",
       evidenceTests: ["上下文压缩：缩小窗口后自动压缩"],
-      note: "缩小窗口的验收（K7-3）：压缩请求经闸门且令牌化、压缩后工作准则与数据边界仍在、时间线如实提示（摘要正文不出宿主）；触发点精度须以真实上游用量抽样，大材料并发读取（上游 #4193）待 2.2.0 回移后另测",
+      note: "缩小窗口的验收（K7-3）：压缩请求经闸门且令牌化、压缩后工作准则与数据边界仍在、时间线如实提示（摘要正文不出宿主）；触发点精度须以真实上游用量抽样，大材料并发读取（上游 #4193）待另测",
     },
     {
       family: "计划模式",
-      entity: "EnterPlanMode/ExitPlanMode",
+      entity: "ExitPlanMode",
       access: "原生 + 先出计划开关；计划确认走业务审批卡（自动档未开先出计划时宿主代批）",
       target: "native",
       current: "native",
@@ -115,7 +115,7 @@ export function capabilityLedger(f: DeviceFacts): CapabilityRow[] {
       current: "pending",
       stage: "G0",
       evidence: "与任务状态一致",
-      note: "已做：主 Agent 的工作清单经过程快照（K7-P）实时显示在执行态“助手的工作清单”，只在内存、不落账本，子 Agent 的清单不取代主清单。未做：映射到业务任务步骤；终态后清单不保留（成果页不显示），也没有“清单与任务状态一致”的断言",
+      note: "已做：主 Agent 的工作清单经过程快照（K7-P）实时显示在执行态“助手的工作清单”，只在内存、不落账本。未做：映射到业务任务步骤；终态后清单不保留（成果页不显示），也没有“清单与任务状态一致”的断言",
       evidenceTests: ["过程事件与流式回复", "K7-P 过程快照：TodoList"],
     },
     {
@@ -175,7 +175,7 @@ export function capabilityLedger(f: DeviceFacts): CapabilityRow[] {
       note: exec
         ? `执行域：${f.execDomainLabel}${f.execDomainError ? `；${f.execDomainError}` : ""}。设备自检含一次真实 worker 往返（含一个加密挂载）。` +
           (f.encryptedStorage
-            ? "工作区与材料快照加密时，执行域读层在 W 进程内存中持有本事项工作区与材料两把区密钥（不含引擎状态与事件日志的密钥）；解释器逃逸者本就可经读权限与读层读到这两区明文，W 无网络。"
+            ? "工作区与材料快照加密时，执行域读层在 W 进程内存中持有本事项工作区与材料两把区密钥（不含引擎状态的密钥）；解释器逃逸者本就可经读权限与读层读到这两区明文，W 无网络。"
             : "") +
           "P2 自动化用例在本机通过" +
           "（Bash 经 DI 进入 W-core、单一路径命名空间、23 类数据任务、112 例红队（明文与加密挂载各一遍）；阶段 3 审查与两轮复核的回归：提交的写入临界区、写入与删除的比较—替换" +
@@ -227,26 +227,15 @@ export function capabilityLedger(f: DeviceFacts): CapabilityRow[] {
       evidenceTests: ["P1 ZP-18"],
     },
     {
-      family: "子 Agent",
-      entity: "Agent（coder profile）",
-      access: "缺省不提供（V55 A3：文书链路不派子任务）；开的画像里权限继承且只能更窄",
-      target: "policy_limited",
-      current: "pending",
-      stage: "G0",
-      evidence: "不能自批、不能跨事项；取消传播；子 Agent 模型来源可审计",
-      note: "子 Agent 的每次调用由宿主策略裁决（P1）；子任务与主助手同一个模型（另指模型由宿主策略独立拒绝——复核 B4-B06）；分叉上下文由宿主策略拒绝；子任务起止与结论摘要在执行态可见（K7-P）；取消传播未验证",
-      evidenceTests: ["过程事件与流式回复", "K7-4 子 Agent 预算按成员计"],
-    },
-    {
-      family: "Agent 集群",
-      entity: "AgentSwarm",
-      access: "并发上限 3；预算预占",
-      target: "policy_limited",
-      current: "pending",
-      stage: "G1",
-      evidence: "并发与总预算不超；超额暂停并说明",
-      note: "预算按成员计（items + resume_agent_ids）、成员数无法解析即拒绝、分叉上下文与另指模型拒绝已由宿主策略强制；超预算询问卡写明本次成员数与余额，获批后按成员数补记、之后越额仍逐次询问（复核 B4-B05/B4-B06）；并发上限 3 未验证",
-      evidenceTests: ["K7-4 子 Agent 预算按成员计"],
+      family: "子任务与集群",
+      entity: "Agent、AgentSwarm",
+      access: "不提供（V55 A3）：材料多时由内核逐份读（materials.digest），不派引擎子任务",
+      target: "disabled",
+      current: "disabled",
+      stage: "—",
+      evidence: "派子任务、不是主助手的请求一律被拒，不看档位与预算",
+      note: "两道：引擎配置关掉这两个工具；宿主策略对这两个工具和不是主助手的请求一律拒绝",
+      evidenceTests: ["不派子任务（宿主策略）", "不派子任务（真实引擎）"],
     },
     {
       family: "目标模式",
@@ -261,13 +250,13 @@ export function capabilityLedger(f: DeviceFacts): CapabilityRow[] {
     },
     {
       family: "文件历史与快照",
-      entity: "kap-server fileHistory、snapshot",
+      entity: "kap-server fileHistory",
       access: "业务 API 映射为 ArtifactVersion",
       target: "native",
       current: "pending",
       stage: "G1",
       evidence: "回滚不回滚权限、法源有效性与已外发事实",
-      note: "变更清单与快照可读（P1）；回滚与 ArtifactVersion 映射随 G1",
+      note: "变更清单与各版内容可读（P1）；回滚与 ArtifactVersion 映射随 G1",
     },
     {
       family: "技能",
@@ -289,7 +278,7 @@ export function capabilityLedger(f: DeviceFacts): CapabilityRow[] {
       evidence: "投毒用例全拒",
       evidenceTests: ["P1 ZP-18"],
     },
-    { family: "MCP", entity: "mcp.json", access: "只含法律 MCP、法源 MCP（经闸门）、律所批准 MCP；项目级不加载（ZP-2）", target: "policy_limited", current: f.legalMcp ? "policy_limited" : "pending", stage: "G1", evidence: "tenant/user/matter 三重范围；不直传长期密钥", note: "宿主侧按清单裁决已验证（P1 MCP）；工具令牌按运行授权未接入", evidenceTests: ["P1 MCP", "子 Agent 作用域"] },
+    { family: "MCP", entity: "mcp.json", access: "只含法律 MCP、法源 MCP（经闸门）、律所批准 MCP；项目级不加载（ZP-2）", target: "policy_limited", current: f.legalMcp ? "policy_limited" : "pending", stage: "G1", evidence: "tenant/user/matter 三重范围；不直传长期密钥", note: "宿主侧按清单裁决已验证（P1 MCP）；工具令牌按运行授权未接入", evidenceTests: ["P1 MCP"] },
     { family: "Hooks", entity: "上游 hooks（失败放行）", access: "不依赖；律所 Hooks 由宿主策略实现（失败即拒绝）", target: "adapted", current: "pending", stage: "G2", evidence: "高风险时点 Hook 不可达即拒绝" },
     { family: "插件市场", entity: "KIMI_CODE_PLUGIN_MARKETPLACE_URL", access: "指向中软/律所目录", target: "adapted", current: "disabled", stage: "G1", evidence: "只装签名包；版本锁定", note: "插件安装路由不可达（宿主路由白名单外）", evidenceTests: ["P1 路由"] },
     {
@@ -322,7 +311,7 @@ export function capabilityLedger(f: DeviceFacts): CapabilityRow[] {
     },
     { family: "数据源插件", entity: "kimi-datasource", access: "中软法源服务（MCP）", target: "adapted", current: "pending", stage: "G1", evidence: "不借用个人会员凭据" },
     { family: "定时", entity: "CronCreate/List/Delete", access: "本机内容任务；期限提醒走云端", target: "policy_limited", current: "disabled", stage: "G1", evidence: "错过提示补跑；创建须确认", note: "G0 宿主策略拒绝创建与删除定时任务（定时触发的回合落在运行之外）；CronList 可查", evidenceTests: [TOOLS] },
-    { family: "终端", entity: "kap-server terminals", access: "关闭（IHostTerminalService 拒绝实现 + 路由不可达）", target: "disabled", current: "disabled", stage: "G0", evidence: "远程与界面均不可达", evidenceTests: ["P1 路由"] },
+    { family: "终端", entity: "交互式终端", access: "不提供（上游 2.10.1 已去掉终端服务，路由也不注册）", target: "disabled", current: "disabled", stage: "G0", evidence: "远程与界面均不可达", evidenceTests: ["P1 路由"] },
     { family: "远程控制", entity: "remote-control", access: "关闭；以中软设备中继 + 业务网关替代", target: "adapted", current: "disabled", stage: "G2", evidence: "中继抓包只见密文；只开白名单接口", evidenceTests: ["P1 路由"] },
     { family: "遥测", entity: "telemetry", access: "关闭", target: "disabled", current: "disabled", stage: "G0", evidence: "出网面扫描无上游遥测", evidenceTests: ["出网面"] },
     { family: "账号 OAuth", entity: "auth.kimi.com", access: "不使用；中软 IAM + 网关令牌", target: "adapted", current: "disabled", stage: "G0", evidence: "无 Kimi 账号可用全部承诺能力", evidenceTests: ["P1 路由", "ZP-21"] },

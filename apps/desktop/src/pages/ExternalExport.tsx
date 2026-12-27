@@ -2,23 +2,24 @@
  * 导出页（V55 06 §5.6）：#/export/<成果>。内部版直接下载，带“AI 辅助 · 内部稿”标识；对外版要先处理完修改、签发、过导出检查，
  * 再选干净稿或带修订痕迹。预览看到的就是将要导出的那个文件。
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api.ts";
 import { casework, type ExternalForm, type ExternalView } from "../api-casework.ts";
 import { nav } from "../App.tsx";
+import { BlankList } from "../components/BlankList.tsx";
 import { Breadcrumb } from "../components/Breadcrumb.tsx";
 import { BusyLabel, ListSkeleton, LoadError } from "../components/Loading.tsx";
 import { Modal } from "../components/Modal.tsx";
-import { SafePreview } from "../components/SafePreview.tsx";
+import { OfficeView } from "../components/OfficeView.tsx";
 import { Select } from "../components/Select.tsx";
+import type { CitationItem } from "../lib/citation-review.ts";
 import { notifyDataChanged, onDataChanged } from "../lib/events.ts";
 import { fmtTime, fmtWhen } from "../lib/labels.ts";
 import { OUTSIDE_CHOICES } from "../lib/work-time-view.ts";
-import { baselineWarning, checkLine, docPath, issuesPath, pendingText, pendingTotal, signoffPath } from "../lib/signoff-page.ts";
+import { baselineLabel, baselineWarning, checkLine, docPath, issuesPath, pendingText, pendingTotal, signoffPath } from "../lib/signoff-page.ts";
 
 interface Seen {
   filename: string;
-  html: string;
   properties: { name: string; value: string }[];
   unmarked: string[];
 }
@@ -26,6 +27,7 @@ interface Seen {
 export function ExternalExportPage({ artifactId }: { artifactId: string }) {
   const [view, setView] = useState<ExternalView | null>(null);
   const [matterId, setMatterId] = useState("");
+  const [cites, setCites] = useState<CitationItem[]>([]);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -35,7 +37,9 @@ export function ExternalExportPage({ artifactId }: { artifactId: string }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [seen, setSeen] = useState<Seen | null>(null);
   const [exported, setExported] = useState(false);
+  const first = useRef(true);
   const [label, setLabel] = useState(true);
+  const [pdf, setPdf] = useState(false);
   /** 首部称谓与登记的地位对不上、写法其实没错时的理由；null = 没有打开 */
   const [partiesNote, setPartiesNote] = useState<string | null>(null);
   const [outside, setOutside] = useState<number | null>(null);
@@ -46,12 +50,19 @@ export function ExternalExportPage({ artifactId }: { artifactId: string }) {
       .then((v) => {
         setView(v);
         setLoadErr(null);
+        // 改别人发来的稿子，发回去照惯例带修订痕迹
+        const fresh = first.current;
+        first.current = false;
+        if (fresh && v.baselines.some((b) => b.source || b.returned)) setForm("redline");
         setBaseline((b) => b ?? v.default_baseline ?? v.baselines[0]?.artifact_version_id ?? null);
       })
       .catch((e) => setLoadErr((e as Error).message));
     api
       .completeness(artifactId)
-      .then((d: any) => setMatterId(d.matter_id ?? ""))
+      .then((d: any) => {
+        setMatterId(d.matter_id ?? "");
+        setCites(d.completeness?.artifact_citations?.items ?? []);
+      })
       .catch(() => {});
   }, [artifactId]);
   useEffect(load, [load]);
@@ -75,7 +86,11 @@ export function ExternalExportPage({ artifactId }: { artifactId: string }) {
     );
 
   const total = pendingTotal(view.pending);
-  const title = view.filename.replace(/(-\d{8})?\.docx$/i, "");
+  const title = view.filename.replace(/(-\d{8})?\.(?:docx|xlsx)$/i, "");
+  /** 表格（证据目录、金额表）：没有修订痕迹这一种，也不在页眉写标识 */
+  const sheet = /\.xlsx$/i.test(view.filename);
+  /** 这一次会存成的名字：带修订痕迹的写明是修订稿 */
+  const saveAs = (form === "redline" && view.filename_redline) || view.filename;
   const name = (u: string): string => view.names[u] ?? "同事";
   const warn = form === "redline" ? baselineWarning(view, baseline) : null;
   const noAuthor = form === "redline" && !view.author;
@@ -103,11 +118,11 @@ export function ExternalExportPage({ artifactId }: { artifactId: string }) {
   const preview = (): void =>
     void run("preview", async () => {
       const r = await casework.previewExternal(artifactId, form, baseline, withLabel, noteText);
-      setSeen({ filename: r.filename, html: r.html ?? "", properties: r.properties ?? [], unmarked: r.unmarked });
+      setSeen({ filename: pdf ? r.filename.replace(/\.(docx|xlsx)$/i, ".pdf") : r.filename, properties: r.properties ?? [], unmarked: r.unmarked });
     });
   const doExport = (): void =>
     void run("export", async () => {
-      const r = await casework.exportExternal(artifactId, form, baseline, view.filename, withLabel, noteText);
+      const r = await casework.exportExternal(artifactId, form, baseline, saveAs, withLabel, noteText, pdf);
       if (!r) return;
       setSeen(null);
       setExported(true);
@@ -115,12 +130,13 @@ export function ExternalExportPage({ artifactId }: { artifactId: string }) {
       notifyDataChanged();
       load();
     });
+  const inner = view?.used_ai === false ? "内部稿" : "AI 辅助 · 内部稿";
   const internal = (): void =>
     void run("internal", async () => {
-      const ok = await api.downloadArtifact(artifactId, view.filename.replace(/\.docx$/i, "（内部稿）.docx"));
+      const ok = await api.downloadArtifact(artifactId, view.filename.replace(/\.(docx|xlsx)$/i, "（内部稿）.$1"));
       if (!ok) return;
       await api.deliver({ artifact_version_id: artifactId, action: "download" }).catch(() => undefined);
-      setNote("已保存内部版，页眉带“AI 辅助 · 内部稿”。下载已留记录。");
+      setNote(`已保存内部版，${sheet ? "第一行" : "页眉"}带“${inner}”。下载已留记录。`);
     });
   const saveOutside = (m: number): void => {
     if (!Number.isInteger(m) || m < 0 || m > 6000) return setErr("分钟数填 0 到 6000 的整数。");
@@ -150,9 +166,6 @@ export function ExternalExportPage({ artifactId }: { artifactId: string }) {
         {err && (
           <div className="banner banner-red banner-inline" role="alert">
             <span>{err}</span>
-            <button type="button" className="btn-link" onClick={() => (setErr(null), load())}>
-              重试
-            </button>
           </div>
         )}
         {note && (
@@ -173,7 +186,7 @@ export function ExternalExportPage({ artifactId }: { artifactId: string }) {
                 {m === 0 ? "没有" : `${m} 分钟`}
               </button>
             ))}
-            <input type="number" min={0} max={6000} step={5} aria-label="自己填分钟数" placeholder="分钟" onKeyDown={(e) => e.key === "Enter" && e.currentTarget.value !== "" && saveOutside(Number(e.currentTarget.value))} onBlur={(e) => e.currentTarget.value !== "" && saveOutside(Number(e.currentTarget.value))} />
+            <input className="input ex-minutes" type="number" min={0} max={6000} step={5} aria-label="自己填分钟数" placeholder="分钟" onKeyDown={(e) => e.key === "Enter" && e.currentTarget.value !== "" && saveOutside(Number(e.currentTarget.value))} onBlur={(e) => e.currentTarget.value !== "" && saveOutside(Number(e.currentTarget.value))} />
             {outside !== null && <span className="muted" role="status">已记下 {outside} 分钟</span>}
           </div>
         )}
@@ -183,14 +196,14 @@ export function ExternalExportPage({ artifactId }: { artifactId: string }) {
             <input type="radio" name="ex-kind" checked={kind === "internal"} onChange={() => setKind("internal")} />
             <span>
               <b>内部版</b>
-              <span className="muted">保留全部修改与批注，AI 的修改在 Word 里显示为修订，作者写“AI 建议”；页眉带“AI 辅助 · 内部稿”。给自己和同事看。</span>
+              <span className="muted">{sheet ? `原样的表格，第一行带“${inner}”。给自己和团队看。` : `保留全部修改与批注，${view.used_ai === false ? "" : "AI 的修改在 Word 里显示为修订，作者写“AI 建议”；"}页眉带“${inner}”。给自己和同事看。`}</span>
             </span>
           </label>
           <label className={`ex-opt${kind === "external" ? " on" : ""}`}>
             <input type="radio" name="ex-kind" checked={kind === "external"} onChange={() => setKind("external")} />
             <span>
               <b>对外版</b>
-              <span className="muted">给对方、客户或法院。修改都处理完、签发过、通过检查才能导出；不带批注和内部标记。</span>
+              <span className="muted">给对方、客户或法院。{sheet ? "签发过、通过检查才能导出；不带批注和隐藏的内容。" : "修改都处理完、签发过、通过检查才能导出；不带批注和内部标记。"}</span>
             </span>
           </label>
         </div>
@@ -240,7 +253,7 @@ export function ExternalExportPage({ artifactId }: { artifactId: string }) {
                 <li className={view.signed ? "check-ok" : "check-bad"}>
                   <span className="check-mark" aria-hidden="true">{view.signed ? "✓" : "✕"}</span>
                   <span>
-                    {view.signed ? `已由${name(view.signed.by)}签发 · ${fmtTime(view.signed.at)}` : "还没有签发"}
+                    {view.signed ? `${name(view.signed.by)} 已签发 · ${fmtTime(view.signed.at)}` : "还没有签发"}
                     {!view.signed && (
                       <button type="button" className="btn-link" onClick={() => nav(signoffPath(artifactId))}>
                         去签发
@@ -248,13 +261,14 @@ export function ExternalExportPage({ artifactId }: { artifactId: string }) {
                     )}
                   </span>
                 </li>
-                {view.checks.map((c) => {
+                {view.checks.filter((c) => c.state !== "na" || c.detail).map((c) => {
                   const l = checkLine(c);
                   return (
                     <li key={c.key} className={`check-${l.tone}`}>
                       <span className="check-mark" aria-hidden="true">{l.mark}</span>
                       <span>
                         {l.text}
+                        {c.items && c.items.length > 0 && <BlankList artifactId={artifactId} items={c.items} cites={cites} />}
                         {c.key === "parties" && onlyParties && view.can_sign && partiesNote === null && (
                           <button type="button" className="btn-link" onClick={() => setPartiesNote("")}>
                             写法没有错
@@ -278,6 +292,7 @@ export function ExternalExportPage({ artifactId }: { artifactId: string }) {
               )}
             </section>
 
+            {!sheet && (
             <section className="cw-sec">
               <h2 className="section-title h-sub">哪一种稿</h2>
               <div className="ex-forms" role="radiogroup" aria-label="对外版的形态">
@@ -293,7 +308,7 @@ export function ExternalExportPage({ artifactId }: { artifactId: string }) {
                   <div className="ex-redline">
                     <div className="field">
                       <span>和哪一版比较</span>
-                      <Select aria-label="和哪一版比较" value={baseline ?? ""} placeholder="请选" options={view.baselines.map((b) => ({ value: b.artifact_version_id, label: b.exported ? `第 ${b.version} 版 · ${fmtWhen(b.at)} 导出过对外版` : `第 ${b.version} 版 · 内部版本，${fmtWhen(b.at)}` }))} onChange={setBaseline} />
+                      <Select aria-label="和哪一版比较" value={baseline ?? ""} placeholder="请选" options={view.baselines.map((b) => ({ value: b.artifact_version_id, label: baselineLabel(b, fmtWhen) }))} onChange={setBaseline} />
                     </div>
                     {warn && <p className="so-warn">{warn}</p>}
                     <p>
@@ -307,25 +322,46 @@ export function ExternalExportPage({ artifactId }: { artifactId: string }) {
                 )}
               </div>
             </section>
+            )}
+
+            <section className="cw-sec">
+              <h2 className="section-title h-sub">存成什么文件</h2>
+              <div className="ex-forms" role="radiogroup" aria-label="文件格式">
+                <label className="cw-check">
+                  <input type="radio" name="ex-as" checked={!pdf} onChange={() => setPdf(false)} />
+                  {sheet ? "Excel（对方能继续改）" : "Word（对方能继续改）"}
+                </label>
+                <label className="cw-check">
+                  <input type="radio" name="ex-as" checked={pdf} onChange={() => setPdf(true)} />
+                  PDF（交法院、发客户定稿）
+                </label>
+              </div>
+            </section>
 
             <section className="cw-sec">
               <h2 className="section-title h-sub">带出去和不带出去的</h2>
               <p>
                 不会带出去：内部批注{view.comments_removed > 0 ? `（${view.comments_removed} 条）` : ""}、意见、内部标记、文档属性里的内部信息。
               </p>
-              <p>会带出去：文件属性里有一条“由 AI 辅助生成”的标识。这是固定做法，不能关；清理文档属性的工具会去掉它，要不要清理请按贵所法务意见。</p>
-              {view.label_optional ? (
-                <>
-                  <label className="cw-check">
-                    <input type="checkbox" checked={label} onChange={(e) => setLabel(e.target.checked)} />
-                    末页带一行“本文件含人工智能生成内容”，对方看得到
-                  </label>
-                  {!label && <p className="muted">不带的话，中软会留一条记录：你的成员编号、这台电脑的编号、导出的时间、文件大小和文件的校验值，不含文件名、事项和正文。带不带请按贵所法务意见。</p>}
-                </>
+              {view.used_ai === false ? (
+                <p>这份文件是在这台电脑上比对、整理出来的，没有用 AI，不带生成内容标识。</p>
               ) : (
-                <p>末页带一行“本文件含人工智能生成内容”，对方看得到。现在不能去掉。</p>
+                <>
+                  <p>会带出去：文件属性里有一条“由 AI 辅助生成”的标识。这是固定做法，不能关；清理文档属性的工具会去掉它，要不要清理请按贵所法务意见。</p>
+                  {view.label_optional ? (
+                    <>
+                      <label className="cw-check">
+                        <input type="checkbox" checked={label} onChange={(e) => setLabel(e.target.checked)} />
+                        {sheet ? "表格下面" : "末页"}带一行“本文件含人工智能生成内容”，对方看得到
+                      </label>
+                      {!label && <p className="muted">不带的话，中软会留一条记录：你的成员编号、这台电脑的编号、导出的时间、文件大小和文件的校验值，不含文件名、事项和正文。带不带请按贵所法务意见。</p>}
+                    </>
+                  ) : (
+                    <p>{sheet ? "表格下面" : "末页"}带一行“本文件含人工智能生成内容”，对方看得到。现在连不上中软服务，去不掉；连上之后可以选择不带。</p>
+                  )}
+                </>
               )}
-              <p className="muted">文件名：{view.filename}</p>
+              <p className="muted">文件名：{pdf ? saveAs.replace(/\.(docx|xlsx)$/i, ".pdf") : saveAs}</p>
             </section>
 
             <div className="cw-foot">
@@ -365,11 +401,14 @@ export function ExternalExportPage({ artifactId }: { artifactId: string }) {
           <Modal title="对方会看到的文件" subtitle={seen.filename} size="xl" onClose={() => setSeen(null)}>
             <div className="ex-preview">
               <div className="ex-preview-doc">
-                <SafePreview filename={seen.filename} text={seen.html} office compactNote />
+                <OfficeView
+                  source={{ external: { artifact_version_id: artifactId, form, visible_label: withLabel, ...(form === "redline" && baseline ? { baseline } : {}), ...(noteText ? { parties_note: noteText } : {}) } }}
+                  title={seen.filename}
+                />
               </div>
               <aside className="ex-preview-side">
                 <h3 className="section-title h-sub">文档属性</h3>
-                <p className="muted">对方在 Word 的“文件 → 信息”里看得到。</p>
+                <p className="muted">{pdf ? "写在 Word 或 Excel 里的这些，存成 PDF 后只留标题、作者和生成内容标识。" : `对方在 ${sheet ? "Excel" : "Word"} 的“文件 → 信息”里看得到。`}</p>
                 <dl>
                   {seen.properties.map((x, i) => (
                     <div key={i}>

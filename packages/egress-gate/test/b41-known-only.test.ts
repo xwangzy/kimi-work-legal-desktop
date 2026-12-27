@@ -94,3 +94,13 @@ test("在原件上修订的结果按字段：改前改后的整段只替换已�
   assert.equal(out.includes("赵立新"), false, "页眉里的姓名照常识别");
   assert.deepEqual(persons(t).filter((v) => v !== "孙悦"), ["赵立新"]);
 });
+
+test("“换成代号几处”只数真换出来的：软件自己的工作说明里举例的代号不算；说明里真有当事人的照算（V56 界面评审 S6）", () => {
+  const t = new MatterTokenizer({ matterKey: KEY, parties: PARTIES });
+  const guide = "人名会写成〔自然人·K7QX2M〕这样的代号，照抄即可；电话写成〔电话·ABCD23〕。";
+  const count = (system: string, user: string): Record<string, number> =>
+    (processChatPayload({ model: "legal/k3", messages: [{ role: "system", content: system }, { role: "user", content: user }] }, t) as any).present;
+  assert.deepEqual(count(guide, "经济补偿怎么算？"), {});
+  assert.deepEqual(count(guide, "孙悦的经济补偿怎么算？"), { person: 1 });
+  assert.deepEqual(count(`${guide}本次委托人：孙悦。`, "经济补偿怎么算？"), { person: 1 });
+});

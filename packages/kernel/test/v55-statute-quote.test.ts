@@ -25,5 +25,12 @@ test("照原文引、用省略号跳着引、引的是手册或别的话、库�
   assert.equal(run(`${ART}：“建立了工会组织的用人单位解除劳动合同符合劳动合同法第三十九条、第四十条规定……但起诉前用人单位已经补正有关程序的除外”。`).length, 0);
   assert.equal(run("依照《中华人民共和国劳动合同法》第三十九条，《员工手册》第7.1款写明“连续旷工三日以上的，公司可以解除劳动合同”。").length, 0);
   assert.equal(run("依照《中华人民共和国劳动合同法》第三十九条，申请人称“部门负责人已经同意我在家里休息三天”。").length, 0);
+  assert.equal(run("最高人民法院关于适用《中华人民共和国民事诉讼法》的解释第二百一十六条所说“仲裁法第十六、十七条……”的要求。").length, 0, "引号里只有法名条号，不是抄条文");
   assert.equal(run("《某市不存在的规定》第三条规定，“用人单位应当在三十日内办理完毕”。").length, 0);
+});
+
+test("同一份文书里几处引文不对合成一条，不占掉别的意见的位置（V56 真实意见书）", () => {
+  const r = checkStatuteQuotes(lawdb, [{ filename: "答辩书.docx", kind: "docx", paragraphs: ["但起诉前已经补正有关程序的除外", "用人单位解除劳动合同符合劳动合同法第三十九条规定，但未按照规定事先通知工会"].map((q, i) => ({ where: `第 ${i + 1} 段`, text: `${ART}，“${q}”。` })), rows: [] } as unknown as AmountDoc]);
+  assert.equal(r.length, 1);
+  assert.match(r[0]!.where, /第 1 段/);
 });

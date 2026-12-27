@@ -50,7 +50,7 @@ export function AuthorizationOverview() {
               <th>依据</th>
               <th>出处</th>
               <th>记录时间</th>
-              <th>状态</th>
+              <th className="nowrap">状态</th>
             </tr>
           </thead>
           <tbody>
@@ -63,7 +63,7 @@ export function AuthorizationOverview() {
                   {r.recorded_at ? fmtTime(r.recorded_at) : "—"}
                   {r.recorded_by ? ` · ${r.recorded_by}` : ""}
                 </td>
-                <td>{r.status}</td>
+                <td className="nowrap">{r.status}</td>
               </tr>
             ))}
           </tbody>

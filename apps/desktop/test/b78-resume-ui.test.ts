@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { resumeTitle } from "../src/lib/labels.ts";
 
 test("续跑任务名：原任务名加“（接着做）”；再接着做不叠加；空名退为“任务”；超长截断", () => {
@@ -16,7 +16,7 @@ test("续跑任务名：原任务名加“（接着做）”；再接着做不�
 
 test("任务页：续跑传任务名；下一步推荐叫“下一步可做：”", () => {
   const c = readFileSync(new URL("../src/pages/RunView.tsx", import.meta.url), "utf8");
-  assert.match(c, / : resumeTitle\(runTitle\(run\)\)/);
+  assert.match(readFileSync(new URL("../src/lib/run-resume.ts", import.meta.url), "utf8"), /resumeTitle\(runName\(run\)\)/);
   assert.match(c, />下一步可做：</);
   assert.doesNotMatch(c, />接着做：</);
 });

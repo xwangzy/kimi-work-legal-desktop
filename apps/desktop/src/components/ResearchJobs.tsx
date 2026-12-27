@@ -4,9 +4,10 @@
  */
 import { useEffect, useState } from "react";
 import { api, onKernelEvent, type ResearchJob } from "../api.ts";
+import { nav } from "../App.tsx";
 import { fmtTime, fmtWhen, RESEARCH_SOURCE_LABEL } from "../lib/labels.ts";
 
-const STATUS: Record<ResearchJob["status"], string> = { queued: "排队中", running: "正在查询", done: "已完成", failed: "没有完成", cancelled: "已取消" };
+const STATUS: Record<ResearchJob["status"], string> = { queued: "排队中", running: "正在查询", done: "已完成", failed: "没有完成", cancelled: "已停止" };
 
 export function researchCallsText(fees: ResearchJob["fees"]): string {
   const calls = Object.entries(fees?.calls ?? {}).filter(([, n]) => Number(n) > 0);
@@ -50,7 +51,7 @@ export function ResearchJobs({ matterId }: { matterId: string }) {
     <section className="dl-task rs-jobs" aria-label="专业数据库检索">
       <div className="dl-task-head">
         <span className="dl-task-name">专业数据库检索</span>
-        <span className="dl-task-meta">结果只存在这台电脑上，是待核实的外部记录；“未检出”不等于没有风险</span>
+        <span className="dl-task-meta">结果只存在这台电脑上；“没有查到”不等于没有风险</span>
       </div>
       {err && <div className="banner banner-red">{err}</div>}
       <div className="dl-rows">
@@ -64,10 +65,11 @@ export function ResearchJobs({ matterId }: { matterId: string }) {
                   <span title={fmtTime(j.created_at)}>{fmtWhen(j.created_at)}</span>
                   {" · "}
                   <span className={`rs-status rs-${j.status}`}>{STATUS[j.status] ?? j.status}</span>
+                  {j.progress && <> · {j.progress.text}</>}
                   {j.sources.length > 0 && <> · {j.sources.map((s) => RESEARCH_SOURCE_LABEL[s] ?? s).join("、")}</>}
                   {j.counts && (
                     <>
-                      {" · "}有记录 {j.counts.ok} 项 · 未检出 {j.counts.empty} 项{j.counts.error > 0 ? ` · 调用失败 ${j.counts.error} 项` : ""}
+                      {" · "}有记录 {j.counts.ok} 项 · 没有查到 {j.counts.empty} 项{j.counts.error > 0 ? ` · 调用失败 ${j.counts.error} 项` : ""}
                     </>
                   )}
                   {calls && <> · 数据库调用：{calls}</>}
@@ -76,6 +78,11 @@ export function ResearchJobs({ matterId }: { matterId: string }) {
                 {j.problems > 0 && <div className="dl-task-meta">校验时剔除或降级了 {j.problems} 处不合格的记录（没有原始数据或来源不在授权范围）</div>}
               </div>
               <div className="dl-task-actions">
+                {j.status === "done" && (
+                  <button className="btn-link" onClick={() => nav(`/databases/${matterId}/${j.job_id}`)}>
+                    看结果
+                  </button>
+                )}
                 {(j.status === "running" || j.status === "queued") && (
                   <button className="btn-link" disabled={busy === j.job_id} onClick={() => cancel(j)}>
                     取消

@@ -5,39 +5,41 @@
  * 格子文字是事项令牌形态，按事项令牌表还原显示；律师改的值为原文。
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { dateWrong } from "../lib/date-input.ts";
 import { api } from "../api.ts";
-import { restoredPlain, restoreTokens } from "../lib/tokens.ts";
-import { CELL_STATE_CLASS, CELL_STATE_TEXT, cellText, columnApplies, COLUMN_FORMATS, draftLabel, formatProblem, isOpen, nextOpenCell, sortDocs, tableCounts, whenText, type CellView, type TableColumnView, type TableView } from "../lib/table-review.ts";
+import { restoredPlain, restoreTokens, hasTokens } from "../lib/tokens.ts";
+import { blankDocs, CELL_STATE_CLASS, CELL_STATE_TEXT, cellText, columnApplies, COLUMN_FORMATS, draftLabel, formatProblem, isOpen, nextOpenCell, sortDocs, tableCounts, whenText, type CellView, type TableColumnView, type TableView } from "../lib/table-review.ts";
 import { notifyDataChanged } from "../lib/events.ts";
+import { DateField } from "./DateField.tsx";
 import { Select } from "./Select.tsx";
 import { ConfirmButton } from "./ConfirmButton.tsx";
+import { MenuButton } from "./ArtifactRow.tsx";
 
 interface Props {
   matterId: string;
   docs: { document_version_id: string; filename: string; quarantined_at?: string | null }[];
   readOnly: boolean;
   /** 让助手填表：上层按方法 tabular-review、表编号作方法参数、表里的材料发起任务（先估价确认）。 */
-  onFill: (table: TableView) => void;
+  onFill: (table: TableView, only?: string[]) => void;
   /** 问这张表（v9.4 第 21 批，C1 §3.3 跨表对话）：上层按方法 tabular-review、mode=问表发起任务（先估价确认），只依据表里的格子回答。 */
   onAsk?: (table: TableView, question: string) => void;
   /** 导出后通知上层刷新成果。 */
   onExported?: () => void;
-  /** 打开时选中这张表（待核清单点进来，v9.4 第 21 批）。 */
-  initialTable?: string | null;
 }
 
 type Template = { id: string; title: string; line: string; columns: TableColumnView[] };
 
-export function TableReview({ matterId, docs, readOnly, onFill, onAsk, onExported, initialTable }: Props) {
+export function TableReview({ matterId, docs, readOnly, onFill, onAsk, onExported }: Props) {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [tables, setTables] = useState<TableView[]>([]);
   const [current, setCurrent] = useState<string | null>(null);
-  const [grid, setGrid] = useState<{ table: TableView; cells: CellView[]; docs: { document_version_id: string; filename: string }[] } | null>(null);
+  const [grid, setGrid] = useState<{ table: TableView; cells: CellView[]; docs: { document_version_id: string; filename: string; internal?: true }[] } | null>(null);
   const [map, setMap] = useState<Map<string, string | null>>(new Map());
   const [creating, setCreating] = useState<{ template: string; columns: string[]; docs: string[] } | null>(null);
   const [picked, setPicked] = useState<{ doc: string; col: string } | null>(null);
   const [edit, setEdit] = useState<string | null>(null);
   const [onlyOpen, setOnlyOpen] = useState(false);
+  const [adding, setAdding] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   // v9.4 第 20 批（C1 §3.3）：按列排序、复核模式键盘、格子看原文前后、自建列、台账设提醒
@@ -51,14 +53,14 @@ export function TableReview({ matterId, docs, readOnly, onFill, onAsk, onExporte
   const loadTables = useCallback(async () => {
     const r = await api.tables(matterId);
     setTables(r.tables);
-    setCurrent((c) => c ?? (initialTable && r.tables.some((t) => t.table_id === initialTable) ? initialTable : null) ?? r.tables[0]?.table_id ?? null);
-  }, [matterId, initialTable]);
+    setCurrent((c) => c ?? r.tables[0]?.table_id ?? null);
+  }, [matterId]);
   const loadGrid = useCallback(async () => {
     if (!current) return setGrid(null);
     const g = await api.table(matterId, current);
     setGrid(g);
     const all = g.cells.flatMap((c) => [c.value ?? "", c.quote ?? "", c.note ?? ""]).join("\n");
-    if (all.includes("〔")) setMap(await restoreTokens(matterId, all));
+    if (hasTokens(all)) setMap(await restoreTokens(matterId, all));
   }, [matterId, current]);
   useEffect(() => {
     void api.tableTemplates().then((r) => setTemplates(r.templates)).catch(() => {});
@@ -113,7 +115,11 @@ export function TableReview({ matterId, docs, readOnly, onFill, onAsk, onExporte
     });
 
   const tpl = templates.find((t) => t.id === creating?.template);
+  // 整行还没填过的材料（读不出文字的已标“读取差”，不算）
+  const blank = grid ? blankDocs(grid.docs, grid.cells) : [];
+  const addable = grid ? usable.filter((d) => !grid.docs.some((x) => x.document_version_id === d.document_version_id)) : [];
   const counts = grid ? tableCounts(grid.table, grid.cells) : null;
+  const tableEmpty = (counts?.total ?? 0) === (counts?.empty ?? 0);
   const sel = picked && grid ? { doc: grid.docs.find((d) => d.document_version_id === picked.doc), col: grid.table.columns.find((c) => c.key === picked.col), cell: cellAt.get(`${picked.doc}\u0000${picked.col}`) } : null;
   const filtered = (grid?.docs ?? []).filter((d) => !onlyOpen || grid!.table.columns.some((c) => openAt(d.document_version_id, c)));
   const rows = sortDocs(filtered, sort?.key ?? null, sort?.dir ?? 1, (d, k) => cellText(cellAt.get(`${d.document_version_id}\u0000${k}`), plain));
@@ -193,50 +199,71 @@ export function TableReview({ matterId, docs, readOnly, onFill, onAsk, onExporte
         )}
         {grid && !readOnly && (
           <>
-            <button className="btn-primary" disabled={busy} onClick={() => onFill(grid.table)}>
-              让助手填表
-            </button>
+            {blank.length > 5 && blank.length === grid.docs.length ? (
+              <>
+                <button className="btn-primary" disabled={busy} title="先填 3 份看看列设得对不对，改好列再填其余的" onClick={() => onFill(grid.table, blank.slice(0, 3))}>
+                  先试填 3 份
+                </button>
+                <button className="btn-ghost" disabled={busy} onClick={() => onFill(grid.table)}>
+                  全部填
+                </button>
+              </>
+            ) : blank.length > 0 && blank.length < grid.docs.length ? (
+              <>
+                <button className="btn-primary" disabled={busy} title="已经填过的不动" onClick={() => onFill(grid.table, blank)}>
+                  只填还空着的 {blank.length} 份
+                </button>
+                <button className="btn-ghost" disabled={busy} title="已核、已改的格子不动，其余重填" onClick={() => onFill(grid.table)}>
+                  全部重填
+                </button>
+              </>
+            ) : (
+              <button className="btn-primary" disabled={busy} onClick={() => onFill(grid.table)}>
+                让助手填表
+              </button>
+            )}
+            {/* V56 产品评审 P3-2 / UI 评审 18：一排 9 个按钮折行——常用的留在外面（填表、问这张表、复核模式），其余收进“更多”；空表时导出、起草、推为事实不能点 */}
             {onAsk && (
-              <button className={ask !== null ? "btn-primary" : "btn-ghost"} disabled={busy || (counts?.total ?? 0) === (counts?.empty ?? 0)} title={(counts?.total ?? 0) === (counts?.empty ?? 0) ? "先填表" : "只依据表里的格子回答，每个结论写明材料与列"} onClick={() => setAsk((v) => (v === null ? "" : null))}>
+              <button className={ask !== null ? "btn-primary" : "btn-ghost"} disabled={busy || tableEmpty} title={tableEmpty ? "先填表" : "只依据表里的格子回答，每个结论写明材料与列"} onClick={() => setAsk((v) => (v === null ? "" : null))}>
                 问这张表
               </button>
             )}
-            <button
-              className="btn-ghost"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  const r = await api.exportTable(matterId, grid.table.table_id);
-                  setMsg({ tone: "ok", text: `已导出《${r.filename}》，在成果里下载；没核的格子标了“待核”。` });
-                  onExported?.();
-                })
-              }
-            >
-              导出 Excel
-            </button>
-            <button className="btn-ghost" disabled={busy} onClick={() => void draft()} title="只用你核过的格子；没核的在成果里标“待核”">
-              {draftLabel(grid.table.template)}
-            </button>
-            <button
-              className="btn-ghost"
-              disabled={busy || (counts?.done ?? 0) === 0}
-              title={(counts?.done ?? 0) === 0 ? "先核对格子" : "已核、已改的格子送进“事实”，作为你确认过的事实"}
-              onClick={() =>
-                void run(async () => {
-                  const r = await api.tablePushFacts(matterId, grid.table.table_id);
-                  notifyDataChanged();
-                  setMsg({ tone: "ok", text: `推进“事实” ${r.pushed} 条${r.already ? `，${r.already} 条以前推过` : ""}${r.not_verified ? `；${r.not_verified} 格没核，没有推` : ""}。` });
-                })
-              }
-            >
-              推为事实
-            </button>
-            <button className="btn-ghost" disabled={busy || grid.table.columns.length >= 15} onClick={() => setNewCol({ label: "", hint: "", format: "text", options: "", whenCol: "", whenEq: "" })}>
-              加一列
-            </button>
             <button className={reviewMode ? "btn-primary" : "btn-ghost"} aria-pressed={reviewMode} onClick={() => { setReviewMode((v) => !v); if (!reviewMode && !picked) step(1); }} title="J / K 逐个未核的格子，A 确认，E 改值，Esc 退出">
               复核模式
             </button>
+            <MenuButton
+              label="更多操作"
+              className="btn-ghost"
+              items={[
+                ...(addable.length > 0 ? [{ label: "加材料", onSelect: () => setAdding(adding === null ? [] : null), disabled: busy }] : []),
+                { label: "加一列", onSelect: () => setNewCol({ label: "", hint: "", format: "text", options: "", whenCol: "", whenEq: "" }), disabled: busy || grid.table.columns.length >= 15, ...(grid.table.columns.length >= 15 ? { hint: "最多 15 列" } : {}) },
+                {
+                  label: "导出 Excel",
+                  disabled: busy || tableEmpty,
+                  ...(tableEmpty ? { hint: "先填表" } : {}),
+                  onSelect: () =>
+                    void run(async () => {
+                      const r = await api.exportTable(matterId, grid.table.table_id);
+                      setMsg({ tone: "ok", text: `已导出《${r.filename}》，在成果里下载；没核的格子标了“待核”。` });
+                      onExported?.();
+                    }),
+                },
+                { label: draftLabel(grid.table.template), disabled: busy || tableEmpty, hint: tableEmpty ? "先填表" : "只用核过的格子", onSelect: () => void draft() },
+                {
+                  label: "推为事实",
+                  disabled: busy || (counts?.done ?? 0) === 0,
+                  hint: (counts?.done ?? 0) === 0 ? "先核对格子" : "已核的格子进“事实”",
+                  onSelect: () =>
+                    void run(async () => {
+                      const r = await api.tablePushFacts(matterId, grid.table.table_id);
+                      notifyDataChanged();
+                      setMsg({ tone: "ok", text: `推进“事实” ${r.pushed} 条${r.already ? `，${r.already} 条以前推过` : ""}${r.not_verified ? `；${r.not_verified} 格没核，没有推` : ""}。` });
+                    }),
+                },
+              ]}
+            >
+              更多
+            </MenuButton>
           </>
         )}
         {grid && (
@@ -333,15 +360,47 @@ export function TableReview({ matterId, docs, readOnly, onFill, onAsk, onExporte
                 <input type="checkbox" checked={c.pick} disabled={!c.verified} onChange={(e) => setCands(cands.map((x, j) => (j === i ? { ...x, pick: e.target.checked } : x)))} />
                 {c.filename} · {c.label}
               </label>
-              <input type="date" value={c.due} aria-label={`${c.filename}的${c.label}`} onChange={(e) => setCands(cands.map((x, j) => (j === i ? { ...x, due: e.target.value } : x)))} />
+              <DateField compact label={`${c.filename}的${c.label}`} value={c.due} onChange={(due) => setCands(cands.map((x, j) => (j === i ? { ...x, due } : x)))} />
               <span className="muted">{!c.verified ? "这一格还没核，先核对" : c.note}</span>
             </div>
           ))}
           <div className="card-actions">
-            <button className="btn-primary" disabled={busy || !cands.some((c) => c.pick && c.due)} onClick={() => void createReminders()}>
+            <button className="btn-primary" disabled={busy || !cands.some((c) => c.pick && c.due) || cands.some((c) => c.pick && !!dateWrong(c.due))} onClick={() => void createReminders()}>
               设提醒（{cands.filter((c) => c.pick && c.due).length} 条，提前 30 天）
             </button>
             <button className="btn-ghost" disabled={busy} onClick={() => setCands(null)}>
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {adding && grid && addable.length > 0 && (
+        <div className="card tr-create" role="region" aria-label="加材料">
+          <span className="tr-checks">
+            {addable.map((d) => (
+              <label key={d.document_version_id} className="lifecycle-check">
+                <input type="checkbox" checked={adding.includes(d.document_version_id)} onChange={(e) => setAdding(e.target.checked ? [...adding, d.document_version_id] : adding.filter((x) => x !== d.document_version_id))} />
+                {d.filename}
+              </label>
+            ))}
+          </span>
+          <div className="card-actions">
+            <button
+              className="btn-primary"
+              disabled={busy || adding.length === 0}
+              onClick={() =>
+                void run(async () => {
+                  await api.tableAddDocuments(matterId, grid.table.table_id, adding);
+                  setAdding(null);
+                  await loadGrid();
+                  await loadTables();
+                })
+              }
+            >
+              加进这张表{adding.length > 0 ? `（${adding.length} 份）` : ""}
+            </button>
+            <button className="btn-ghost" disabled={busy} onClick={() => setAdding(null)}>
               取消
             </button>
           </div>
@@ -451,7 +510,10 @@ export function TableReview({ matterId, docs, readOnly, onFill, onAsk, onExporte
               <tbody>
                 {rows.map((d) => (
                   <tr key={d.document_version_id}>
-                    <td className="tr-doc">{d.filename}</td>
+                    <td className="tr-doc">
+                      {d.filename}
+                      {d.internal && <span className="pill pill-gray" title="标了内部材料：导出时不带">内部</span>}
+                    </td>
                     {grid.table.columns.map((c) => {
                       const cell = cellAt.get(`${d.document_version_id}\u0000${c.key}`);
                       const on = picked?.doc === d.document_version_id && picked.col === c.key;
@@ -500,7 +562,7 @@ export function TableReview({ matterId, docs, readOnly, onFill, onAsk, onExporte
                     {sel.cell.page && <span className="muted">（第 {sel.cell.page} 页）</span>}
                     {sel.cell.anchor_status === "not_found" && <span className="rc-warn">这段原文在材料里找不到，请打开原件核对</span>}
                     {sel.cell.anchor_status !== "not_found" && ctx?.cell !== sel.cell.cell_id && (
-                      <button className="btn-link" onClick={() => void run(async () => { const r = await api.tableCellContext(matterId, grid.table.table_id, sel.cell!.cell_id); const all = `${r.before}${r.quote}${r.after}`; if (all.includes("〔")) { const more = await restoreTokens(matterId, all); setMap((m) => new Map([...m, ...more])); } setCtx({ cell: sel.cell!.cell_id, ...r }); })}>
+                      <button className="btn-link" onClick={() => void run(async () => { const r = await api.tableCellContext(matterId, grid.table.table_id, sel.cell!.cell_id); const all = `${r.before}${r.quote}${r.after}`; if (hasTokens(all)) { const more = await restoreTokens(matterId, all); setMap((m) => new Map([...m, ...more])); } setCtx({ cell: sel.cell!.cell_id, ...r }); })}>
                         看原文前后
                       </button>
                     )}

@@ -53,3 +53,10 @@ test("说理参考（V55）：执行过程里一行，正文收起；没有正�
   assert.match(s!.fold!.text, /四十分钟/);
   assert.equal(buildSteps(ev("")).length, 0);
 });
+
+test("步骤类名不撞圆点的 .step-dot（V56 UI 评审：部分完成被压成一字一行）", async () => {
+  const { stepClass } = await import("../src/lib/timeline.ts");
+  const css = (await import("node:fs")).readFileSync(new URL("../src/styles-run.css", import.meta.url), "utf8");
+  for (const icon of ["ok", "fail", "dot", "wait"]) assert.notEqual(`step-${stepClass(icon)}`, "step-dot");
+  assert.match(css, /\.step-dot \{[^}]*width: 16px/, "圆点类仍叫 step-dot");
+});

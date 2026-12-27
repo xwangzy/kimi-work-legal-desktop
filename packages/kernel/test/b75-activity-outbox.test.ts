@@ -536,7 +536,9 @@ test("K1～K3 内核端到端：起任务、结束、再起、批准、下载、
       ["task.finished", { result: "succeeded", deliverables: Math.min(20, live1), attempt: 1 }],
     ]);
     assert.ok(live1 >= 1);
-    const d2 = await runScenario(inv, matter.matter_id, "s1.contract_review", { document_version_ids: [doc.document_version_id], topic_hint: CANARY_Q }, 90_000);
+    // 意见书不再写每次请求的编号（V56）：同一份材料再审一遍，内容一样就是同一份成果；第二次换一份合同，才有自己的意见书
+    const doc2 = await importBytes(inv, matter.matter_id, `二-${CANARY_FILE}`, createDocx("协议", [{ heading: "第八条", paragraphs: ["8.1 乙方应当遵守《律师法》第三十八条规定的保密义务，期限三年。"] }]), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    const d2 = await runScenario(inv, matter.matter_id, "s1.contract_review", { document_version_ids: [doc2.document_version_id], topic_hint: CANARY_Q }, 90_000);
     assert.equal(d2.run.status, "succeeded");
     rows = outbox(kernel.db);
     assert.deepEqual(rows.slice(2).map((r) => [r.type, JSON.parse(r.attrs).matter_first ?? JSON.parse(r.attrs).result]), [

@@ -44,14 +44,15 @@ test("事实角标：已确认 / 未确认 / 驳回不参与；artifacts.citatio
 
   const text = "一、事实\n2026年3月1日，买方签收货物。2026 年 4 月 2 日卖方催款。2026 年 5 月 3 日买方回函。再如 2026-03-01 签收单载明。合同编号 12026-03-011 无关。";
   const marks = artifactFactMarks(kernel.db, m, text);
-  // 第 75 批复评 P0：角标按段——同段还写了未确认的催款、律师驳回的回函（“2026 年 5 月 3 日”不在任何已确认事实里），整段“未确认”
+  // V56 第九轮界面评审 T3：一句一判——确认过的签收那句是“已确认”，没确认的催款、驳回了的回函各自标“未确认”，不再把整段都说成未确认
   assert.deepEqual(
     marks.map((x) => [x.raw, x.nth, x.status]),
-    [["2026年3月1日", 1, "proposed"], ["2026 年 4 月 2 日", 1, "proposed"], ["2026-03-01", 1, "proposed"]],
-    "驳回的 5 月 3 日不作锚；紧挨数字的不算；同段各处同一状态",
+    [["2026年3月1日", 1, "confirmed"], ["2026 年 4 月 2 日", 1, "proposed"], ["2026 年 5 月 3 日", 1, "proposed"], ["2026-03-01", 1, "confirmed"]],
+    "驳回的 5 月 3 日照样标未确认；紧挨数字的不算；一句一判",
   );
-  assert.deepEqual(marks[0]!.unmatched, ["2026 年 5 月 3 日"], "驳回的回函日期列为“已确认事实里没有”");
-  assert.deepEqual(marks[0]!.facts.map((f) => f.statement), ["买方签收全部货物", "卖方催款"]);
+  assert.deepEqual(marks[2]!.unmatched, ["2026 年 5 月 3 日"], "驳回的回函日期列为“已确认事实里没有”");
+  assert.deepEqual(marks[0]!.facts.map((f) => f.statement), ["买方签收全部货物"]);
+  assert.deepEqual(marks[1]!.facts.map((f) => f.statement), ["卖方催款"]);
   assert.equal(marks[0]!.facts[0]!.filename, "签收单.txt");
   assert.match(marks[0]!.facts[0]!.quote ?? "", /签收全部货物/);
 
@@ -144,14 +145,15 @@ test("第 75 批（D-332）集成走查补：同段同日的另一条事实没�
   assert.deepEqual(
     marks.map((x) => [x.raw, x.nth, x.status, x.facts.map((f) => f.fact_id)]),
     [
-      ["2026年3月1日", 1, "proposed", [sign, clause]],
+      ["2026年3月1日", 1, "confirmed", [sign]],
+      ["30日内付清全部货款", 1, "proposed", [clause]],
       ["2026年3月1日", 2, "confirmed", [sign]],
     ],
-    "签订已确认、同段第五条未确认 → 这一处“未确认”，两条都列出；第二段只写签订日——这一天只有签订那条的原句写过、短句的字落在它原句里（第四轮 P2-2）→ 挂签订那条，已确认",
+    "签订已确认、同段第五条未确认 → 签订那句“已确认”，第五条那句没有日期也要单独标“未确认”；第二段只写签订日——这一天只有签订那条的原句写过、短句的字落在它原句里（第四轮 P2-2）→ 挂签订那条，已确认",
   );
   await inv("facts.decide", { matter_id: m, fact_id: clause, decision: "confirm" });
   marks = artifactFactMarks(kernel.db, m, text);
-  assert.equal(marks[0]!.status, "confirmed", "两条都确认后才是“已确认事实”");
+  assert.deepEqual(marks.map((x) => x.status), ["confirmed", "confirmed", "confirmed"], "两条都确认后两句都是“已确认事实”");
   // 同日事实不在这一段里写：不挂（不扩大关联）
   const only = artifactFactMarks(kernel.db, m, "2026年3月1日，原告与被告签订《货物买卖合同》，约定采购冷链周转箱2,000只，总价款300,000元。");
   assert.deepEqual(only.map((x) => x.facts.map((f) => f.fact_id)), [[sign]]);
@@ -208,13 +210,15 @@ test("第 75 批复评 P0（否决 1）：段落按全部事实算相关——�
   let marks = artifactFactMarks(kernel.db, m, text);
   const at = (raw: string, nth: number) => marks.find((x) => x.raw === raw && x.nth === nth)!;
   // “4 月 14 日前付清”：由事实 2（验收后 30 日内付清）推算，事实里没有 → 整段未确认，挂上事实 2 作可能出处
-  const p14 = at("2026年3月15日", 1);
   assert.ok(paraOf("2026年3月15日", 1).startsWith("2026年3月15日，原告将合同项下"));
-  assert.equal(p14.status, "proposed", "第 13 段（4 月 14 日前付清）必须是“未确认事实”");
+  assert.equal(at("2026年3月15日", 1).status, "confirmed", "交付那一句写的就是确认过的事实 5");
+  const p14 = at("2026年4月14日", 1);
+  assert.ok(paraOf("2026年4月14日", 1).startsWith("2026年3月15日，原告将合同项下"));
+  assert.equal(p14.status, "proposed", "同一段里 4 月 14 日前付清那一句必须单独标“未确认事实”");
   assert.deepEqual(p14.unmatched, ["2026年4月14日"]);
-  assert.ok(p14.facts.some((f) => f.fact_id === f5) && p14.facts.some((f) => f.fact_id === f2));
+  assert.ok(p14.facts.some((f) => f.fact_id === f2));
   // “15 日异议期”：事实 3（未确认）的内容，段内没写它的日期 → 挂上事实 3，未确认
-  for (const [raw, nth] of [["2026年3月15日", 2], ["2026年6月10日", 2]] as const) {
+  for (const [raw, nth] of [["2026年3月15日", 2]] as const) {
     assert.ok(paraOf(raw, nth).startsWith("被告的减价主张不能据以扣减本案"));
     assert.equal(at(raw, nth).status, "proposed", "第 17 段（15 日异议期）必须是“未确认事实”");
     assert.ok(at(raw, nth).facts.some((f) => f.fact_id === f3), "挂上事实 3");
@@ -223,10 +227,10 @@ test("第 75 批复评 P0（否决 1）：段落按全部事实算相关——�
   assert.equal(at("2026年6月10日", 1).status, "confirmed");
   assert.deepEqual(at("2026年6月10日", 1).facts.map((f) => f.fact_id), [f8]);
   // 没有日期的管辖一段：写的就是事实 4 → 以一小段全文唯一的文字作锚，界面按（写法，第 1 次）落在这一段
-  const venue = marks.find((x) => x.facts.some((f) => f.fact_id === f4) && x.facts.length === 1)!;
-  assert.ok(venue && venue.nth === 1 && !/[\d第条年月日]/.test(venue.raw), `管辖段的文字锚：${venue?.raw}`);
+  const venue = marks.findLast((x) => x.facts.some((f) => f.fact_id === f4) && x.facts.length === 1)!;
+  assert.ok(venue && !/[\d第条年月日]/.test(venue.raw), `管辖段的文字锚：${venue?.raw}`);
   const raws = [...new Set(marks.map((x) => x.raw))];
-  const placed = scanMarks(text, raws, new Map()).filter((h) => h.raw === venue.raw);
+  const placed = scanMarks(text, raws, new Map()).filter((h) => h.raw === venue.raw && text.slice(text.lastIndexOf("\n", h.start) + 1).startsWith("合同第五条约定，因本合同发生的争议"));
   assert.equal(placed.length, 1);
   // 第 77 批：文字锚取一段汉字的结尾——角标挂在锚后，紧跟的不能是汉字（否则把词拆开，如“支付货^已确认^款”）
   assert.doesNotMatch(text.charAt(placed[0]!.end), /\p{Script=Han}/u, `文字锚后面紧跟汉字：${venue.raw}|${text.slice(placed[0]!.end, placed[0]!.end + 4)}`);
@@ -243,11 +247,12 @@ test("第 75 批复评 P0（否决 1）：段落按全部事实算相关——�
   assert.equal(at("2026年3月15日", 2).status, "confirmed");
   assert.equal(at("2026年6月10日", 1).status, "confirmed");
   assert.equal(at("2026年4月20日", 1).status, "confirmed", "剩余 300,000 元写在已确认的事实 7、8 原句里");
-  assert.equal(at("2026年3月15日", 1).status, "proposed");
-  assert.deepEqual(at("2026年3月15日", 1).unmatched, ["2026年4月14日"]);
-  assert.equal(at("2026年3月1日", 1).status, "proposed");
-  assert.deepEqual(at("2026年3月1日", 1).unmatched, ["250,000.00元"], "单价只在出处原文里、律师确认的原句没写");
-  assert.equal(marks.find((x) => x.raw === venue.raw)!.status, "confirmed");
+  assert.equal(at("2026年4月14日", 1).status, "proposed");
+  assert.deepEqual(at("2026年4月14日", 1).unmatched, ["2026年4月14日"]);
+  assert.equal(at("2026年3月1日", 1).status, "confirmed");
+  const price = marks.find((x) => x.unmatched?.includes("250,000.00元"))!;
+  assert.equal(price.status, "proposed", "单价只在出处原文里、律师确认的原句没写：写单价的那一句仍未确认");
+  assert.equal(marks.findLast((x) => x.raw === venue.raw)!.status, "confirmed");
 });
 
 test("第 75 批第二轮评审 N1：挂不上“写的就是它”的段落也要核对具体内容——推算的日期、算出的金额照样标“未确认事实”；落款、附件、法条施行日期不标；确认只会让角标更接近“已确认”", { timeout: 60_000 }, async () => {
@@ -403,7 +408,7 @@ test("第 75 批第三轮复核 R1：答复摘要草稿短行——剩余货款�
       "amount_yuan": null
     }
   ];
-  const db = { all: () => rows } as unknown as Parameters<typeof artifactFactMarks>[0];
+  const db = { all: (sql: string) => (/calc_results/.test(sql) ? [] : rows) } as unknown as Parameters<typeof artifactFactMarks>[0];
   const text = "已完整读取本事项 3 份材料，无未读或识别不全的内容；已生成起诉状及全部附件。合同、交付验收、付款催告及被告回函等 8 项事实均有材料原文依据，但你尚未逐项确认，已列入核对清单。\n\n**交付文件**\n- `民事起诉状.docx`：含诉讼请求、事实与理由及递交用计算明细。\n- `证据目录-产品买卖合同纠纷.xlsx`：含证据目录、随附材料两张工作表。\n- `提交前核对清单-产品买卖合同纠纷.xlsx`：含管辖、时效、证据形式、签章等 24 项核对事项。\n- `计算明细-产品买卖合同货款-截至2026-12-03.xlsx`：内部测算底稿，不直接作为法院附件。\n\n**金额与期限**\n- 剩余货款：**300,000.00 元**。\n- 逾期付款违约金：暂计至 2026 年 12 月 3 日为 **35,450.00 元**；此后以 300,000.00 元为基数，按日万分之五计至实际清偿之日。\n- 两项暂计合计：**335,450.00 元**；案件受理费预估 **6,331.75 元**，以法院交费通知为准。\n- 付款期限：**2026 年 4 月 14 日届满**；合同约定的 15 日质量异议期：**2026 年 3 月 30 日届满**。\n- 诉讼时效按最早届满口径为 **2029 年 4 月 16 日**；各中断口径均已列入核对清单，截至分析截止日均未届满。\n\n起诉状已回应被告的漏油减价主张：既写明验收情况和质量异议期，也区分内在质量问题与外观瑕疵，并指出被告应就质量不符、责任范围及 50,000.00 元减价依据举证，未仅以异议期届满驳回其主张。\n\n**你的决定及落实位置**\n- 按原告住所地确定管辖：结尾法院名称暂写“【待填】人民法院”，核对清单第 5 项列明住所及级别管辖核查。\n- 暂不申请财产保全：本次未出保全申请书，落实于核对清单第 23 项。\n- 仅列原、被告：文书首部仅列双方，起诉状副本按 1 份准备。\n- 已确认论点：货款、违约金、质量抗辩、管辖及诉讼费请求均按确认版起草。\n\n**全部待填项**\n- 原告：住所地、统一社会信用代码、法定代表人、职务、联系方式、委托诉讼代理人姓名及执业机构。\n- 被告：住所地、统一社会信用代码、法定代表人、职务及联系方式。\n- 受诉法院名称。\n\n**待你确认的 8 项事实**\n1. 2026 年 3 月 1 日合同订立及设备数量、价款。\n2. 付款期限与逾期违约金约定。\n3. 15 日书面质量异议期约定。\n4. 原告住所地协议管辖条款。\n5. 2026 年 3 月 15 日交付、验收合格及设备部章签章情况。\n6. 2026 年 4 月 20 日付款 200,000.00 元后未再付款。\n7. 2026 年 6 月 1 日催款及 6 月 3 日妥投。\n8. 2026 年 6 月 10 日回函确认欠款，并提出漏油与减价主张。\n\n全部交付件已通过交付前检查，所引法条的来源与适用版本均已核验。\n\n通用辅助 · 未经本所质量验收";
   const marks = artifactFactMarks(db, "m", text);
   const lines = text.split("\n");
@@ -416,18 +421,17 @@ test("第 75 批第三轮复核 R1：答复摘要草稿短行——剩余货款�
   // R1：短行有角标，状态如实
   const rest = one("剩余货款：");
   assert.deepEqual([rest.raw, rest.status], ["300,000.00 元", "proposed"]);
-  const due = one("付款期限：");
-  assert.deepEqual([due.raw, due.status, due.unmatched], ["2026 年 4 月 14 日", "proposed", ["2026 年 4 月 14 日", "2026 年 3 月 30 日"]]);
+  assert.deepEqual(byLine("付款期限：").map((m) => [m.raw, m.status, m.unmatched]), [["2026 年 4 月 14 日", "proposed", ["2026 年 4 月 14 日"]], ["2026 年 3 月 30 日", "proposed", ["2026 年 3 月 30 日"]]]);
   const lim = one("诉讼时效按最早届满口径");
   assert.deepEqual([lim.raw, lim.status, lim.unmatched], ["2029 年 4 月 16 日", "proposed", ["2029 年 4 月 16 日"]]);
   // R9：锚（下划线）落在对不上的日期上，不再落在一截文字上
-  assert.equal(one("逾期付款违约金：").raw, "2026 年 12 月 3 日");
+  assert.deepEqual(byLine("逾期付款违约金：").map((m) => [m.raw, m.status]), [["2026 年 12 月 3 日", "proposed"], ["300,000.00 元", "confirmed"]]);
   // 只出现在未确认事实里的日期：未确认，悬停列出写了它的那条事实（第四轮 P2-2：不只说“补上或改正”，免得律师去新增一条）
   const item7 = one("7. 2026 年 6 月 1 日催款");
   assert.equal(item7.status, "proposed");
   assert.ok(item7.facts.some((f) => f.fact_id === "f7"), JSON.stringify(item7.facts.map((f) => f.fact_id)));
   // 确认事实 7 后：这一行变“已确认事实”，不是角标消失（确认得越多只会越接近“已确认”）
-  const db7 = { all: () => rows.map((r) => (r.fact_id === "f7" ? { ...r, status: "confirmed" } : r)) } as unknown as Parameters<typeof artifactFactMarks>[0];
+  const db7 = { all: (sql: string) => /calc_results/.test(sql) ? [] : rows.map((r) => (r.fact_id === "f7" ? { ...r, status: "confirmed" } : r)) } as unknown as Parameters<typeof artifactFactMarks>[0];
   const after7 = artifactFactMarks(db7, "m", text).filter((m) => lines[m.para]!.includes("7. 2026 年 6 月 1 日催款"));
   assert.deepEqual(after7.map((m) => m.status), ["confirmed"]);
   assert.ok(artifactFactMarks(db7, "m", text).length >= marks.length, "确认之后角标不减少");
@@ -507,4 +511,69 @@ test("《外部数据库检索记录》不标事实角标：检索任务生成�
   );
   for (const id of [v1, v2]) assert.deepEqual((await inv("artifacts.citations", { artifact_version_id: id })).facts, [], id === v1 ? "检索任务生成的那版" : "助手改过的第 2 版");
   assert.equal((await inv("artifacts.citations", { artifact_version_id: other })).facts.length, 1, "不是检索记录的照常标");
+});
+
+test("一句一判（V56 第九轮界面评审 T3）：法律规定的倍数和月数不算事实；同一天的另一件事不拖累；没有日期的句子也有落点", () => {
+  const fact = (fact_id: string, statement: string, status: string, occurred_on: string | null) => ({ fact_id, statement, status, occurred_on, quote: null, filename: null, decided_by: status === "confirmed" ? "律师" : null, party: "申请人", amount_yuan: null });
+  const rows = [
+    fact("f1", "2026年11月10日，申请人出具解除劳动合同通知书，通知自2026年11月10日起解除劳动合同，并要求支付加班费和经济补偿。", "confirmed", "2026-11-10"),
+    fact("f2", "上述解除劳动合同通知书于2026年11月10日经EMS寄出，2026年11月11日由被申请人前台签收。", "confirmed", "2026-11-11"),
+    fact("f3", "2026年11月10日，被申请人向申请人转账3,000元，附言“11月1日至10日工资”。", "proposed", "2026-11-10"),
+    fact("f4", "2026年1月至10月考勤汇总载明：工作日延长工时中系统审批通过72小时。", "confirmed", null),
+  ];
+  const db = { all: (sql: string) => (/calc_results/.test(sql) ? [] : rows) } as unknown as Parameters<typeof artifactFactMarks>[0];
+  const text = [
+    "该通知于2026年11月10日经EMS寄出，2026年11月11日由被申请人前台签收。2026年11月10日，被申请人向申请人转账3,000元，附言“11月1日至10日工资”。",
+    "依据《中华人民共和国劳动法》第四十四条，延长工作时间的支付不低于工资的150%的工资报酬，休息日支付不低于200%的工资报酬。",
+    "《考勤汇总》载明工作日延长工时中系统审批通过72小时。",
+  ].join("\n");
+  const marks = artifactFactMarks(db, "m", text);
+  assert.deepEqual(marks.map((m) => [m.para, m.status, m.facts.map((f) => f.fact_id)]), [[0, "confirmed", ["f2"]], [0, "proposed", ["f3"]], [2, "confirmed", ["f4"]]]);
+  assert.ok(marks.every((m) => !m.unmatched));
+});
+
+test("V56 第十三轮技术评审建议 1：同一天的另一件事不标“已确认”；多写的后半句在悬停里提醒；文件名那一格不标；长稿子标得快", () => {
+  const P: [string, string, string][] = [
+    ["2024-05-06", "卖方向买方交付设备", "2024年5月6日，买方向卖方支付首期款。"],
+    ["2024-05-07", "出租人向承租人交付房屋", "2024年5月7日，承租人向出租人提出房屋漏水。"],
+    ["2024-05-08", "借款人出具借条", "2024年5月8日，借款人已经偿还全部借款。"],
+    ["2024-05-09", "公司向员工发出调岗通知", "2024年5月9日，员工向公司提交辞职信。"],
+    ["2024-05-15", "股东会作出增资决议", "2024年5月15日，股东会没有实际召开。"],
+    ["2024-05-17", "买方验收设备", "2024年5月17日，买方书面确认设备质量合格并放弃索赔。"],
+  ];
+  const row = (i: number, day: string, statement: string) => ({ fact_id: `f${i}`, statement, status: "confirmed", occurred_on: day, quote: null, filename: null, decided_by: null, party: null, amount_yuan: null });
+  const run = (rows: unknown[], text: string) => artifactFactMarks({ all: (sql: string) => (/calc_results/.test(sql) ? [] : rows) } as unknown as Parameters<typeof artifactFactMarks>[0], "m", text);
+  P.forEach(([day, st, text], i) => {
+    assert.ok(run([row(i, day, st)], text).every((m) => m.status === "proposed"), text);
+    // 稿子写的就是这件事：照样“已确认”
+    assert.deepEqual(run([row(i, day, st)], `${text.slice(0, text.indexOf("，"))}，${st}。`).map((m) => [m.status, m.other]), [["confirmed", undefined]], st);
+  });
+  const extra = run([row(0, "2026-03-01", "买方签收全部货物")], "2026年3月1日，买方签收全部货物，此后始终没有提出过质量异议。");
+  assert.deepEqual(extra.map((m) => [m.status, m.other]), [["confirmed", true]]);
+  assert.deepEqual(run([row(0, "2023-03-06", "申请人于2023年3月6日签订劳动合同、竞业限制协议")], "2023-03-06\t01-劳动合同、竞业限制协议、入职登记表.docx").map((m) => m.raw), []);
+  // 9 万多字的稿子、60 条事实：原来 9 秒，卡住整个内核
+  const rows = Array.from({ length: 60 }, (_, i) => row(i, `2026-0${1 + (i % 9)}-${10 + (i % 18)}`, `第${i}批货物在仓库交付，仓管员签收`));
+  const long = Array.from({ length: 1500 }, (_, i) => `2026年${1 + (i % 9)}月${10 + (i % 18)}日，第${i}批货物在仓库交付。仓管员签收确认数量无误，金额${1000 + i}元。双方没有提出异议，后续按约付款${i % 30}天。`).join("\n");
+  const t = performance.now();
+  assert.ok(run(rows, long).length > 0);
+  assert.ok(performance.now() - t < 1500, `用时 ${Math.round(performance.now() - t)} 毫秒`);
+});
+
+test("V56 第十轮界面评审 U5：数字连着前后几个字都在确认过的事实里的就算；写着但没认出是哪一条的，不说“不在已确认的事实里”；两个日子相减的天数写“由计算得出”", () => {
+  const row = (i: number, day: string | null, statement: string) => ({ fact_id: `f${i}`, statement, status: "confirmed", occurred_on: day, quote: null, filename: null, decided_by: null, party: null, amount_yuan: null });
+  const facts = [
+    row(1, "2026-04-20", "双方于2026年4月20日签订设备买卖合同，约定签订后5日内付30%即432,000元，交货后10日内付40%，验收合格后30日内付25%，余款5%为质保金。"),
+    row(2, "2026-07-20", "原告于2026年7月20日发微信催款，被告负责人答复下月安排。"),
+    row(3, "2026-06-05", "2026年6月5日，被告验收合格并签署验收单。"),
+  ];
+  const run = (text: string) => artifactFactMarks({ all: (sql: string) => (/calc_results/.test(sql) ? [] : facts) } as unknown as Parameters<typeof artifactFactMarks>[0], "m", text);
+  const [pay] = run("合同签订后5日内付30%即432,000元。");
+  assert.deepEqual([pay?.status, pay?.unmatched, pay?.elsewhere], ["confirmed", undefined, undefined]);
+  // 日子确认过，这一句说的是另一件事：请律师自己看，不说事实里没有
+  const odd = run("原告在2026年7月20日向仓库调拨备件3箱。").find((m) => m.elsewhere || m.unmatched);
+  if (odd) assert.ok(!(odd.unmatched ?? []).some((x) => x.includes("7月20日")), JSON.stringify(odd));
+  const gap = run("距2026年6月5日验收合格，至2026年11月6日已相隔154日。");
+  assert.ok(gap.length > 0 && gap.every((m) => (m.computed ?? []).includes("154日") && !(m.unmatched ?? []).includes("154日")), JSON.stringify(gap));
+  // 对不上的数照样说没有
+  assert.ok(run("合同签订后7日内付35%即504,000元。").some((m) => (m.unmatched ?? []).includes("7日") || (m.unmatched ?? []).includes("35%")));
 });

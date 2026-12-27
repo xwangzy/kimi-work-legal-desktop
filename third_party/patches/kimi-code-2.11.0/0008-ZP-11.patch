@@ -1,0 +1,278 @@
+ZP-11 不做本机直连抓取也不回落到账号托管接口
+
+diff --git a/packages/agent-core-v2/src/features/web/app/providers/moonshot-fetch-url.ts b/packages/agent-core-v2/src/features/web/app/providers/moonshot-fetch-url.ts
+index d80e8aa95e9ab84dcdd090ed303341b409cfe618..5051c21b0b0085cda7dc13fbaf3e1470fda20887 100644
+--- a/packages/agent-core-v2/src/features/web/app/providers/moonshot-fetch-url.ts
++++ b/packages/agent-core-v2/src/features/web/app/providers/moonshot-fetch-url.ts
+@@ -13,7 +13,6 @@ export interface MoonshotFetchURLProviderOptions {
+   baseUrl: string;
+   defaultHeaders?: Record<string, string>;
+   customHeaders?: Record<string, string>;
+-  localFallback: UrlFetcher;
+   fetchImpl?: typeof fetch;
+   telemetry?: ITelemetryService;
+ }
+@@ -24,7 +23,6 @@ export class MoonshotFetchURLProvider implements UrlFetcher {
+   private readonly baseUrl: string;
+   private readonly defaultHeaders: Record<string, string>;
+   private readonly customHeaders: Record<string, string>;
+-  private readonly localFallback: UrlFetcher;
+   private readonly fetchImpl: typeof fetch;
+   private readonly telemetry: ITelemetryService;
+ 
+@@ -34,7 +32,6 @@ export class MoonshotFetchURLProvider implements UrlFetcher {
+     this.baseUrl = options.baseUrl;
+     this.defaultHeaders = options.defaultHeaders ?? {};
+     this.customHeaders = options.customHeaders ?? {};
+-    this.localFallback = options.localFallback;
+     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+     this.telemetry = options.telemetry ?? noopTelemetryService;
+   }
+@@ -58,7 +55,7 @@ export class MoonshotFetchURLProvider implements UrlFetcher {
+         error_type: classifyFetchError(error),
+         used_api_key: attempt.credentialResolved,
+       });
+-      return this.localFallback.fetch(url, options ?? {});
++      throw error;
+     }
+   }
+ 
+diff --git a/packages/agent-core-v2/src/features/web/app/web.ts b/packages/agent-core-v2/src/features/web/app/web.ts
+index a4eb98951d8da2f5492e5a41cbdccfa0eff63525..0113fdbaf18f937368b0a28be907810312ebed4e 100644
+--- a/packages/agent-core-v2/src/features/web/app/web.ts
++++ b/packages/agent-core-v2/src/features/web/app/web.ts
+@@ -9,6 +9,7 @@ export interface IWebFetchService {
+   readonly _serviceBrand: undefined;
+ 
+   getUrlFetcher(): UrlFetcher;
++  hasConfiguredFetcher(): boolean;
+ }
+ 
+ export const IWebFetchService: ServiceIdentifier<IWebFetchService> =
+diff --git a/packages/agent-core-v2/src/features/web/app/webSearch/webSearchService.ts b/packages/agent-core-v2/src/features/web/app/webSearch/webSearchService.ts
+index 466e2fbfc55664987468d759e54af26feb9585c7..965c3171477152a942360c68b6a306bdd41aab23 100644
+--- a/packages/agent-core-v2/src/features/web/app/webSearch/webSearchService.ts
++++ b/packages/agent-core-v2/src/features/web/app/webSearch/webSearchService.ts
+@@ -1,13 +1,11 @@
+ import {
+   apiKeyEnvMissingMessage,
+   KIMI_CODE_PROVIDER_NAME,
+-  kimiCodeBaseUrl,
+   type BearerTokenProvider,
+ } from '@moonshot-ai/kimi-code-account';
+ import { Error2 } from '#/_base/errors/errors';
+ import { IOAuthService } from '#/features/auth/auth';
+ import { IAgentIdentity } from '#/app/agentIdentity/agentIdentity';
+-import { IBootstrapService } from '#/app/bootstrap/bootstrap';
+ import { IConfigService } from '#/app/config/config';
+ import { CONFIG_INVALID_ERROR_CODE } from '#/features/providerCatalog/catalog/errors';
+ import { type ModelRecord } from '#/features/providerCatalog/catalog/model/model';
+@@ -17,7 +15,6 @@ import {
+ } from '#/features/providerCatalog/catalog/model/model-auth';
+ import type { ResolvedModelAuthMaterial } from '#/features/providerCatalog/catalog/model/model.types';
+ import { type ProviderConfig } from '#/features/providerCatalog/catalog/provider/provider';
+-import { isOAuthCatalogVendor } from '#/features/providerCatalog/catalog/provider/provider-definition';
+ 
+ import { SERVICES_SECTION, type ServicesConfig } from '#/features/web/config/configSection';
+ import { MoonshotWebSearchProvider } from './providers/moonshot-web-search';
+@@ -31,7 +28,6 @@ export class WebSearchProviderService implements IWebSearchProviderService {
+   constructor(
+     @IProviderCatalogService private readonly providerCatalog: IProviderCatalogService,
+     @IOAuthService private readonly oauth: IOAuthService,
+-    @IBootstrapService private readonly bootstrap: IBootstrapService,
+     @IConfigService private readonly config: IConfigService,
+     @IAgentIdentity private readonly identity: IAgentIdentity,
+   ) {}
+@@ -43,8 +39,7 @@ export class WebSearchProviderService implements IWebSearchProviderService {
+     }
+     return (
+       this.fromModelProvider(modelAlias) ??
+-      (search === undefined ? undefined : this.buildServicesSearchProvider(search)) ??
+-      this.fromManagedOAuth()
++      (search === undefined ? undefined : this.buildServicesSearchProvider(search))
+     );
+   }
+ 
+@@ -52,7 +47,7 @@ export class WebSearchProviderService implements IWebSearchProviderService {
+     const search = this.configuredSearch();
+     if (search !== undefined && search.oauth === undefined) return true;
+     if (this.modelSearchProvider(modelAlias) !== undefined) return true;
+-    return search !== undefined || this.managedTokenProvider() !== undefined;
++    return search !== undefined;
+   }
+ 
+   private configuredSearch(): (ServicesConfig['moonshotSearch'] & { baseUrl: string }) | undefined {
+@@ -126,21 +121,6 @@ export class WebSearchProviderService implements IWebSearchProviderService {
+     return undefined;
+   }
+ 
+-  private managedTokenProvider():
+-    | { provider: ProviderConfig; tokenProvider: BearerTokenProvider }
+-    | undefined {
+-    const provider = this.providerCatalog.getProviderConfig(KIMI_CODE_PROVIDER_NAME);
+-    if (provider === undefined || !isOAuthCatalogVendor(provider.type) || provider.oauth === undefined) {
+-      return undefined;
+-    }
+-    const tokenProvider = this.oauth.resolveTokenProvider(
+-      KIMI_CODE_PROVIDER_NAME,
+-      provider.oauth,
+-    );
+-    if (tokenProvider === undefined) return undefined;
+-    return { provider, tokenProvider };
+-  }
+-
+   private buildServicesSearchProvider(
+     search: ServicesConfig['moonshotSearch'] & { baseUrl: string },
+   ): WebSearchProvider {
+@@ -156,19 +136,6 @@ export class WebSearchProviderService implements IWebSearchProviderService {
+       customHeaders: search.customHeaders,
+     });
+   }
+-
+-  private fromManagedOAuth(): WebSearchProvider | undefined {
+-    const managed = this.managedTokenProvider();
+-    if (managed === undefined) return undefined;
+-    const { provider, tokenProvider } = managed;
+-    const baseUrl = `${(provider.baseUrl ?? kimiCodeBaseUrl()).replace(/\/+$/, '')}/search`;
+-    return new MoonshotWebSearchProvider({
+-      baseUrl,
+-      tokenProvider,
+-      defaultHeaders: { ...this.bootstrap.args.requestHeaders },
+-      customHeaders: provider.customHeaders,
+-    });
+-  }
+ }
+ 
+ function nonEmptyString(value: string | undefined): string | undefined {
+diff --git a/packages/agent-core-v2/src/features/web/app/webService.ts b/packages/agent-core-v2/src/features/web/app/webService.ts
+index a9e42cada2feeeea293afb771bc672c44b4662af..ccae8029a5148abee2f4813ad0b18d1822389312 100644
+--- a/packages/agent-core-v2/src/features/web/app/webService.ts
++++ b/packages/agent-core-v2/src/features/web/app/webService.ts
+@@ -1,42 +1,35 @@
+-import {
+-  KIMI_CODE_PROVIDER_NAME,
+-  kimiCodeBaseUrl,
+-} from '@moonshot-ai/kimi-code-account';
++import { KIMI_CODE_PROVIDER_NAME } from '@moonshot-ai/kimi-code-account';
+ import { IOAuthService } from '#/features/auth/auth';
+ import { SERVICES_SECTION, type ServicesConfig } from '#/features/web/config/configSection';
+ import { IAgentIdentity } from '#/app/agentIdentity/agentIdentity';
+-import { IBootstrapService } from '#/app/bootstrap/bootstrap';
+ import { IConfigService } from '#/app/config/config';
+ import { ITelemetryService } from '#/app/telemetry/telemetry';
+-import { isOAuthCatalogVendor } from '#/features/providerCatalog/catalog/provider/provider-definition';
+ 
+-import { LocalFetchURLProvider } from './providers/local-fetch-url';
+ import { MoonshotFetchURLProvider } from './providers/moonshot-fetch-url';
+-import type { UrlFetcher } from './tools/fetch-url-types';
++import { HttpFetchError, type UrlFetcher } from './tools/fetch-url-types';
+ import { IWebFetchService } from './web';
+-import { IProviderCatalogService } from '#/features/providerCatalog/catalog/providerCatalogService';
++
++const DISABLED_FETCHER: UrlFetcher = {
++  fetch: async () => {
++    throw new HttpFetchError(503, 'Direct local fetch is disabled; configure the hosted fetch endpoint.');
++  },
++};
+ 
+ export class WebFetchService implements IWebFetchService {
+   declare readonly _serviceBrand: undefined;
+-  private readonly localFetcher: UrlFetcher;
+-
+   constructor(
+-    @IProviderCatalogService private readonly providers: IProviderCatalogService,
+     @IOAuthService private readonly oauth: IOAuthService,
+-    @IBootstrapService private readonly bootstrap: IBootstrapService,
+     @IConfigService private readonly config: IConfigService,
+     @IAgentIdentity private readonly identity: IAgentIdentity,
+     @ITelemetryService private readonly telemetry: ITelemetryService,
+-  ) {
+-    this.localFetcher = this.createLocalFetcher();
+-  }
++  ) {}
+ 
+-  protected createLocalFetcher(): UrlFetcher {
+-    return new LocalFetchURLProvider();
++  getUrlFetcher(): UrlFetcher {
++    return this.fromServicesConfig() ?? DISABLED_FETCHER;
+   }
+ 
+-  getUrlFetcher(): UrlFetcher {
+-    return this.fromServicesConfig() ?? this.fromManagedOAuth() ?? this.localFetcher;
++  hasConfiguredFetcher(): boolean {
++    return this.config.get<ServicesConfig>(SERVICES_SECTION)?.moonshotFetch?.baseUrl !== undefined;
+   }
+ 
+   private fromServicesConfig(): UrlFetcher | undefined {
+@@ -54,30 +47,6 @@ export class WebFetchService implements IWebFetchService {
+       apiKey: nonEmptyString(fetchConfig.apiKey),
+       defaultHeaders: { ...this.identity.current().requestHeaders },
+       customHeaders: fetchConfig.customHeaders,
+-      localFallback: this.localFetcher,
+-      telemetry: this.telemetry,
+-    });
+-  }
+-
+-  private fromManagedOAuth(): UrlFetcher | undefined {
+-    const provider = this.providers.getProviderConfig(KIMI_CODE_PROVIDER_NAME);
+-    if (provider === undefined || !isOAuthCatalogVendor(provider.type) || provider.oauth === undefined) {
+-      return undefined;
+-    }
+-    const tokenProvider = this.oauth.resolveTokenProvider(
+-      KIMI_CODE_PROVIDER_NAME,
+-      provider.oauth,
+-    );
+-    if (tokenProvider === undefined) {
+-      return undefined;
+-    }
+-    const baseUrl = `${(provider.baseUrl ?? kimiCodeBaseUrl()).replace(/\/+$/, '')}/fetch`;
+-    return new MoonshotFetchURLProvider({
+-      baseUrl,
+-      tokenProvider,
+-      defaultHeaders: { ...this.bootstrap.args.requestHeaders },
+-      customHeaders: provider.customHeaders,
+-      localFallback: this.localFetcher,
+       telemetry: this.telemetry,
+     });
+   }
+diff --git a/packages/agent-core-v2/src/features/web/webFeature.ts b/packages/agent-core-v2/src/features/web/webFeature.ts
+index 2f5deadf4c7cc23c2294c0bb8674fdef0c808f6e..449c9f37bcad6ed9ebf2a4b713145caa09a70096 100644
+--- a/packages/agent-core-v2/src/features/web/webFeature.ts
++++ b/packages/agent-core-v2/src/features/web/webFeature.ts
+@@ -18,7 +18,11 @@ export class WebFeature extends Feature {
+     super();
+     this.contributeService(LifecycleScope.App, IWebFetchService, WebFetchService);
+     this.contributeService(LifecycleScope.App, IWebSearchProviderService, WebSearchProviderService);
+-    this.contributeTool(IFetchURLTool, FetchURLTool, { name: 'FetchURL', domain: 'web' });
++    this.contributeTool(IFetchURLTool, FetchURLTool, {
++      name: 'FetchURL',
++      domain: 'web',
++      when: (accessor) => accessor.get(IWebFetchService).hasConfiguredFetcher(),
++    });
+     this.contributeTool(IWebSearchTool, WebSearchTool, {
+       name: 'WebSearch',
+       domain: 'auth',
+diff --git a/packages/agent-core-v2/src/index.ts b/packages/agent-core-v2/src/index.ts
+index 715af4bf93a3215de389b7cae9d078601902eb09..85a874d4a7569720d0cfabb6066104a84b140ac1 100644
+--- a/packages/agent-core-v2/src/index.ts
++++ b/packages/agent-core-v2/src/index.ts
+@@ -594,9 +594,7 @@ export * from '#/agent/tools/edit/edit';
+ export * from '#/features/web/tools/fetch-url/fetch-url';
+ export * from '#/features/web/app/web';
+ export * from '#/features/web/app/webService';
+-export * from '#/features/web/app/providers/local-fetch-url';
+ export * from '#/features/web/app/providers/moonshot-fetch-url';
+-export * from '#/features/web/app/urlMetadata';
+ 
+ export * from '#/agent/blob/agentBlobService';
+ export * from '#/agent/blob/agentBlobServiceImpl';
+diff --git a/packages/kap-server/src/routes/urlMetadata.ts b/packages/kap-server/src/routes/urlMetadata.ts
+index 57bd23a6bb1f76aa5d0d735f6c830c2dff198256..b0dfbcdc85c2e2e799f2f44c4266e906dc4712f9 100644
+--- a/packages/kap-server/src/routes/urlMetadata.ts
++++ b/packages/kap-server/src/routes/urlMetadata.ts
+@@ -1,4 +1,4 @@
+-import { fetchUrlMetadata } from '@moonshot-ai/agent-core-v2';
++import { fetchUrlMetadata } from '@moonshot-ai/agent-core-v2/features/web/app/urlMetadata';
+ 
+ import { errEnvelope, okEnvelope } from '../envelope';
+ import { defineRoute } from '../middleware/defineRoute';

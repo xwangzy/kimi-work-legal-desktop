@@ -52,8 +52,9 @@ jobs:
         with:
           path: |
             content/ocr-models
+            .cache/office
             .cache/win-runtime
-          key: kwl-dl-win-${{ hashFiles('scripts/fetch-ocr-models.mjs', 'scripts/win-runtime.lock.json') }}
+          key: kwl-dl-win-${{ hashFiles('scripts/fetch-ocr-models.mjs', 'scripts/fetch-office-engine.mjs', 'scripts/win-runtime.lock.json') }}
       - run: npm ci
       # 依赖安全审查（第 62 批发布配置核对 §4）：先只报告、不阻断——高危以上漏洞与包签名/来源证明校验结果写进作业摘要
       - name: 依赖审查（npm audit，只报告）
@@ -63,6 +64,7 @@ jobs:
           { echo "### npm audit（生产依赖，high 及以上）"; echo '```'; npm audit --omit=dev --audit-level=high 2>&1 | tail -40 || true; echo '```';
             echo "### npm audit signatures"; echo '```'; npm audit signatures 2>&1 | tail -20 || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - run: npm run fetch:ocr-models
+      - run: npm run fetch:office-engine
       # w-runtime-bundle 用例在 runner 上组随包运行时，要用 Windows 版 node.exe 与原生包（按锁文件核验）
       - name: Windows 随包运行时（按锁文件核验）
         run: node scripts/fetch-win-runtime.mjs
@@ -100,10 +102,12 @@ jobs:
         with:
           path: |
             content/ocr-models
+            .cache/office
             .cache/win-runtime
-          key: kwl-dl-win-${{ hashFiles('scripts/fetch-ocr-models.mjs', 'scripts/win-runtime.lock.json') }}
+          key: kwl-dl-win-${{ hashFiles('scripts/fetch-ocr-models.mjs', 'scripts/fetch-office-engine.mjs', 'scripts/win-runtime.lock.json') }}
       - run: npm ci
       - run: npm run fetch:ocr-models
+      - run: npm run fetch:office-engine
       - name: 仅供测试的代码签名证书（每次运行新建，30 天有效，不得用于对外发布）
         shell: pwsh
         run: |
@@ -198,10 +202,12 @@ jobs:
         with:
           path: |
             content/ocr-models
+            .cache/office
             .cache/mac-runtime
-          key: kwl-dl-mac-${{ hashFiles('scripts/fetch-ocr-models.mjs', 'scripts/mac-runtime.lock.json') }}
+          key: kwl-dl-mac-${{ hashFiles('scripts/fetch-ocr-models.mjs', 'scripts/fetch-office-engine.mjs', 'scripts/mac-runtime.lock.json') }}
       - run: npm ci
       - run: npm run fetch:ocr-models
+      - run: npm run fetch:office-engine
       - name: 内置云端上游（可选，仓库变量 KWL_RELEASE_JSON；须标 test_build）
         env:
           KWL_RELEASE_JSON: ${{ vars.KWL_RELEASE_JSON }}

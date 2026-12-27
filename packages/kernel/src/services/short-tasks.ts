@@ -15,6 +15,16 @@ export function beginShortTask(db: KernelDb, t: { task_id: string; tenant_id: st
 export function endShortTask(db: KernelDb, taskId: string, status: "done" | "failed" | "stopped"): void {
   db.run(`UPDATE short_tasks SET status = ?, finished_at = ? WHERE task_id = ? AND status = 'running'`, [status, new Date().toISOString(), taskId]);
 }
+/** 不在任务列表里的那几类发出：分析台读材料、认技能等短任务，与开始面板的预填。属于哪个事项、数据去向里怎么称呼。 */
+export function sideTask(db: KernelDb, id: string): { matter_id: string; name: string } | null {
+  if (id.startsWith("pfl_")) {
+    const p = db.get<{ matter_id: string; card: string }>(`SELECT matter_id, card FROM card_prefills WHERE prefill_id = ?`, [id]);
+    return p ? { matter_id: p.matter_id, name: `读材料，预填“${p.card}”` } : null;
+  }
+  if (!isShortTaskId(id)) return null;
+  const r = db.get<{ matter_id: string; kind: ShortTaskKind; filename: string | null }>(`SELECT s.matter_id, s.kind, d.filename FROM short_tasks s LEFT JOIN document_versions d ON d.document_version_id = s.subject_id WHERE s.task_id = ?`, [id]);
+  return r ? { matter_id: r.matter_id, name: r.filename ? `读《${r.filename}》` : SHORT_TASK_LABEL[r.kind] } : null;
+}
 /** 启动时：上次退出没做完的不会自己续上。 */
 export const recoverShortTasks = (db: KernelDb): number => db.run(`UPDATE short_tasks SET status = 'stopped', finished_at = ? WHERE status = 'running'`, [new Date().toISOString()]).changes;
 

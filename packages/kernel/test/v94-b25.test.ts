@@ -155,6 +155,7 @@ test("同一份文件才算新版本（走查发现）：别的任务的同类�
   await assert.rejects(inv("review.approve", { artifact_version_id: pleading.id, decision: "approved", expected_sha256: pleading.sha256, checklist: { reviewed_open_items: true } }), (e: any) => e.code === "approval_invalidated");
   assert.equal(stale(await inv("review.completeness", { artifact_version_id: pleading2.id })), false);
   // 签发证据目录，之后别的任务再出一份同类成果：验签照常有效
+  kernel.db.run(`UPDATE runs SET status = 'succeeded' WHERE run_id = ?`, [r2.rid]);
   const ok = await inv("review.approve", { artifact_version_id: catalog.id, decision: "approved", expected_sha256: catalog.sha256, checklist: { reviewed_open_items: true } });
   reg(liveTaskIdentity(tk, matter.matter_id, "lin4").rid, "律师函（草稿）.md");
   assert.equal((await inv("approvals.verify", { approval_id: ok.approval_id })).overall, "valid", "别的成果不让已签发的失效");
@@ -172,9 +173,6 @@ test("同一份文件才算新版本（走查发现）：别的任务的同类�
   assert.equal(stale(await inv("review.completeness", { artifact_version_id: pleading2.id })), false, "另起任务的同名文书不算新版");
   assert.equal((await inv("review.completeness", { artifact_version_id: pleading3.id })).version, 1);
   // 事项首页的待核清单与“待你复核”（复核 Q7-02）：两份不同文件都在
-  const { unsignedLatestArtifacts } = await import("../src/services/pending-checks.ts");
-  const unsigned = unsignedLatestArtifacts(kernel.db, matter.matter_id, 50).map((a) => a.artifact_version_id);
-  assert.ok(unsigned.includes(pleading2.id) && unsigned.includes(pleading3.id) && !unsigned.includes(pleading.id), "待核清单按同一份文件取最新版");
   const { derivedTodos } = await import("../src/services/matter-todos.ts");
   const todoIds = derivedTodos(kernel.db, matter.matter_id).map((t) => t.artifact_version_id);
   assert.ok(todoIds.includes(pleading2.id) && todoIds.includes(pleading3.id) && !todoIds.includes(pleading.id), "待签发的按同一份文件取最新版");
@@ -267,16 +265,16 @@ test("迁移 0066 回填：带日期、带“-20”的文件名原样作身份�
 test("内核场景的成果按输入材料区分（复核 Q7-03）：同一事项审两份合同，两份意见书各是最新；重审同一份是新版", { timeout: 200_000 }, async () => {
   const { inv } = tk;
   const { matter } = await inv("matters.create", { title: "两份合同审查", stance: "买方", consent_status: "not_required", key_dates: { analysis_as_of: "2026-10-01" } });
-  const mk = (t: string) => importBytes(inv, matter.matter_id, `${t}.docx`, createDocx(t, [{ heading: "第七条", paragraphs: ["7.1 乙方应当承担保密义务。"] }]), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+  const mk = (t: string) => importBytes(inv, matter.matter_id, `${t}.docx`, createDocx(t, [{ heading: "第七条", paragraphs: ["7.1 乙方应当遵守《律师法》第三十八条规定的保密义务。"] }]), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
   const a = await mk("甲协议");
   const b = await mk("乙协议");
-  const s1 = async (docId: string) => (await runScenario(inv, matter.matter_id, "s1.contract_review", { document_version_ids: [docId], topic_hint: "保密义务" }, 90_000)).artifacts.find((x: any) => x.kind === "s1_opinion");
+  const s1 = async (docId: string, topic = "保密义务") => (await runScenario(inv, matter.matter_id, "s1.contract_review", { document_version_ids: [docId], topic_hint: topic }, 90_000)).artifacts.find((x: any) => x.kind === "s1_opinion");
   const oa = await s1(a.document_version_id);
   const ob = await s1(b.document_version_id);
   const stale = async (id: string) => (await inv("review.completeness", { artifact_version_id: id })).blockers.some((x: string) => /已有更新版本/.test(x));
   assert.equal(await stale(oa.artifact_version_id), false, "审另一份合同不让前一份意见书变旧");
   assert.equal(ob.version, 1);
-  const oa2 = await s1(a.document_version_id);
+  const oa2 = await s1(a.document_version_id, "保密义务的期限"); // 意见书不再写每次请求的编号（V56）：换个关注点，内容才不同
   assert.equal(oa2.version, 2);
   assert.equal(await stale(oa.artifact_version_id), true, "重审同一份是新版");
   assert.equal(await stale(ob.artifact_version_id), false);

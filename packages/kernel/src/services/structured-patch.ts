@@ -16,7 +16,8 @@ import { findTokens } from "@zr-legal/tokenizer";
 import type { KernelDb } from "../db.ts";
 import type { BlobStore } from "../blobs.ts";
 import type { MatterTokenStore } from "../egress/matter-tokens.ts";
-import { docLineage } from "./artifact-lineage.ts";
+import { docLineage, parentVersionOf } from "./artifact-lineage.ts";
+import { LIVE_ARTIFACT } from "./attempt-supersede.ts";
 
 export interface StructuredPatch {
   /** 锚点：原件中要修改的原文（事项令牌形态，与 Agent 看到的一致）。 */
@@ -503,8 +504,8 @@ export function applyStructuredPatches(
   db.run(
     `INSERT INTO artifact_versions
       (artifact_version_id, tenant_id, matter_id, run_id, kind, version, baseline_id, audience, status, filename, sha256, storage_uri, open_items, manifest, created_by, lineage)
-     VALUES (?,?,?,?,?,?,NULL,'internal','draft',?,?,?,?,?,?,?)`,
-    [artifactId, doc.tenant_id, doc.matter_id, input.run_id ?? null, kind, v.next, filename, stored.sha256, stored.storage_uri, "[]", JSON.stringify(manifest), input.created_by, docLineage(doc.document_version_id)],
+     VALUES (?,?,?,?,?,?,?,'internal','draft',?,?,?,?,?,?,?)`,
+    [artifactId, doc.tenant_id, doc.matter_id, input.run_id ?? null, kind, v.next, parentVersionOf(db, { matter_id: doc.matter_id, kind, audience: "internal", lineage: docLineage(doc.document_version_id) }), filename, stored.sha256, stored.storage_uri, "[]", JSON.stringify(manifest), input.created_by, docLineage(doc.document_version_id)],
   );
   return { status: "applied", artifact_version_id: artifactId, filename, sha256: stored.sha256, applied: ops.length, tokens_restored: tokensRestored, preview, numbering: numberingShifts(buf, sanitizeDocx(out).docx), label_notes: labelNotes, changes: [...hfRows, ...changeRows(paragraphs, placeLabels(buf), spans, ops, paragraphPlaces(buf, paragraphs, placeLabels(buf)), rowTexts(buf, paragraphs))], paragraphs, spans, ...(hfRows.length > 0 ? { header_footer_changes: hfRows } : {}) };
 }
@@ -657,4 +658,16 @@ export interface ChangeRow {
   reason: string;
   /** insert 且新增的是表格行（V16 第 41 批）：对照表写“在……行之后新增一行”。 */
   row?: boolean;
+}
+
+/** 这份合同最新一版修订稿（没有就是 null）：同一条线按版本号取最后一版。 */
+export function latestRevisionOf(db: KernelDb, matterId: string, documentVersionId: string): { artifact_version_id: string; filename: string; version: number; status: string } | null {
+  return (
+    db.get<{ artifact_version_id: string; filename: string; version: number; status: string }>(
+      `SELECT artifact_version_id, filename, version, status FROM artifact_versions
+        WHERE matter_id = ? AND kind = 'revision_draft' AND json_extract(manifest, '$.source_document_version_id') = ? AND ${LIVE_ARTIFACT}
+        ORDER BY created_at DESC, version DESC LIMIT 1`,
+      [matterId, documentVersionId],
+    ) ?? null
+  );
 }

@@ -117,7 +117,7 @@ test("被停用电脑的个人数据提示：没被停用时不提示", async ()
   const { inv } = tk;
   await inv("writing_prefs.set", { signature: "某某律师事务所 李律师" });
   const s = await inv("members.personal_status");
-  assert.deepEqual(s, { device_revoked: false, writing_prefs: true, qa_conversations: 0, prompt_clear: false });
+  assert.deepEqual(s, { device_revoked: false, writing_prefs: true, qa_conversations: 0, knowledge: 0, prompt_clear: false });
   await inv("writing_prefs.set", { signature: "" });
 });
 

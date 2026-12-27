@@ -3,15 +3,16 @@
  * 上游新增路由默认不可达）。
  *
  * - 本类是宿主访问嵌入 kap-server 的**唯一**通道，不提供任何通用透传：每个方法对应一条白名单路由，请求体由本类构造；
- * - 不调用：改会话 profile（可切 yolo/auto 权限模式、换模型、开 Tower/Swarm——调研 kap-api-reference §1.1.1）、
- *   删除会话、生成标题、`:btw`/`:compact`（额外 Agent 与 token 消耗）、`prompts::steer`；
+ * - 不调用：改会话 profile 的其余字段（可切 yolo/auto 权限模式、换模型、开 Tower/Swarm）、
+ *   删除会话、生成标题、`:btw`/`:compact`（额外 Agent 与 token 消耗）、`prompts::steer` 与队列操作（律师中途补的话走 `/steer`，见 say）；
  * - 提示词只含文本部件与宿主选定的模型：不透传 permission_mode / profile / disabled_tools / agent_id；
  *   不接受按本机路径的附件（ZP-22 另在引擎侧拒绝）；
  * - 审批答复只带 decision 与 feedback：不带 scope（`scope:'session'` 会写入持久的会话级放行规则）；
  *   “本任务内允许”由宿主策略自己记录（policy.ts allowForTask）；
+ * - 会话是否还忙、后台任务、目标：不走路由，经嵌入入口 `sessionState` 在进程内读取（新版引擎的任务与目标只随对话事件流给出）；
  * - 业务错误：kap-server 恒返回 HTTP 200，结果看信封 code（0 = 成功）。
  */
-import type { EmbeddedServer, EventEnvelope } from "../vendor/kap-embed/kap-embed.mjs";
+import type { EmbeddedServer, EmbeddedSessionState, EventEnvelope } from "../vendor/kap-embed/kap-embed.mjs";
 
 export class KapError extends Error {
   readonly code: number;
@@ -28,35 +29,20 @@ export class KapError extends Error {
 export const KAP_ROUTE_ALLOWLIST: readonly string[] = Object.freeze([
   "POST /api/v1/sessions",
   "GET /api/v1/sessions/:session_id",
-  "GET /api/v1/sessions/:session_id/status",
   "POST /api/v1/sessions/:tail",
-  "GET /api/v1/sessions/:session_id/children",
-  "POST /api/v1/sessions/:session_id/children",
-  "GET /api/v1/sessions/:session_id/goal",
   // 只经 enterPlanMode 使用：请求体固定为 {agent_config:{plan_mode:true}}（“先出计划”）；不提供改模型、权限模式、Tower/Swarm 的入口
   "POST /api/v1/sessions/:session_id/profile",
   "POST /api/v1/sessions/:session_id/prompts",
-  "POST /api/v1/sessions/:session_id/prompts/:tail",
-  "GET /api/v1/sessions/:session_id/approvals",
-  "POST /api/v1/sessions/:session_id/approvals/:approval_id",
-  "GET /api/v1/sessions/:session_id/questions",
-  "POST /api/v1/sessions/:session_id/questions/:tail",
-  "GET /api/v1/sessions/:session_id/tasks",
-  "GET /api/v1/sessions/:session_id/tasks/:task_id",
-  "POST /api/v1/sessions/:session_id/tasks/:tail",
-  "GET /api/v1/sessions/:session_id/messages",
+  // 任务进行中律师补的一句（D-690）：插进当前回合，只含文本
+  "POST /api/v1/sessions/:session_id/steer",
+  "GET /api/v1/sessions/:session_id/interactions",
+  "POST /api/v1/sessions/:session_id/interactions/:interaction_id",
   "GET /api/v1/sessions/:session_id/file-history/changes",
   "GET /api/v1/sessions/:session_id/file-history/content",
-  "GET /api/v1/sessions/:session_id/snapshot",
-  // 不含 …/transcript 与 …/transcript/plan（设计 §5.1 注 a、复核 S3B-A14）：其服务以 fs 直读 wire.jsonl，落盘加密后读到的是密文；宿主不调用
 ]);
 
-/** `POST /sessions/:tail` 允许的会话动作（不含 :delete、:btw、:compact）。 */
-export const SESSION_ACTIONS: ReadonlySet<string> = new Set(["abort", "restore", "archive"]);
-/** `POST /prompts/:tail` 允许的动作。 */
-export const PROMPT_ACTIONS: ReadonlySet<string> = new Set(["abort"]);
-/** `POST /tasks/:tail` 允许的动作（停止后台任务须经宿主策略的确认，见 tool-table T2-stop）。 */
-export const TASK_ACTIONS: ReadonlySet<string> = new Set(["cancel"]);
+/** `POST /sessions/:tail` 允许的会话动作（不含 :delete、:btw、:compact、:takeover、:reload、:undo）。 */
+export const SESSION_ACTIONS: ReadonlySet<string> = new Set(["cancel", "restore"]);
 
 const ID = /^[A-Za-z0-9_.-]{1,128}$/;
 
@@ -70,38 +56,33 @@ export interface KapSession {
   workspace_id: string;
   title: string;
   busy: boolean;
-  pending_interaction: "none" | "approval" | "question";
-  last_turn_reason?: "completed" | "cancelled" | "failed";
   metadata: { cwd: string; [k: string]: unknown };
   [k: string]: unknown;
 }
 
-export interface KapApproval {
-  approval_id: string;
+interface KapInteractionBase {
+  interaction_id: string;
   session_id: string;
   agent_id: string;
-  turn_id?: number;
-  tool_call_id: string;
-  tool_name: string;
-  action: string;
-  tool_input_display: unknown;
   created_at: string;
+  tool_call_id?: string;
 }
 
-export interface KapQuestion {
-  question_id: string;
-  session_id: string;
-  agent_id?: string;
-  tool_call_id?: string;
-  questions: {
-    id: string;
-    question: string;
-    header?: string;
-    options: { id: string; label: string; description?: string }[];
-    multi_select?: boolean;
-  }[];
-  created_at: string;
-}
+/** 等待律师处理的一项：确认（approval）或提问（question）。 */
+export type KapInteraction =
+  | (KapInteractionBase & { kind: "approval"; request: { tool_name: string; action: string; tool_input_display?: unknown; expires_at: string } })
+  | (KapInteractionBase & {
+      kind: "question";
+      request: {
+        questions: {
+          id: string;
+          question: string;
+          header?: string;
+          options: { id: string; label: string; description?: string }[];
+          multi_select?: boolean;
+        }[];
+      };
+    });
 
 export type KapAnswer =
   | { kind: "single"; option_id: string }
@@ -118,12 +99,12 @@ export class KapClient {
   }
 
   /** 唯一的调用出口：方法 + 具体路径，按白名单模板校验后才注入。 */
-  private async call<T>(method: "GET" | "POST", path: string, body?: unknown, okCodes: readonly number[] = [0]): Promise<T> {
+  private async call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
     if (!matchesAllowlist(method, path)) throw new KapError(40301, `route not in host allowlist: ${method} ${path.split("?")[0]}`);
     const r = await this.server.inject(method, path, body);
     const env = r.body as { code?: number; msg?: string; data?: unknown };
     if (!env || typeof env.code !== "number") throw new KapError(50001, `malformed envelope (${r.statusCode})`);
-    if (!okCodes.includes(env.code)) throw new KapError(env.code, env.msg ?? "error", env.data ?? null);
+    if (env.code !== 0) throw new KapError(env.code, env.msg ?? "error", env.data ?? null);
     return env.data as T;
   }
 
@@ -135,8 +116,17 @@ export class KapClient {
     return this.call("GET", `/api/v1/sessions/${id(sessionId, "session_id")}`);
   }
 
-  status(sessionId: string): Promise<{ busy: boolean; model?: string; permission: string; plan_mode: boolean; [k: string]: unknown }> {
-    return this.call("GET", `/api/v1/sessions/${id(sessionId, "session_id")}/status`);
+  /** 会话当前状态（是否还忙、后台任务、目标）：进程内读取，不经路由。 */
+  state(sessionId: string): Promise<EmbeddedSessionState> {
+    return this.server.sessionState(id(sessionId, "session_id"));
+  }
+
+  /**
+   * 开工前看一眼法律工具连着没有，没连上就重连一次（V56 第七轮界面评审 R1，D-598）。引擎把工具服务记成“需要登录”之后不会自己再连，
+   * 这个事项往后每件任务都看不到材料和法条。进程内调用，不经路由。
+   */
+  ensureTools(sessionId: string, name: string): Promise<{ status: string; reconnected: boolean; error?: string }> {
+    return this.server.ensureToolServer(id(sessionId, "session_id"), name);
   }
 
   /** 提交提示词：只有文本部件；模型由宿主选定（上游 default_model 不生效，首个提示必须显式带模型）。 */
@@ -149,21 +139,25 @@ export class KapClient {
     });
   }
 
-  abortPrompt(sessionId: string, promptId: string): Promise<{ aborted: boolean }> {
-    return this.call("POST", `/api/v1/sessions/${id(sessionId, "session_id")}/prompts/${id(promptId, "prompt_id")}:abort`);
+  /** 律师在任务进行中补的一句：插进当前回合，助手做完手上这一步就看到。只有文本，不换模型。 */
+  say(sessionId: string, text: string): Promise<{ accepted_as: string }> {
+    if (!text) throw new KapError(40001, "text required");
+    return this.call("POST", `/api/v1/sessions/${id(sessionId, "session_id")}/steer`, { content: [{ type: "text", text }] });
   }
 
-  sessionAction(sessionId: string, action: "abort" | "restore" | "archive"): Promise<unknown> {
+  /** 停止会话：当前回合与全部后台任务（Agent 与后台命令）一并停止。 */
+  cancelSession(sessionId: string): Promise<{ cancelled: boolean }> {
+    return this.sessionAction(sessionId, "cancel", { include_background: true });
+  }
+
+  /** 把磁盘上的会话装入引擎（已在线时直接返回在线会话）。 */
+  restoreSession(sessionId: string): Promise<KapSession> {
+    return this.sessionAction(sessionId, "restore");
+  }
+
+  private sessionAction<T>(sessionId: string, action: string, body?: unknown): Promise<T> {
     if (!SESSION_ACTIONS.has(action)) throw new KapError(40301, `session action not allowed: ${action}`);
-    return this.call("POST", `/api/v1/sessions/${id(sessionId, "session_id")}:${action}`);
-  }
-
-  children(sessionId: string): Promise<{ items: KapSession[]; has_more: boolean }> {
-    return this.call("GET", `/api/v1/sessions/${id(sessionId, "session_id")}/children`);
-  }
-
-  createChild(sessionId: string, title?: string): Promise<KapSession> {
-    return this.call("POST", `/api/v1/sessions/${id(sessionId, "session_id")}/children`, title ? { title } : {});
+    return this.call("POST", `/api/v1/sessions/${id(sessionId, "session_id")}:${action}`, body);
   }
 
   /**
@@ -174,64 +168,33 @@ export class KapClient {
     return this.call("POST", `/api/v1/sessions/${id(sessionId, "session_id")}/profile`, { agent_config: { plan_mode: true } });
   }
 
-  goal(sessionId: string): Promise<unknown> {
-    return this.call("GET", `/api/v1/sessions/${id(sessionId, "session_id")}/goal`);
-  }
-
-  pendingApprovals(sessionId: string): Promise<{ items: KapApproval[] }> {
-    return this.call("GET", `/api/v1/sessions/${id(sessionId, "session_id")}/approvals?status=pending`);
+  async pendingInteractions(sessionId: string): Promise<KapInteraction[]> {
+    const r = await this.call<{ items: KapInteraction[] }>("GET", `/api/v1/sessions/${id(sessionId, "session_id")}/interactions`);
+    return r.items;
   }
 
   /** 审批答复：不带 scope（不写入会话级持久放行规则）。 */
-  resolveApproval(sessionId: string, approvalId: string, decision: "approved" | "rejected" | "cancelled", feedback?: string): Promise<{ resolved: boolean }> {
-    return this.call("POST", `/api/v1/sessions/${id(sessionId, "session_id")}/approvals/${id(approvalId, "approval_id")}`, {
-      decision,
-      ...(feedback ? { feedback: feedback.slice(0, 2000) } : {}),
-    });
+  resolveApproval(sessionId: string, approvalId: string, decision: "approved" | "rejected" | "cancelled", feedback?: string): Promise<{ outcome: string }> {
+    return this.respond(sessionId, approvalId, { kind: "approval", decision, ...(feedback ? { feedback: feedback.slice(0, 10_000) } : {}) });
   }
 
-  pendingQuestions(sessionId: string): Promise<{ items: KapQuestion[] }> {
-    return this.call("GET", `/api/v1/sessions/${id(sessionId, "session_id")}/questions?status=pending`);
+  answerQuestion(sessionId: string, questionId: string, answers: Record<string, KapAnswer>): Promise<{ outcome: string }> {
+    return this.respond(sessionId, questionId, { kind: "question", answers });
   }
 
-  answerQuestion(sessionId: string, questionId: string, answers: Record<string, KapAnswer>): Promise<{ resolved: boolean }> {
-    return this.call("POST", `/api/v1/sessions/${id(sessionId, "session_id")}/questions/${id(questionId, "question_id")}`, { answers });
-  }
-
-  /** 关闭问题（kap-server 以 code 40909 表示“已关闭”，按成功处理）。 */
-  dismissQuestion(sessionId: string, questionId: string): Promise<{ dismissed: boolean }> {
-    return this.call("POST", `/api/v1/sessions/${id(sessionId, "session_id")}/questions/${id(questionId, "question_id")}:dismiss`, undefined, [0, 40909]);
-  }
-
-  tasks(sessionId: string): Promise<{ items: unknown[] }> {
-    return this.call("GET", `/api/v1/sessions/${id(sessionId, "session_id")}/tasks`);
-  }
-
-  task(sessionId: string, taskId: string, withOutput = false): Promise<unknown> {
-    return this.call("GET", `/api/v1/sessions/${id(sessionId, "session_id")}/tasks/${id(taskId, "task_id")}${withOutput ? "?with_output=true" : ""}`);
-  }
-
-  cancelTask(sessionId: string, taskId: string): Promise<unknown> {
-    return this.call("POST", `/api/v1/sessions/${id(sessionId, "session_id")}/tasks/${id(taskId, "task_id")}:cancel`, undefined, [0, 40904]);
-  }
-
-  messages(sessionId: string, pageSize = 100): Promise<{ items: unknown[]; has_more: boolean }> {
-    return this.call("GET", `/api/v1/sessions/${id(sessionId, "session_id")}/messages?page_size=${Math.max(1, Math.min(100, pageSize))}`);
+  private respond(sessionId: string, interactionId: string, body: Record<string, unknown>): Promise<{ outcome: string }> {
+    return this.call("POST", `/api/v1/sessions/${id(sessionId, "session_id")}/interactions/${id(interactionId, "interaction_id")}`, body);
   }
 
   fileChanges(sessionId: string, turnId: number): Promise<{ changes: { path: string; status: string; additions: number; deletions: number; binary?: boolean }[]; recorded: boolean }> {
     if (!Number.isInteger(turnId) || turnId < 0) throw new KapError(40001, "invalid turn_id");
-    return this.call("GET", `/api/v1/sessions/${id(sessionId, "session_id")}/file-history/changes?turn_id=${turnId}`);
+    return this.call("GET", `/api/v1/sessions/${id(sessionId, "session_id")}/file-history/changes?turn_number=${turnId}`);
   }
 
   fileContent(sessionId: string, turnId: number, path: string, phase: "start" | "end" = "end"): Promise<{ content: { version: number; content?: string; binary?: boolean } | null }> {
     if (!Number.isInteger(turnId) || turnId < 0) throw new KapError(40001, "invalid turn_id");
-    const q = new URLSearchParams({ turn_id: String(turnId), path, phase });
+    const q = new URLSearchParams({ turn_number: String(turnId), path, phase });
     return this.call("GET", `/api/v1/sessions/${id(sessionId, "session_id")}/file-history/content?${q.toString()}`);
-  }
-
-  snapshot(sessionId: string): Promise<{ as_of_seq: number; epoch: string; pending_approvals: KapApproval[]; pending_questions: KapQuestion[]; [k: string]: unknown }> {
-    return this.call("GET", `/api/v1/sessions/${id(sessionId, "session_id")}/snapshot`);
   }
 
   subscribe(sessionId: string, onEvent: (e: EventEnvelope) => void): Promise<() => void> {
@@ -239,7 +202,7 @@ export class KapClient {
   }
 }
 
-/** 具体路径是否匹配白名单模板（含 :tail 动作白名单）。 */
+/** 具体路径是否匹配白名单模板（:tail 另核对会话动作）。 */
 export function matchesAllowlist(method: string, fullPath: string): boolean {
   const path = fullPath.split("?")[0]!;
   const segs = path.split("/").filter(Boolean);
@@ -254,15 +217,7 @@ export function matchesAllowlist(method: string, fullPath: string): boolean {
       const s = segs[i]!;
       if (ts === ":tail") {
         const k = s.lastIndexOf(":");
-        if (k <= 0) {
-          // 裸 id：只允许问题答复（questions/:tail 的“裸 id = answer”）
-          ok = t[i - 1] === "questions" && ID.test(s);
-          continue;
-        }
-        const idPart = s.slice(0, k);
-        const action = s.slice(k + 1);
-        const allowed = t[i - 1] === "prompts" ? PROMPT_ACTIONS : t[i - 1] === "tasks" ? TASK_ACTIONS : t[i - 1] === "questions" ? new Set(["dismiss"]) : SESSION_ACTIONS;
-        ok = ID.test(idPart) && allowed.has(action);
+        ok = k > 0 && ID.test(s.slice(0, k)) && SESSION_ACTIONS.has(s.slice(k + 1));
       } else if (ts.startsWith(":")) {
         ok = ID.test(s);
       } else {

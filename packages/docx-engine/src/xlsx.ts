@@ -31,10 +31,6 @@ export interface SheetSpec {
 export function excelSerial(iso: string): number {
   return Math.round((Date.parse(`${iso}T00:00:00Z`) - Date.parse("1899-12-30T00:00:00Z")) / 86_400_000);
 }
-/** Excel 日期序号转 ISO 日期。 */
-export function serialToIso(n: number): string {
-  return new Date(Date.parse("1899-12-30T00:00:00Z") + Math.round(n) * 86_400_000).toISOString().slice(0, 10);
-}
 
 const CT = (sheetCount: number) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -69,7 +65,9 @@ const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
  * 两位小数以内（金额）照旧 #,##0.00；超过两位小数的（利率、系数、比例）用常规格式，按原值显示，不四舍五入成 0.00。
  */
 const moreThan2Decimals = (n: number) => Math.abs(n * 100 - Math.round(n * 100)) > 1e-7 * Math.max(1, Math.abs(n * 100));
-const numStyle = (n: number) => (!Number.isInteger(n) ? (moreThan2Decimals(n) ? 5 : 4) : Math.abs(n) >= 10000 ? 3 : 5);
+const numStyle = (n: number, money = false) => (!Number.isInteger(n) ? (moreThan2Decimals(n) ? 5 : 4) : Math.abs(n) >= (money ? 1000 : 10000) ? 3 : 5);
+/** 这一格是钱：表头或行首写着元、金额。同一列里 66,400 有千分位、2324 没有，看着像两种数（V57 第四轮界面评审小项）。 */
+const isMoney = (rows: SheetSpec["rows"], ri: number, ci: number): boolean => [rows[0]?.[ci], rows[ri]?.[0]].some((x) => typeof x === "string" && /元[）)]|（元|金额/.test(x));
 
 /** 文字显示宽度（中文与全角按 2）。 */
 function textWidth(s: string): number {
@@ -81,14 +79,19 @@ function textWidth(s: string): number {
 /** 收窄长文字列时的下限（约 11 个汉字一行）。 */
 const MIN_TEXT_COL = 24;
 
+/** 金额列的上限：表头、口径说明再长也只折行，不把数字推到屏幕外（V56 第五轮界面评审：第一屏看不到金额）。 */
+const MAX_NUM_COL = 40;
+
 /** 列宽：每列取前 500 行里最宽一行（多行文字取最长一行），加边距，限制在 6～60 之间；长文字靠换行。 */
 function colsXml(rows: SheetSpec["rows"], dates?: ReadonlySet<string>, percents?: ReadonlySet<string>): string {
   const widths: number[] = [];
+  const nums: number[] = [];
   for (const [ri, row] of rows.slice(0, 500).entries()) {
     row.forEach((cell, ci) => {
       if (cell === null || cell === undefined || cell === "") return;
+      if (typeof cell === "number") nums[ci] = (nums[ci] ?? 0) + 1;
       // 按单元格实际显示估宽：小整数不加千分位（与 numStyle 一致）；日期按“2026-11-30”的宽度
-      const text = typeof cell === "number" && dates?.has(`${colName(ci)}${ri + 1}`) ? "2026-11-30" : typeof cell === "number" && percents?.has(`${colName(ci)}${ri + 1}`) ? "100.00%" : typeof cell === "number" ? (numStyle(cell) === 5 ? String(cell) : cell.toLocaleString("en-US", { minimumFractionDigits: numStyle(cell) === 4 ? 2 : 0, maximumFractionDigits: 2 })) : String(cell);
+      const text = typeof cell === "number" && dates?.has(`${colName(ci)}${ri + 1}`) ? "2026-11-30" : typeof cell === "number" && percents?.has(`${colName(ci)}${ri + 1}`) ? "100.00%" : typeof cell === "number" ? (numStyle(cell, isMoney(rows, ri, ci)) === 5 ? String(cell) : cell.toLocaleString("en-US", { minimumFractionDigits: numStyle(cell) === 4 ? 2 : 0, maximumFractionDigits: 2 })) : String(cell);
       const w = Math.max(...text.split(/\r?\n/).map(textWidth));
       widths[ci] = Math.max(widths[ci] ?? 0, w);
     });
@@ -96,7 +99,7 @@ function colsXml(rows: SheetSpec["rows"], dates?: ReadonlySet<string>, percents?
   if (widths.length === 0) return "";
   // 稍微超过一页宽的（证据目录：名称、证明目的、备注都长，V55 真实复验打出来名称与证明目的分在两页）：先把长文字列收窄、多折几行，收到一页以内就不分页；
   // 收了也放不下的保持原宽、分页宽打印
-  const full = Array.from(widths, (w) => Math.min(60, Math.max(6, (w ?? 0) + 2)));
+  const full = Array.from(widths, (w, i) => Math.min((nums[i] ?? 0) >= 2 ? MAX_NUM_COL : 60, Math.max(6, (w ?? 0) + 2)));
   const total = full.reduce((a, b) => a + b, 0);
   const room = full.reduce((a, b) => a + Math.max(0, b - MIN_TEXT_COL), 0);
   const over = total - PRINT_WIDTH_PER_PAGE;
@@ -104,7 +107,8 @@ function colsXml(rows: SheetSpec["rows"], dates?: ReadonlySet<string>, percents?
   return `<cols>${out.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("")}</cols>`;
 }
 
-function colName(i: number): string {
+/** 第 i 列（从 0 起）的列名：0 是 A，26 是 AA。 */
+export function colName(i: number): string {
   let s = "";
   let n = i + 1;
   while (n > 0) {
@@ -142,11 +146,46 @@ export function printPagesWide(spec: SheetSpec): number {
   return Math.max(1, Math.ceil(totalWidth(spec) / PRINT_WIDTH_PER_PAGE));
 }
 
+const ROWS_ONLY = `<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>`;
+const withCols = (keep: number): string => `<pane xSplit="${keep}" ySplit="1" topLeftCell="${colName(keep)}2" activePane="bottomRight" state="frozen"/>`;
+/** 宽表冻住左边几列：第一列是序号的冻两列（序号、条款），不是的冻一列；这几列本身太宽就不冻，免得占掉半个窗口。 */
+function frozenCols(spec: SheetSpec): number {
+  if (spec.rows.length < 2) return 0;
+  return keepCols(String(spec.rows[0]?.[0] ?? ""), spec.rows[0]?.length ?? 0, colsXml(spec.rows, undefined, undefined));
+}
+function keepCols(first: string, count: number, cols: string): number {
+  if (count < 7) return 0;
+  const width = [...cols.matchAll(/width="([\d.]+)"/g)].map((m) => Number(m[1]));
+  const n = /^(?:序号|编号|No\.?|#)$/i.test(first.trim()) ? 2 : 1;
+  const wide = (k: number): number => width.slice(0, k).reduce((x, y) => x + y, 0);
+  // 测算表第一列写的是整句的情景，常有四十来个字宽：往右看时不知道是哪种情景，比占地方更糟（V57 第七轮界面评审该改 6）
+  return wide(n) <= 36 ? n : wide(1) <= 44 ? 1 : 0;
+}
+
+/** 早先做的宽表只冻了表头行：只看的时候照现在的规则补冻左边几列，存着的文件不动（V57 第六轮界面评审该改 4）。没有要补的原样返回。 */
+export function withFrozenCols(xlsx: Buffer): Buffer {
+  const files = readZipEntries(xlsx);
+  let touched = false;
+  for (const [name, bytes] of files) {
+    if (!/^xl\/worksheets\/sheet\d+\.xml$/.test(name)) continue;
+    const xml = bytes.toString("utf8");
+    if (!xml.includes(ROWS_ONLY)) continue;
+    const head = /<row\b[^>]*>(.*?)<\/row>/s.exec(xml)?.[1] ?? "";
+    const keep = keepCols(/<t[^>]*>([^<]*)<\/t>/.exec(head)?.[1] ?? "", (head.match(/<c\b/g) ?? []).length, /<cols>.*?<\/cols>/s.exec(xml)?.[0] ?? "");
+    if (keep === 0) continue;
+    files.set(name, Buffer.from(xml.replace(ROWS_ONLY, withCols(keep)), "utf8"));
+    touched = true;
+  }
+  return touched ? writeZip([...files].map(([name, data]) => ({ name, data }))) : xlsx;
+}
+
 function sheetXml(spec: SheetSpec): Buffer {
   const dates = spec.dates && spec.dates.length > 0 ? new Set(spec.dates) : undefined;
   const percents = spec.percents && spec.percents.length > 0 ? new Set(spec.percents) : undefined;
-  // 首行是表头时冻结（多于一行才冻结，单行表不冻）
-  const freeze = spec.rows.length > 1 ? `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>` : "";
+  // 首行是表头时冻结（多于一行才冻结，单行表不冻）；七列以上的宽表连同认行的前一两列一起冻住，往右看时还知道说的是哪一条
+  const keep = frozenCols(spec);
+  const pane = keep > 0 ? withCols(keep) : ROWS_ONLY;
+  const freeze = spec.rows.length > 1 ? `<sheetViews><sheetView workbookViewId="0">${pane}</sheetView></sheetViews>` : "";
   // 打印（第 35 批，文档工程审查 E-01：证据目录、问题清单打出来表头不重复、宽表被拆到几页）：缩到一页宽、高度不限
   const parts: Buffer[] = [Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>${freeze}${colsXml(spec.rows, dates, percents)}<sheetData>`, "utf8")];
@@ -155,7 +194,7 @@ function sheetXml(spec: SheetSpec): Buffer {
     row.forEach((cell, ci) => {
       if (cell === null || cell === undefined || cell === "") return;
       const ref = `${colName(ci)}${ri + 1}`;
-      const s = ri === 0 ? 1 : typeof cell === "number" ? (dates?.has(ref) ? 6 : percents?.has(ref) ? 7 : numStyle(cell)) : 2;
+      const s = ri === 0 ? 1 : typeof cell === "number" ? (dates?.has(ref) ? 6 : percents?.has(ref) ? 7 : numStyle(cell, isMoney(spec.rows, ri, ci))) : 2;
       const f = typeof cell === "number" ? spec.formulas?.[ref] : undefined;
       cells += typeof cell === "number" ? `<c r="${ref}" s="${s}">${f ? `<f>${escapeXml(f)}</f>` : ""}<v>${cell}</v></c>` : `<c r="${ref}" s="${s}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(String(cell))}</t></is></c>`;
     });

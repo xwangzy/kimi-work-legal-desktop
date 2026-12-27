@@ -2,12 +2,17 @@
  * 成果页接口（V55 B1a/B1b）：drafts.*（打开、改字、取舍、保存、整版取舍、按节看过、AI 修改任务、建议）与 requests.*（意见）。
  * 权限：看要是事项成员，写要有写权限（与其余接口同一个判断）；审计只记摘要，不写文书文字。
  */
+import { dataLevelOf } from "../egress/gate-host.ts";
+import { unplacedReviewItems } from "./reviewer-requests.ts";
+import { reopenDisposed, restoreVersion } from "./doc-reopen.ts";
+import { usedAi } from "./artifact-lineage.ts";
 import { assertAi, type AiBlock } from "./ai-block.ts";
-import { createHash } from "node:crypto";
-import { DomainError, validation } from "@zr-legal/domain";
+import { DomainError, validation, sha256Hex } from "@zr-legal/domain";
+import type { Carried } from "./card-marks.ts";
 import { ackStale, staleBasis } from "./stale-basis.ts";
 import type { Identity } from "../identity.ts";
-import { addRequest, applyOps, artOf, blockKeysOf, chooseVersion, commitDraft, commitIdleDrafts, discardDraft, draftOf, editingNow, lineageVersions, listRequests, noteViewed, pageView, parseManifest, pendingChanges, load, resolve, setRequestStatus, versionDiff, type ArtRow, type BlockOp, type PageDeps } from "./doc-page.ts";
+import { lostEdits } from "./lost-edits.ts";
+import { addRequest, applyOps, artOf, blockKeysOf, chooseVersion, commitDraft, commitIdleDrafts, discardDraft, draftOf, editingNow, isWord, lineageVersions, listRequests, requestsNow, noteViewed, pageView, parseManifest, pendingChanges, load, resolve, writingRun, setRequestStatus, changeSummary, sheetDiff, versionDiff, type ArtRow, type BlockOp } from "./doc-page.ts";
 import { dequeueEdit, enqueueEdits, stopEditRun, useSuggestion, type EditRunDeps } from "./edit-run.ts";
 import { releaseHeld, REQUEST_STATUSES, writeRecord, type RequestStatus } from "./work-records.ts";
 
@@ -22,9 +27,10 @@ export interface DocPageApiDeps {
   /** 不能用模型的原因；没有返回 null */
   aiBlock: (matterId: string) => AiBlock | null;
   audit: (id: Identity, action: string, objectId: string, detail?: string) => void;
+  /** 第一次打开助手出的修订稿：任务还没结束时在审查工作台定过的几条先照进去。返回照进去几条 */
+  carry?: (a: ArtRow, id: Identity) => Carried;
 }
 
-const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
 const revOf = (v: unknown): number => {
   if (!Number.isSafeInteger(v) || (v as number) < 0) throw validation("缺少页面修订号，请刷新后重试");
   return v as number;
@@ -32,9 +38,11 @@ const revOf = (v: unknown): number => {
 const strList = (v: unknown, max: number): string[] => (Array.isArray(v) ? [...new Set(v.map(String))].slice(0, max) : []);
 
 import { markSeen } from "./home-inbox.ts";
-import { checkLength, countText, lengthTargetOf, versionLengths } from "./text-length.ts";
+import { artifactLength, checkLength, countText, lastSeenOf, lengthTargetOf, versionLengths } from "./text-length.ts";
 
 export function createDocPageApi(d: DocPageApiDeps): Record<string, Handler> {
+  /** 显示用的姓名：登记过姓名写姓名，没有的本人写“你”、别人写“同事”，不把成员编号摆给律师看。 */
+  const who = (u: string, id: Identity): string => d.nameOf(u, id.tenantId) ?? (u === id.userId ? "你" : "同事");
   const art = (p: any, id: Identity): ArtRow => d.requireArtifact(String(p?.artifact_version_id ?? ""), id);
   const writable = (p: any, id: Identity): ArtRow => {
     const a = art(p, id);
@@ -56,7 +64,7 @@ export function createDocPageApi(d: DocPageApiDeps): Record<string, Handler> {
     if (!r) {
       // 同事在他的电脑上签发、退回的：看按事件推算的复核进度
       const f = d.depsOf(id).db.get<{ by: string | null; at: string | null; note: string | null }>(decision === "approved" ? `SELECT approved_by AS by, approved_at AS at, NULL AS note FROM artifact_review_state WHERE artifact_version_id = ?` : `SELECT returned_by AS by, returned_at AS at, return_note AS note FROM artifact_review_state WHERE artifact_version_id = ?`, [a.artifact_version_id]);
-      return f?.by && f.at ? { name: d.nameOf(f.by, id.tenantId) ?? "同事", at: f.at, note: f.note } : null;
+      return f?.by && f.at ? { name: who(f.by, id), at: f.at, note: f.note } : null;
     }
     let note: unknown = null;
     try {
@@ -64,7 +72,7 @@ export function createDocPageApi(d: DocPageApiDeps): Record<string, Handler> {
     } catch {
       // 早期记录没有这一项
     }
-    return { name: d.nameOf(r.approver_id, id.tenantId) ?? "同事", at: r.created_at, note: typeof note === "string" && note ? note : null };
+    return { name: who(r.approver_id, id), at: r.created_at, note: typeof note === "string" && note ? note : null };
   };
   const page = (a: ArtRow, id: Identity): Record<string, unknown> => {
     const deps = d.depsOf(id);
@@ -81,26 +89,38 @@ export function createDocPageApi(d: DocPageApiDeps): Record<string, Handler> {
     const baseChars = here >= 0 ? (lens[here]?.chars ?? null) : null;
     const nowChars = draft ? (v.blocks as { text: string }[]).reduce((n, b) => n + countText(b.text), 0) : baseChars;
     const draftTarget = draft?.length_target ? lengthTargetOf(JSON.parse(draft.length_target)) : null;
-    const length = draft ? { chars: nowChars, delta: nowChars === null || baseChars === null ? null : nowChars - baseChars, check: checkLength(draftTarget, nowChars, baseChars) } : here >= 0 ? (lens[here] ?? null) : null;
-    const m = deps.db.get<{ title: string; collab_scope: string; lifecycle: string | null }>(`SELECT title, collab_scope, lifecycle FROM matters WHERE matter_id = ?`, [a.matter_id]);
+    // 没有未存的改动时，和这一轮开始之前的那一版比：助手一件任务里存好几版，和他没见过的中间版比，会说“比上版多 485 字”（V56 第十轮界面评审 U2）
+    const seenBefore = draft ? {} : artifactLength(deps, a.artifact_version_id);
+    const length = seenBefore.since && seenBefore.length ? seenBefore.length : draft ? { chars: nowChars, delta: nowChars === null || baseChars === null ? null : nowChars - baseChars, check: checkLength(draftTarget, nowChars, baseChars) } : here >= 0 ? (lens[here] ?? null) : null;
+    const m = deps.db.get<{ title: string; collab_scope: string; lifecycle: string | null; confidentiality: string; consent_status: string }>(`SELECT title, collab_scope, lifecycle, confidentiality, consent_status FROM matters WHERE matter_id = ?`, [a.matter_id]);
     const ro = readOnly(a, id);
+    // 上次看到哪一版：自己存的、打开过的都算。同事退回之后又改了几版，要和那一版比，不是只和上一版比
+    const lastSeen = lastSeenOf(deps, a.matter_id, all.slice(0, Math.max(0, here)), id.userId);
+    const flow = a.status === "pending_review" ? deps.db.get<{ assignee_id: string | null; submitted_by: string | null }>(`SELECT assignee_id, submitted_by FROM artifact_review_state WHERE artifact_version_id = ?`, [a.artifact_version_id]) : undefined;
     const people = new Set<string>([...all.map((x) => x.created_by), a.created_by, ...v.editing.map((e: any) => e.user_id), ...v.requests.flatMap((r: any) => [r.raised_by, r.entered_by, r.status_by]), ...v.concurrent.map((c: any) => c.by), ...v.blocks.flatMap((b: any) => b.changes.map((c: any) => c.author_id))].filter(Boolean));
     return { ...v, filename: deps.restore ? deps.restore(a.matter_id, a.filename).text : a.filename, status: a.status, kind: a.kind, matter_id: a.matter_id, run_id: a.run_id, created_by: a.created_by, can_write: ro === null,
       // 界面用：不能改的原因、AI 不能用的原因、版本清单（落选的标“未采用”）、签发与退回
       read_only: ro,
+      last_seen_version_id: lastSeen?.artifact_version_id ?? null,
+      /** 等签发：是不是送给我签的 */
+      awaiting: a.status === "pending_review" ? { me: flow?.assignee_id === id.userId, name: flow?.assignee_id ? (who(flow.assignee_id, id)) : null } : null,
       ai_block: d.aiBlock(a.matter_id),
+      /** 任务页还列着、没有挂到文书上的意见：有它就不能说“都处理过了” */
+      review_unplaced: v.requests.some((r: any) => r.status !== "done" && r.status !== "declined") ? 0 : unplacedReviewItems(deps, a),
+      off_cloud: dataLevelOf(m?.confidentiality, m?.consent_status) === "L3b",
       matter_title: m?.title ?? "",
       team: m?.collab_scope === "team",
       closed: (m?.lifecycle ?? "active") !== "active",
       versions: all.map((x, i) => {
         const man = parseManifest({ manifest: x.manifest });
-        return { artifact_version_id: x.artifact_version_id, version: i + 1, by: x.created_by, at: x.created_at, baseline_id: x.baseline_id, status: x.status, unadopted: over.has(x.artifact_version_id), how: typeof man.saved_by === "string" ? man.saved_by : null, /** 任务里由助手写出来的（不是谁在文书页改出来的） */ ai: typeof man.saved_by !== "string" && artOf(deps, x.artifact_version_id)?.run_id != null, imported: man.draft?.imported?.filename ?? null, chars: lens[i]?.chars ?? null, delta: lens[i]?.delta ?? null, length: lens[i]?.check ?? null };
+        return { artifact_version_id: x.artifact_version_id, version: i + 1, by: x.created_by, at: x.created_at, baseline_id: x.baseline_id, status: x.status, unadopted: over.has(x.artifact_version_id), how: typeof man.saved_by === "string" ? man.saved_by : null, /** 任务里由助手写出来的（不是谁在文书页改出来的） */ ai: typeof man.saved_by !== "string" && usedAi(deps.db, x.artifact_version_id) && artOf(deps, x.artifact_version_id)?.run_id != null, imported: man.draft?.imported?.filename ?? null, chars: lens[i]?.chars ?? null, delta: lens[i]?.delta ?? null, length: lens[i]?.check ?? null };
       }),
       /** 这一稿的字数、比上一版的差、定过的篇幅 */
       length,
+      ...(seenBefore.since ? { length_since: seenBefore.since.version } : {}),
       signed: ["approved", "issued"].includes(a.status) ? decided(a, id, "approved") : null,
       returned: a.status === "draft" ? decided(a, id, "rejected") : null,
-      me: id.userId, names: Object.fromEntries([...people].map((u) => [u, d.nameOf(u, id.tenantId) ?? "同事"])) };
+      me: id.userId, names: Object.fromEntries([...people].map((u) => [u, who(u, id)])) };
   };
   /** 已签发版本要带 reopen（界面问过“继续修改”）。 */
   const opts = (p: any, id: Identity) => ({ artifactVersionId: String(p.artifact_version_id), userId: id.userId, rev: revOf(p?.rev), reopen: p?.reopen === true });
@@ -109,7 +129,9 @@ export function createDocPageApi(d: DocPageApiDeps): Record<string, Handler> {
     "drafts.open": (p, id) => {
       const a = art(p, id);
       markSeen(d.depsOf(id).db, a, id.userId);
-      return page(a, id);
+      const carried = a.kind === "revision_draft" && readOnly(a, id) === null ? d.carry?.(a, id) : undefined;
+      const lost = lostEdits(d.depsOf(id), a);
+      return { ...page(a, id), ...(lost ? { lost } : {}), ...(carried && carried.done + carried.left.length > 0 ? { carried: carried.done, carried_left: carried.left } : {}) };
     },
     /** 轮询用：只返回会变的几个数，界面见变了再整页取。 */
     "drafts.status": (p, id) => {
@@ -118,17 +140,23 @@ export function createDocPageApi(d: DocPageApiDeps): Record<string, Handler> {
       const dr = draftOf(deps, a.artifact_version_id, id.userId);
       const vs = lineageVersions(deps, a);
       const n = deps.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM work_records WHERE matter_id = ?`, [a.matter_id])!.n;
-      return { rev: dr?.rev ?? 0, running: dr?.running ? JSON.parse(dr.running) : null, latest_artifact_version_id: vs[vs.length - 1]?.artifact_version_id ?? a.artifact_version_id, records: n, editing: editingNow(deps, a, id.userId).map((e) => ({ ...e, name: d.nameOf(e.user_id, id.tenantId) ?? "同事" })) };
+      return { can_write: readOnly(a, id) === null, writing: writingRun(deps, a), rev: dr?.rev ?? 0, running: dr?.running ? JSON.parse(dr.running) : null, latest_artifact_version_id: vs[vs.length - 1]?.artifact_version_id ?? a.artifact_version_id, records: n, editing: editingNow(deps, a, id.userId).map((e) => ({ ...e, name: who(e.user_id, id) })) };
     },
     /** 看同事改了什么：只列有差别的段。缺省和上一版比。 */
     "versions.diff": (p, id) => {
       const a = art(p, id);
       const deps = d.depsOf(id);
-      const from = p?.from ? d.requireArtifact(String(p.from), id) : a.baseline_id ? d.requireArtifact(a.baseline_id, id) : null;
+      // last：这一轮开始之前的那一版（任务里助手会存好几版，只和上一版比说的是最后那一小步）；自己存的那一版和它改自的比
+      const base = p?.from === "last" ? (artifactLength(deps, a.artifact_version_id).since?.artifact_version_id ?? (parseManifest(a).saved_by ? a.baseline_id : null)) : p?.from ? String(p.from) : a.baseline_id;
+      const from = base ? d.requireArtifact(base, id) : null;
       if (!from) return { by_name: d.nameOf(a.created_by, id.tenantId), at: a.created_at, from: null, changes: [] };
       if (from.matter_id !== a.matter_id || from.lineage !== a.lineage || from.kind !== a.kind) throw validation("只能比同一份文书的两版");
       const ord = new Map(lineageVersions(deps, a).map((v, i) => [v.artifact_version_id, i + 1]));
-      return { by_name: d.nameOf(a.created_by, id.tenantId) ?? "同事", at: a.created_at, from: { artifact_version_id: from.artifact_version_id, version: ord.get(from.artifact_version_id) ?? null }, version: ord.get(a.artifact_version_id) ?? null, changes: versionDiff(deps, from, a) };
+      const sheet = /\.xlsx$/i.test(a.filename);
+      const changes = sheet ? sheetDiff(deps, from, a) : versionDiff(deps, from, a);
+      if (!changes) throw validation("这张表格读不准，比不出两版改了哪几格");
+      if (sheet) return { by_name: who(a.created_by, id), at: a.created_at, from: { artifact_version_id: from.artifact_version_id, version: ord.get(from.artifact_version_id) ?? null }, version: ord.get(a.artifact_version_id) ?? null, changes: changes.slice(0, 500), total: changes.length, asks: null };
+      return { by_name: who(a.created_by, id), at: a.created_at, from: { artifact_version_id: from.artifact_version_id, version: ord.get(from.artifact_version_id) ?? null }, version: ord.get(a.artifact_version_id) ?? null, changes, ...changeSummary(deps, from, a, changes) };
     },
 
     /** 本人改字：一次一组（通常一段）。 */
@@ -151,7 +179,7 @@ export function createDocPageApi(d: DocPageApiDeps): Record<string, Handler> {
     "drafts.resolve": (p, id) => {
       const a = writable(p, id);
       const deps = d.depsOf(id);
-      let decisions = (Array.isArray(p?.decisions) ? p.decisions : []).slice(0, 2000).map((x: any) => ({ id: String(x?.id ?? ""), action: x?.action === "accept" ? ("accept" as const) : ("reject" as const) }));
+      let decisions = (Array.isArray(p?.decisions) ? p.decisions : []).slice(0, 2000).map((x: any) => ({ id: String(x?.id ?? ""), action: x?.action === "accept" ? ("accept" as const) : ("reject" as const), ...(typeof x?.text === "string" ? { text: x.text.replace(/[\r\n]+/g, "").slice(0, 20_000) } : {}) }));
       const scope = p?.scope as { action?: string; author_id?: string; origin?: string; block?: string } | undefined;
       if (scope) {
         const pend = pendingChanges(load(deps, a, id.userId), id.userId);
@@ -161,6 +189,23 @@ export function createDocPageApi(d: DocPageApiDeps): Record<string, Handler> {
       }
       const r = deps.db.tx(() => resolve(deps, { ...opts(p, id), decisions }));
       return { rev: r.draft.rev, resolved: r.resolved, page: page(a, id) };
+    },
+
+    /** 接受、拒绝过的改回待处理（还没存成一版的）。 */
+    "drafts.reopen": (p, id) => {
+      const a = writable(p, id);
+      const deps = d.depsOf(id);
+      const items = (Array.isArray(p?.items) ? p.items : []).slice(0, 2000).map(Number).filter((n: number) => Number.isInteger(n) && n >= 0);
+      const r = deps.db.tx(() => reopenDisposed(deps, { ...opts(p, id), items }));
+      return { rev: r.draft?.rev ?? 0, reopened: r.reopened, page: page(a, id) };
+    },
+    /** 恢复成以前的某一版：照它出一个新版本，中间的都留着。 */
+    "drafts.restore": (p, id) => {
+      const a = writable(p, id);
+      const deps = d.depsOf(id);
+      const made = deps.db.tx(() => restoreVersion(deps, a.artifact_version_id, id.userId));
+      d.audit(id, "draft.restore", made.artifact_version_id, a.artifact_version_id);
+      return { artifact_version_id: made.artifact_version_id };
     },
 
     /** 编辑会话结束（离开、保存）：合成一个版本；没有改动就什么也不留。 */
@@ -175,11 +220,20 @@ export function createDocPageApi(d: DocPageApiDeps): Record<string, Handler> {
       const a = writable(p, id);
       const deps = d.depsOf(id);
       if (draftOf(deps, a.artifact_version_id, id.userId)?.running) throw new DomainError("conflict", "AI 正在改这份文书，请先停止", 409);
-      return { discarded: deps.db.tx(() => discardDraft(deps, a.artifact_version_id, id.userId)), page: page(a, id) };
+      const discarded = deps.db.tx(() => discardDraft(deps, a.artifact_version_id, id.userId));
+      // 表格、演示稿没有逐段的成果页，只收掉工作副本
+      return isWord(a) ? { discarded, page: page(a, id) } : { discarded };
     },
     /** 空闲 10 分钟的编辑会话合成版本（内核每分钟调用一次；只处理本人的）。 */
     "drafts.commit_idle": (_p, id) => {
-      const made = commitIdleDrafts(d.depsOf(id), id.userId);
+      const made = commitIdleDrafts(d.depsOf(id), id.userId, (mid) => {
+        try {
+          d.requireMatterWriter(mid, id);
+          return true;
+        } catch {
+          return false;
+        }
+      });
       for (const x of made) d.audit(id, "draft.commit", x, "idle");
       return { committed: made };
     },
@@ -204,7 +258,7 @@ export function createDocPageApi(d: DocPageApiDeps): Record<string, Handler> {
     // ── 意见 ──
     "requests.list": (p, id) => {
       const a = art(p, id);
-      return { requests: listRequests(d.depsOf(id), a) };
+      return { requests: requestsNow(d.depsOf(id), a, id.userId) };
     },
     "requests.add": (p, id) => {
       const a = writable(p, id);
@@ -216,8 +270,8 @@ export function createDocPageApi(d: DocPageApiDeps): Record<string, Handler> {
       const known = new Set([...blockKeysOf(deps, a).keys, ...load(deps, a, id.userId).keys]);
       if (blocks.some((b) => !known.has(b))) throw new DomainError("stale_change", "选中的段落已经变了，请刷新后再提意见", 409);
       const r = deps.db.tx(() => addRequest(deps, a, { userId: id.userId, blocks, text: String(p?.text ?? ""), quote: typeof p?.quote === "string" ? p.quote : null, raisedBy, category: typeof p?.category === "string" ? p.category.slice(0, 40) : null }));
-      d.audit(id, "request.add", a.artifact_version_id, sha(r.record_id));
-      return { request_id: r.subject_id, requests: listRequests(deps, a) };
+      d.audit(id, "request.add", a.artifact_version_id, sha256Hex(r.record_id));
+      return { request_id: r.subject_id, requests: requestsNow(deps, a, id.userId) };
     },
     "requests.set_status": (p, id) => {
       const a = writable(p, id);
@@ -228,7 +282,7 @@ export function createDocPageApi(d: DocPageApiDeps): Record<string, Handler> {
       const q = listRequests(deps, a).find((x) => x.request_id === rid);
       if (!q) throw new DomainError("not_found", "找不到这条意见", 404);
       deps.db.tx(() => setRequestStatus(deps, a.matter_id, rid, id.userId, status, { note: typeof p?.note === "string" ? p.note : null, artifactVersionId: a.artifact_version_id }));
-      return { requests: listRequests(deps, a) };
+      return { requests: requestsNow(deps, a, id.userId) };
     },
     /** 外部批注：导入者逐条确认后才同步给同事、才能排队让 AI 改。 */
     "requests.adopt": (p, id) => {
@@ -244,7 +298,7 @@ export function createDocPageApi(d: DocPageApiDeps): Record<string, Handler> {
           setRequestStatus(deps, a.matter_id, rid, id.userId, p?.accept === false ? "declined" : "open", { note: typeof p?.note === "string" ? p.note : null });
         }
       });
-      return { requests: listRequests(deps, a) };
+      return { requests: requestsNow(deps, a, id.userId) };
     },
     "requests.run": (p, id) => {
       const a = writable(p, id);

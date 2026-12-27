@@ -9,6 +9,8 @@
  *   交给可信界面；批准人由内核按调用来源注入（桌面渠道 = 本机已登录用户），不来自模型参数；无人作答时由宿主按有效期过期拒绝；
  * - 宿主策略的只读查询（kcall）：检索式预筛由内核按事项令牌化器与当事人词典作答。
  */
+import { answerNote, askedNote, notChecked, QUESTION_CHECK_LIMIT_MS, QUESTION_CHECK_STEP, type QuestionNotes, withNotes } from "../services/question-check.ts";
+import { saidLine } from "../services/run-answers.ts";
 import type { ZoneKeysWire } from "../ws-keys.ts";
 import { MatterKeyRing, ZoneCodec } from "@zr-legal/at-rest";
 import type { ChildProcess } from "node:child_process";
@@ -28,7 +30,7 @@ export interface KapMatterPolicy {
   basisComplete: boolean;
   fetchAllowlist: string[];
   allowedPreauthorizations: ("search_generalized" | "fetch_allowlisted" | "connector_readonly")[];
-  budget: { maxToolCalls: number; maxSubagents: number };
+  budget: { maxToolCalls: number };
   maxMode: "chat" | "manual" | "default" | "auto";
   purpose: string;
 }
@@ -61,8 +63,10 @@ export interface KapAgentOptions {
   screenSearch?: (p: { runId: string; matterId: string; query: string }) => { needsConfirmation: boolean };
   /** 运行进入或离开“等待律师”状态（审批 > 提问 > 无）；内核据此更新任务状态并通知界面。 */
   onWaiting?: (runId: string, kind: "approval" | "input" | null) => void;
+  /** 不必问律师就能退回的确认（一定会被拒的查询）：返回退给助手的话；null = 照常交给律师。 */
+  refuse?: (matterId: string, tool: string) => { feedback: string; why: string } | null;
   /** 运行选项（界面请求的模式、先出计划、预授权；内核按事项策略钳制后给出）。 */
-  runOptions?: (runId: string) => { mode?: KapMatterPolicy["maxMode"]; plan_first?: boolean; preauthorized?: KapMatterPolicy["allowedPreauthorizations"] };
+  runOptions?: (runId: string) => { mode?: KapMatterPolicy["maxMode"]; plan_first?: boolean; preauthorized?: KapMatterPolicy["allowedPreauthorizations"]; scheduled?: true };
   /**
    * 落盘加密（审计 S3 第 1 步）：按事项派生的区密钥（随每次运行下发，宿主只在内存持有）；required = 宿主没有密钥即拒绝运行（安装包形态）。
    */
@@ -97,16 +101,43 @@ export function questionAnswerLines(q: KapPendingQuestion | undefined, answers: 
     const a = answers[String(it?.id ?? "")] as { kind?: string; option_id?: unknown; option_ids?: unknown; text?: unknown } | undefined;
     if (!a || a.kind === "skipped") continue;
     const opts = Array.isArray(it.options) ? (it.options as { id?: unknown; label?: unknown }[]) : [];
-    const label = (oid: unknown) => String(opts.find((o) => o?.id === oid)?.label ?? "").replace(/\s*[（(]\s*recommended\s*[)）]\s*$/i, "").trim();
+    const label = (oid: unknown) => String(opts.find((o) => o?.id === oid)?.label ?? "").replace(/\s*[（(]\s*(?:recommended|推荐)\s*[)）]\s*$/i, "").trim();
     const ans =
       a.kind === "single" ? label(a.option_id)
       : a.kind === "multi" ? (Array.isArray(a.option_ids) ? a.option_ids.map(label).filter(Boolean).join("；") : "")
-      : a.kind === "other" ? String(a.text ?? "").trim()
+      : a.kind === "other" ? [...(Array.isArray(a.option_ids) ? a.option_ids.map(label) : []), String(a.text ?? "").trim()].filter(Boolean).join("；")
       : "";
     if (!ans) continue;
-    out.push(`问：${String(it.question ?? "").trim().slice(0, 300)}　答：${ans.slice(0, 600)}`);
+    out.push(`问：${String(it.question ?? "").trim().slice(0, 300)}${askedNote(it, a.kind === "other" && String(a.text ?? "").trim() !== "")}　答：${ans.slice(0, 600)}`);
   }
   return out;
+}
+
+/** 没答的是哪几道、问的什么：过程里要看得出跳过了哪题（V57 第六轮界面评审该改 9）；整张跳过的也列，答复里同样要写明怎么处理的（架构第十五轮 S4）。纯函数。 */
+export function skippedQuestions(q: KapPendingQuestion | undefined, answers: Record<string, unknown>): { no: number; q: string }[] {
+  const items = Array.isArray(q?.questions) ? (q.questions as { id?: unknown; question?: unknown }[]) : [];
+  return items.flatMap((it, i) => {
+    const a = answers[String(it?.id ?? "")] as { kind?: string } | undefined;
+    return !a || a.kind === "skipped" ? [{ no: i + 1, q: String(it?.question ?? "").trim().slice(0, 300) }] : [];
+  });
+}
+
+/**
+ * 律师用自己的话作答、没有选任何一项（V56，D-581）：告诉助手推荐项不算律师同意。
+ * 真实任务里律师答的是“请先判断哪些站得住，站不住的不要写进答辩状”，助手仍按推荐项把“47 分钟，未到 60 分钟”写了进去，清单还写成既定口径。
+ * 只加在交给助手的那一份上；记入账本与界面的仍是律师原话。纯函数，可单测。
+ */
+export const OWN_WORDS_NOTE = "（这是律师自己写的，没有选你列的任何一项：推荐项不算律师同意。照这段话办；它没有定下来的，写进核对清单请律师定，不要按推荐项写进对外文书。）";
+export function noteOwnWords(q: KapPendingQuestion | undefined, answers: Record<string, unknown>): Record<string, unknown> {
+  const items = Array.isArray(q?.questions) ? (q.questions as { id?: unknown; options?: unknown }[]) : [];
+  const listed = new Map(items.filter((it) => Array.isArray(it?.options) && it.options.length > 0).map((it) => [String(it.id ?? ""), it.options as { id?: unknown; label?: unknown }[]]));
+  return Object.fromEntries(Object.entries(answers).map(([id, a]) => {
+    const x = a as { kind?: string; text?: unknown; option_ids?: unknown } | null;
+    // 选了选项又补了话：引擎的作答只有一种形状，把选的那几项写在话前面
+    const picked = x?.kind === "other" && Array.isArray(x.option_ids) ? x.option_ids.flatMap((o) => (listed.get(id) ?? []).filter((y) => y?.id === o).map((y) => `“${String(y.label ?? "").replace(/\s*[（(]\s*recommended\s*[)）]\s*$/i, "").trim()}”`)) : [];
+    if (picked.length > 0) return [id, { kind: "other", text: `选${picked.join("、")}。律师补充：${String(x!.text ?? "").trim()}` }];
+    return x?.kind === "other" && listed.has(id) && String(x.text ?? "").trim() ? [id, { ...x, text: `${String(x.text).trim()}\n${OWN_WORDS_NOTE}` }] : [id, a];
+  }));
 }
 
 /**
@@ -132,6 +163,24 @@ export function withoutAdmissionPick(q: KapPendingQuestion): KapPendingQuestion 
   };
 }
 
+/**
+ * 题目没写全、或者顺带说定了别的事的，把系统补的那几句连同律师的回答一起交给助手（D-918）。跳过的题不加。
+ * 引擎的作答只有一种能带文字的形状，选项写成“选……”。纯函数，可单测。
+ */
+export function noteUntold(q: KapPendingQuestion | undefined, answers: Record<string, unknown>): Record<string, unknown> {
+  const items = Array.isArray(q?.questions) ? (q.questions as { id?: unknown; options?: unknown }[]) : [];
+  return Object.fromEntries(Object.entries(answers).map(([id, a]) => {
+    const it = items.find((x) => String(x?.id ?? "") === id);
+    const x = a as { kind?: string; text?: unknown; option_id?: unknown; option_ids?: unknown } | null;
+    const note = answerNote(it, x?.kind === "other" && String(x.text ?? "").trim() !== "");
+    if (!note || !x || x.kind === "skipped") return [id, a];
+    if (x.kind === "other") return [id, { ...x, text: `${String(x.text ?? "").trim()}\n（${note}）` }];
+    const ids = x.kind === "single" ? [x.option_id] : Array.isArray(x.option_ids) ? x.option_ids : [];
+    const picked = (Array.isArray(it?.options) ? (it.options as { id?: unknown; label?: unknown }[]) : []).filter((o) => ids.includes(o?.id)).map((o) => `“${String(o.label ?? "").replace(/\s*[（(]\s*recommended\s*[)）]\s*$/i, "")}”`);
+    return picked.length === 0 ? [id, a] : [id, { kind: "other", text: `选${picked.join("、")}。\n（${note}）` }];
+  }));
+}
+
 interface TaskState {
   taskId: string;
   runId: string;
@@ -142,8 +191,10 @@ interface TaskState {
   previewText: string;
   /** 正在生成的回复尾部（流式，内存；终态后清空）。 */
   liveText?: string | undefined;
-  /** 过程快照（K7-P：工作清单、子任务、后台任务、上下文整理、方法模板、模型重试；内存）。 */
+  /** 过程快照（K7-P：工作清单、后台任务、上下文整理、方法模板、模型重试；内存）。 */
   progress?: RunProgressView | null;
+  /** 律师最近一次回答提问、批准操作的时刻：这一步的用时从这里算起，等人的时间不算“正在思考”（第十一轮界面评审小毛病 4）。 */
+  resumedAt?: number;
   /** 最近一次收到宿主关于本任务的任何消息的时刻（第 78 批停滞兜底）。 */
   lastActivityAt?: number;
   error: string | null;
@@ -151,7 +202,12 @@ interface TaskState {
   artifacts: AgentArtifact[];
   release: (() => void) | null;
   approvals: Map<string, KapPendingApproval>;
+  /** 系统已经直接退回、宿主还没回话的确认。 */
+  refused: Set<string>;
   questions: Map<string, KapPendingQuestion>;
+  /** 还在对材料、没给律师看的提问。 */
+  checking: Map<string, string>;
+  questionNotes?: ((questions: readonly unknown[]) => Promise<ReadonlyMap<number, QuestionNotes>>) | undefined;
   waiting: "approval" | "input" | null;
   /** 事项工作区（<dataRoot>/<事项>/work）与运行开始时的快照：终态比对得出本次产物（核查 P0-1）。 */
   workDir: string;
@@ -193,6 +249,8 @@ export interface KapAgentClient extends AgentClient {
   decide(runId: string, approvalId: string, req: { decision: "approve" | "reject"; object_hash: string; nonce: string; scope: "once" | "task"; feedback?: string }, approver: { channel: string; userId: string }): Promise<void>;
   /** 律师回答提问。 */
   answer(runId: string, questionId: string, answers: Record<string, unknown>, origin: { channel: string; userId: string }, expectedStateVersion?: number): Promise<void>;
+  /** 律师在任务进行中补的一句（代号形态）：插进当前回合。助手已经收尾时抛 conflict。 */
+  say(runId: string, text: string, origin: { channel: string; userId: string }): Promise<void>;
   /** 律师在该运行中的作答（问—答，代号形态；本进程内的快路径；重启后以事项账本里 answer_lines 为准，见 executor 的 ledgerAnswers）。 */
   answered(runId: string): string[];
   /** 宿主运行的状态版本（界面作答时带回，乐观并发）。 */
@@ -218,11 +276,16 @@ export function createKapAgentClient(opts: KapAgentOptions): KapAgentClient {
   const taskByRun = new Map<string, TaskState>();
   /** 律师在各运行中的作答（问—答，代号形态；内存，最多保留 200 个运行）：独立复核核对“律师已确认”的内容（V13 第 38 批 W6）。 */
   const answeredByRun = new Map<string, string[]>();
+  const noteAnswers = (runId: string, lines: readonly string[]): void => {
+    answeredByRun.set(runId, [...(answeredByRun.get(runId) ?? []), ...lines].slice(-40));
+    if (answeredByRun.size > 200) answeredByRun.delete(answeredByRun.keys().next().value!);
+  };
   /**
    * 作答与退回意见在宿主回发“已回答 / 已决定”事件时附到该事件载荷上（answer_lines，代号形态），随时间线镜像进事项账本（第 55 批 K2）：
    * 内核重启后复核仍能从 run_events 取到律师此前的回答。键为 question_id / approval_id；宿主调用失败即撤回。
    */
   const pendingLines = new Map<string, string[]>();
+  const pendingSkips = new Map<string, { no: number; q: string }[]>();
 
   function onMessage(raw: unknown): void {
     const msg = raw as any;
@@ -285,7 +348,11 @@ export function createKapAgentClient(opts: KapAgentOptions): KapAgentClient {
     opts.onWaiting?.(task.runId, kind);
   }
 
+  /** 内核已经关了这个客户端：不再拉起宿主（正在收尾的任务可能还会来调） */
+  let closed = false;
+
   function ensureHost(): Promise<void> {
+    if (closed) return Promise.reject(Object.assign(new Error("kap-host 已关闭"), { code: "host_exited" }));
     if (child && child.connected && ready) return ready;
     ready = (async () => {
       // 随包运行时全量摘要核验通过之前不拉起（复核 B4-R15）
@@ -412,11 +479,55 @@ export function createKapAgentClient(opts: KapAgentOptions): KapAgentClient {
     });
   }
 
-  function onRunEvent(task: TaskState, e: { seq: number; type: string; payload: Record<string, any>; at: string }): void {
+  /** 系统直接退回：过程里记成系统退回，不记成律师的决定。退不回去的（宿主没应）照常交给律师。 */
+  function refused(task: TaskState, e: { type: string; payload: Record<string, any>; at: string }): boolean {
+    const p = e.payload as KapPendingApproval;
+    if (e.type === "run.approval_decided") return task.refused.delete(p.approval_id);
+    const no = e.type === "run.approval_requested" ? (opts.refuse?.(task.matterId, p.tool) ?? null) : null;
+    if (!no) return false;
+    task.refused.add(p.approval_id);
+    call("approve", { approval_id: p.approval_id, request: { decision: "reject", object_hash: p.object_hash, nonce: p.nonce, scope: "once", feedback: no.feedback }, approver: { channel: "desktop", userId: task.uid } }).catch(() => {
+      if (!task.refused.delete(p.approval_id) || (task.status !== "running" && task.status !== "starting")) return;
+      task.approvals.set(p.approval_id, p);
+      syncWaiting(task);
+    });
+    task.events.push({ seq: task.events.length + 1, type: "agent.approval_auto", payload: { approval_id: p.approval_id, tool: p.tool, reason: "lookup_blocked", why: no.why }, at: e.at });
+    return true;
+  }
+
+  /** 提问先对一遍材料再给律师看（D-918）。没核成照原样问；等的时候任务已经停了、题目已经撤了的不再放出来。 */
+  function checking(task: TaskState, e: { seq: number; type: string; payload: Record<string, any>; at: string }): boolean {
+    const id = String(e.payload?.question_id ?? "");
+    if (e.type !== "run.question") {
+      if (e.type === "run.question_answered") task.checking.delete(id);
+      return false;
+    }
+    const ask = task.questionNotes;
+    if (!ask || !Array.isArray(e.payload.questions)) return false;
+    // 正在核的同一题又来一次：等那一次核完，不放两遍
+    if (task.checking.has(id)) return true;
+    task.checking.set(id, new Date().toISOString());
+    let timer: NodeJS.Timeout | undefined;
+    // 比里面那一层晚 5 秒：里面到点还要把已经写出来的几行交上来（隐私第六轮 G2）
+    const late = new Promise<ReadonlyMap<number, QuestionNotes>>((r) => (timer = setTimeout(() => r(notChecked()), QUESTION_CHECK_LIMIT_MS + 5_000)));
+    void Promise.race([ask(e.payload.questions).catch(notChecked), late]).then((notes) => {
+      clearTimeout(timer);
+      task.lastActivityAt = Date.now();
+      if (task.checking.has(id) && (task.status === "running" || task.status === "starting")) onRunEvent(task, { ...e, at: new Date().toISOString(), payload: withNotes(e.payload as KapPendingQuestion, notes) }, true);
+      task.checking.delete(id);
+    });
+    return true;
+  }
+
+  function onRunEvent(task: TaskState, e: { seq: number; type: string; payload: Record<string, any>; at: string }, checked = false): void {
+    if (refused(task, e) || (!checked && checking(task, e))) return;
     const lineKey = e.type === "run.question_answered" ? `q:${String(e.payload?.question_id ?? "")}` : e.type === "run.approval_decided" ? `a:${String(e.payload?.approval_id ?? "")}` : null;
     const attached = lineKey ? pendingLines.get(lineKey) : undefined;
     if (lineKey && attached) pendingLines.delete(lineKey);
-    const payload = attached && attached.length > 0 ? { ...e.payload, answer_lines: attached } : e.payload;
+    const skipped = lineKey ? pendingSkips.get(lineKey) : undefined;
+    if (lineKey) pendingSkips.delete(lineKey);
+    // 整张跳过的没有作答行，跳过的题照样记（架构第十六轮 S4）
+    const payload = attached?.length || skipped?.length ? { ...e.payload, ...(attached?.length ? { answer_lines: attached } : {}), ...(skipped ? { skipped } : {}) } : e.type === "run.user_said" ? { ...e.payload, answer_lines: [saidLine(String(e.payload?.text ?? ""))] } : e.payload;
     task.events.push({ seq: task.events.length + 1, type: `agent.${e.type.replace(/^run\./, "")}`, payload, at: e.at });
     // 审批与提问（W1）：保存待决项，交给可信界面；决定与回答经内核 API 回到宿主
     switch (e.type) {
@@ -429,6 +540,7 @@ export function createKapAgentClient(opts: KapAgentOptions): KapAgentClient {
       case "run.approval_expired":
       case "run.approval_auto":
         task.approvals.delete(String(e.payload.approval_id));
+        task.resumedAt = Date.now();
         syncWaiting(task);
         return;
       case "run.question":
@@ -437,6 +549,7 @@ export function createKapAgentClient(opts: KapAgentOptions): KapAgentClient {
         return;
       case "run.question_answered":
         task.questions.delete(String(e.payload.question_id));
+        task.resumedAt = Date.now();
         syncWaiting(task);
         return;
       default:
@@ -449,7 +562,7 @@ export function createKapAgentClient(opts: KapAgentOptions): KapAgentClient {
     task.approvals.clear();
     task.questions.clear();
     syncWaiting(task);
-    // 过程快照与流式文字只在运行期间留在内存（复核 B4-B04：子任务结论摘要等不在内核进程里常驻）
+    // 过程快照与流式文字只在运行期间留在内存（复核 B4-B04：不在内核进程里常驻）
     task.progress = null;
     task.liveText = undefined;
     task.reason = (e.payload.reason as string | null) ?? null;
@@ -490,7 +603,7 @@ export function createKapAgentClient(opts: KapAgentOptions): KapAgentClient {
   }
 
   return {
-    async start(id, req) {
+    async start(id, req, hooks) {
       // 同一尝试里内核接着原会话再发起一轮（独立复核后的修改，V13 第 38 批）：任务编号另加后缀——运行令牌按任务编号吊销，
       // 上一轮结束时已吊销的编号若被沿用，这一轮的模型令牌一出生就被闸门以 token_revoked 拒绝（用例 b38-independent-review 复现）
       const taskId = `kap_${id.rid}_${id.aid}${req.task_suffix && /^[a-z0-9]{1,16}$/.test(req.task_suffix) ? `_${req.task_suffix}` : ""}`;
@@ -516,7 +629,10 @@ export function createKapAgentClient(opts: KapAgentOptions): KapAgentClient {
         artifacts: [],
         release,
         approvals: new Map(),
+        refused: new Set(),
         questions: new Map(),
+        checking: new Map(),
+        questionNotes: hooks?.questionNotes,
         waiting: null,
         workDir: join(opts.dataRoot, id.mid, "work"),
         workBefore: new Map(),
@@ -578,7 +694,8 @@ export function createKapAgentClient(opts: KapAgentOptions): KapAgentClient {
               // 第 66 批：任务所选模型（内核发起时已按云端目录核过；追问、修改轮沿用任务记录里的同一个）
               ...(req.model ? { model: req.model, ...(req.model_spec ? { model_spec: req.model_spec } : {}) } : {}),
             },
-            origin: { channel: "desktop", userId: id.uid },
+            // 定时任务按“定时”渠道走：宿主对它另有档位上限（V56，D-526）
+            origin: { channel: ro.scheduled ? "schedule" : "desktop", userId: id.uid },
             matter_policy: { ...policy, purpose: req.purpose ?? policy.purpose },
             // 运行令牌：模型 + 闸门可用的检索/抓取（闸门按用途逐次复核 scope 与活性）
             model_token: mintTaskToken(
@@ -718,6 +835,11 @@ export function createKapAgentClient(opts: KapAgentOptions): KapAgentClient {
     liveProgress(runId) {
       const t = taskByRun.get(runId);
       if (!t || (t.status !== "running" && t.status !== "starting")) return null;
+      const a = t.progress?.activity;
+      // 题目还在对材料：告诉律师在做什么，不然这一分多钟像是停住了（架构第七轮效率）
+      const [since] = t.checking.values();
+      if (t.progress && since) return { ...t.progress, activity: { phase: "tool", since, tool: QUESTION_CHECK_STEP, heartbeat_at: a?.heartbeat_at ?? null } };
+      if (a?.since && t.resumedAt && Date.parse(a.since) < t.resumedAt) return { ...t.progress!, activity: { ...a, since: new Date(t.resumedAt).toISOString() } };
       return t.progress ?? null;
     },
     liveText(runId) {
@@ -736,7 +858,7 @@ export function createKapAgentClient(opts: KapAgentOptions): KapAgentClient {
       const card = t.approvals.get(approvalId);
       // 退回计划时写的修改意见同样是律师的指示（已由内核令牌化）：与作答一并交给独立复核（V13 第 38 批）
       const fb = typeof req.feedback === "string" ? req.feedback.trim() : "";
-      const fbLine = req.decision === "reject" && fb && card?.tool === "ExitPlanMode" ? `律师退回计划时的修改意见：${fb.slice(0, 2000)}` : null;
+      const fbLine = fb && card?.tool === "ExitPlanMode" ? `${req.decision === "reject" ? "律师退回计划时的修改意见" : "律师同意计划时定下的"}：${fb.slice(0, 2000)}` : null;
       if (fbLine) pendingLines.set(`a:${approvalId}`, [fbLine]);
       try {
         await call("approve", { approval_id: approvalId, request: req, approver });
@@ -744,10 +866,7 @@ export function createKapAgentClient(opts: KapAgentOptions): KapAgentClient {
         pendingLines.delete(`a:${approvalId}`);
         throw err;
       }
-      if (fbLine) {
-        answeredByRun.set(runId, [...(answeredByRun.get(runId) ?? []), fbLine].slice(-40));
-        if (answeredByRun.size > 200) answeredByRun.delete(answeredByRun.keys().next().value!);
-      }
+      if (fbLine) noteAnswers(runId, [fbLine]);
     },
     async answer(runId, questionId, answers, origin, expectedStateVersion) {
       const t = taskByRun.get(runId);
@@ -757,16 +876,22 @@ export function createKapAgentClient(opts: KapAgentOptions): KapAgentClient {
       const asked = t.questions.get(questionId);
       const lines = questionAnswerLines(asked, answers);
       if (lines.length > 0) pendingLines.set(`q:${questionId}`, lines);
+      const skipped = skippedQuestions(asked, answers);
+      if (skipped.length > 0) pendingSkips.set(`q:${questionId}`, skipped);
       try {
-        await call("answer", { run_id: runId, request: { question_id: questionId, answers, expected_state_version: version }, origin });
+        await call("answer", { run_id: runId, request: { question_id: questionId, answers: noteUntold(asked, noteOwnWords(asked, answers)), expected_state_version: version }, origin });
       } catch (err) {
         pendingLines.delete(`q:${questionId}`);
+        pendingSkips.delete(`q:${questionId}`);
         throw err;
       }
-      if (lines.length > 0) {
-        answeredByRun.set(runId, [...(answeredByRun.get(runId) ?? []), ...lines].slice(-40));
-        if (answeredByRun.size > 200) answeredByRun.delete(answeredByRun.keys().next().value!);
-      }
+      if (lines.length > 0) noteAnswers(runId, lines);
+    },
+    async say(runId, text, origin) {
+      const t = taskByRun.get(runId);
+      if (!t || t.status !== "running") throw Object.assign(new Error("助手已经写到收尾"), { code: "conflict" });
+      await call("say", { run_id: runId, request: { text }, origin });
+      noteAnswers(runId, [saidLine(text)]);
     },
     answered(runId) {
       return [...(answeredByRun.get(runId) ?? [])];
@@ -779,6 +904,7 @@ export function createKapAgentClient(opts: KapAgentOptions): KapAgentClient {
     },
     // 等宿主真正退出再返回（复核 B4-R11）：内核关闭之后紧接着可能是安装更新，残留的宿主进程会占用安装目录；最多等 5 秒，之后强制结束
     async close() {
+      closed = true;
       const c = child;
       child = null;
       ready = null;

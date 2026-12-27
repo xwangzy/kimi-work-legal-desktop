@@ -130,6 +130,8 @@ export interface FirmGovernanceBody {
   expires_at: string;
   team: boolean;
   usage_stats: "on" | "off";
+  /** V57 共性问题反馈：只有打开时才有这一项。没有 = 关着。 */
+  improve_feedback?: string;
   retention_default_days: number | null;
   member_chain: "transition" | "required";
   risk: RiskMember[];
@@ -219,6 +221,7 @@ export function governanceProblem(x: unknown, tid: string): string | null {
   if (!Array.isArray(x.confirmations) || !x.confirmations.every(confirmedOk)) return "governance_confirmations_invalid";
   if (!Array.isArray(x.offboarded) || !x.offboarded.every((r) => isObj(r) && uidOk(r.uid) && isoOk(r.at))) return "governance_malformed";
   if (x.knowledge_approvers !== undefined && (!Array.isArray(x.knowledge_approvers) || x.knowledge_approvers.length > 500 || !x.knowledge_approvers.every((r) => isObj(r) && uidOk(r.uid) && typeof r.must === "boolean" && isoOk(r.at) && (r.ended_at === null || isoOk(r.ended_at))))) return "governance_knowledge_invalid";
+  if (x.improve_feedback !== undefined && !(typeof x.improve_feedback === "string" && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(x.improve_feedback) && Number.isFinite(Date.parse(x.improve_feedback)))) return "governance_improve_invalid";
   // 不认识的开关键放过（以后新增的开关不该让旧客户端拒收整份文件）；认识的须格式正确，且“关”必须有另一个人确认
   if (x.firm_switches !== undefined && (!isObj(x.firm_switches) || FIRM_SWITCHES.some((k) => (x.firm_switches as Record<string, unknown>)[k] !== undefined && !switchOk((x.firm_switches as Record<string, unknown>)[k])))) return "governance_switches_invalid";
   if (x.search_blocked !== undefined && (!Array.isArray(x.search_blocked) || x.search_blocked.length > 20_000 || !x.search_blocked.every((a) => typeof a === "string" && ANON_RE.test(a)))) return "governance_search_blocked_invalid";

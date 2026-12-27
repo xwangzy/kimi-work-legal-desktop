@@ -8,17 +8,17 @@
  * - 去向记录写入事项账本并上签名事件链；模型请求的用量写入计量账本（与 broker 同一请求 ID，INSERT OR IGNORE 去重）；
  * - 闸门新识别的令牌条目写回事项令牌表（按事项密钥重算校验）。
  */
-import { takeEarlyDigest, type EarlyDigest } from "./runtime-digest.ts";
+import { keepSentTexts } from "./sent-texts.ts";
+import { sha256OfFileStream, takeEarlyDigest, type EarlyDigest } from "./runtime-digest.ts";
 import { localEgressSql } from "../services/egress-origin.ts";
 import { runtimeReady } from "../executor/child-env.ts";
-import { createHash } from "node:crypto";
-import { createReadStream, mkdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { EGRESS_CONTENT_FIELDS, egressRecordEnvelopeHash } from "@zr-legal/egress";
 import type { DirectModelEndpoint, GateEgressRecord, GateUpstreams } from "@zr-legal/egress-gate";
 import { MatterTokenizer, type TokenEntry } from "@zr-legal/tokenizer";
 import { recordUsage, type RouteDef } from "@zr-legal/model-broker";
-import type { KernelDb } from "../db.ts";
+import { safeJson, type KernelDb } from "../db.ts";
 import { appendAuditEvent, type LedgerSigner } from "../ledger-signer.ts";
 import { canonicalJson, sha256B64, type SyncSignerLike } from "@zr-legal/keys";
 import { errFields, slog } from "@zr-legal/safe-log";
@@ -158,18 +158,6 @@ export function gateStartFailure(e: unknown): "closed" | "runtime_digest" | "run
   if (msg.includes("证书校验被关闭")) return "tls_relaxed";
   if (msg.includes("退出") || msg.includes("exit")) return "exited_early";
   return "other";
-}
-
-/** 可执行文件的实际路径：绝对路径原样；否则按 PATH 解析（与 child_process 的查找一致）。 */
-/** 文件的 SHA-256（流式，不阻塞事件循环；第 64 批）。读不了按 null。 */
-async function sha256OfFile(file: string): Promise<string | null> {
-  try {
-    const h = createHash("sha256");
-    for await (const chunk of createReadStream(file, { highWaterMark: 1 << 20 })) h.update(chunk as Buffer);
-    return h.digest("hex");
-  } catch {
-    return null;
-  }
 }
 
 /** 第 72 批：闸门 Node 的实际路径（内核启动时预先算摘要要用同一个文件）。 */
@@ -377,7 +365,7 @@ export class KernelGate {
   }
 
   /**
-   * 连接检测（IP 部署第 50 批；设置 → 备份与安全 → 检测连接）：闸门按与真实流量相同的钉住集与演示 CA，对各中软上游 GET /healthz，
+   * 连接检测（IP 部署第 50 批；设置 → 帮助与诊断 → 检测连接）：闸门按与真实流量相同的钉住集与演示 CA，对各中软上游 GET /healthz，
    * 不带任何凭据；闸门拉不起来时返回 gate_unavailable。
    */
   async probe(): Promise<GateProbeResult> {
@@ -446,7 +434,7 @@ export class KernelGate {
       const pre = bin ? await takeEarlyDigest(this.d.runtimeDigestEarly, bin) : null;
       const how = pre?.fresh ? "early" : pre ? "early_stale" : "hashed";
       // 第 64 批：流式计算（约 100 MB 的 Node 可执行文件）——此前同步整读整算，内核事件循环要卡住这段时间，界面的调用（含登录页）都得等
-      const digest = pre?.fresh ? pre.digest : bin ? await sha256OfFile(bin) : null;
+      const digest = pre?.fresh ? pre.digest : bin ? await sha256OfFileStream(bin) : null;
       // 摘要计算期间内核可能已在关闭：不再对账、不再拉起
       if (this.closed) throw new Error("出站闸门已关闭");
       slog.event("KERNEL_GATE_HASH", { ms: Date.now() - th, how, ok: digest === want });
@@ -501,6 +489,7 @@ export class KernelGate {
           }
         : {}),
       onRecord: (rec) => this.onRecord(rec),
+      onSentTexts: (p) => keepSentTexts(db, p),
       ...(this.d.deviceSigner ? { purposeTag: (req) => purposeTagFor({ authorize, seatToken: () => this.upstreams.model?.seatToken ?? null, signer: this.d.deviceSigner! }, req) } : {}),
       onTokens: (mid, entries) => {
         // 无事项问答的会话（qac_ 前缀）：写会话令牌表；其余写事项令牌表（内核按事项密钥重算校验）
@@ -585,8 +574,8 @@ export class KernelGate {
         if (existing) {
           // 生命周期列（结果、备注、完成标记）在签名信封之外：补全另追加一条签名审计事件（复核 S4-21），信封内的事实不改写——
           // 备注里的内容字段（检索原文、URL、裁决、载荷、模型）保持预写时的值（内容摘要据此可复算）
-          const startNote = safeNote(existing.note);
-          const endNote = { ...safeNote(String(row.note)), ...Object.fromEntries(EGRESS_CONTENT_FIELDS.filter((k) => k in startNote).map((k) => [k, startNote[k]])) };
+          const startNote = safeJson(existing.note);
+          const endNote = { ...safeJson(String(row.note)), ...Object.fromEntries(EGRESS_CONTENT_FIELDS.filter((k) => k in startNote).map((k) => [k, startNote[k]])) };
           for (const k of EGRESS_CONTENT_FIELDS) if (!(k in startNote)) delete endNote[k];
           row.note = JSON.stringify(endNote);
           db.tx(() => {
@@ -691,15 +680,6 @@ export class KernelGate {
     const h = this.handle ?? (this.starting ? await Promise.race([this.starting.catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 3000).unref())]) : null);
     this.handle = null;
     await h?.close().catch(() => {});
-  }
-}
-
-function safeNote(s: string | null): Record<string, unknown> {
-  try {
-    const v = JSON.parse(s ?? "{}") as unknown;
-    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-  } catch {
-    return {};
   }
 }
 

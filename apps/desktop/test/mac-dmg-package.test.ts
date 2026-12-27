@@ -88,7 +88,7 @@ test("electron-builder.yml：mac 段出 arm64 DMG、hardened runtime、不重签
   assert.match(block("dmg"), /^ {2}artifactName: KimiWorkLegal-\$\{version\}-\$\{arch\}\.\$\{ext\}$/m);
   const win = block("win");
   assert.match(win, /- target: nsis\n\s+arch: \[x64\]/);
-  assert.match(win, /signExts: \["!node\.exe", "!kwl-egress\.exe", "!kwl-host\.exe", "!kwl-parse\.exe"\]/);
+  assert.match(win, /signExts: \["!node\.exe", "!kwl-egress\.exe", "!kwl-host\.exe", "!kwl-parse\.exe", "!x2t\.exe"\]/);
   const ent = readFileSync(file("build/entitlements.mac.plist"), "utf8");
   const keys = [...ent.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]).sort();
   // 第 60 批：去掉 allow-unsigned-executable-memory（@electron/osx-sign 缺省只开 allow-jit；以安装包真实任务验证）

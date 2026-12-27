@@ -6,9 +6,6 @@ export type ScopeSeed = ReadonlyArray<readonly [unknown, unknown]>;
 export interface EventEnvelope {
   readonly type: string;
   readonly seq: number;
-  readonly epoch?: string;
-  readonly volatile?: boolean;
-  readonly offset?: number;
   readonly session_id?: string;
   readonly timestamp: string;
   readonly payload: unknown;
@@ -18,17 +15,35 @@ export type EmbeddedMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export interface EmbeddedServerOptions {
   readonly homeDir: string;
-  readonly hostIdentity: { productName: string; version: string; platform: string; displayName?: string; replyStyleGuide?: string };
+  readonly hostIdentity: { productName: string; version: string; platform: string; displayName?: string; replyRendering?: string };
   readonly env?: Record<string, string | undefined>;
   readonly configPath?: string;
   readonly skillDirs?: readonly string[];
   readonly agentFiles?: readonly string[];
   readonly trustedInstructionsDir?: string;
   readonly seeds?: ScopeSeed;
-  readonly eventsDir?: string;
-  /** ZP-9a：事件日志 I/O（宿主注入，例如落盘加密；缺省 node fs）。 */
-  readonly eventJournalIo?: JournalIo;
   readonly logLevel?: "fatal" | "error" | "warn" | "info" | "debug" | "trace" | "silent";
+}
+
+/** 后台任务（引擎任务登记表的当前快照；时间为毫秒）。 */
+export interface EngineTaskInfo {
+  readonly taskId: string;
+  readonly kind: "process" | "agent" | "question";
+  readonly description: string;
+  readonly status: "running" | "completed" | "failed" | "timed_out" | "killed" | "lost";
+  readonly detached?: boolean;
+  readonly startedAt: number;
+  readonly endedAt: number | null;
+}
+
+/** 会话当前状态：在引擎进程内直接读取，不经线协议。 */
+export interface EmbeddedSessionState {
+  readonly busy: boolean;
+  readonly mainTurnActive: boolean;
+  readonly pendingInteraction: "none" | "approval" | "question";
+  readonly lastTurnReason?: "completed" | "cancelled" | "failed";
+  readonly tasks: readonly EngineTaskInfo[];
+  readonly goal: { readonly status: string } | null;
 }
 
 export interface EmbeddedServer {
@@ -36,6 +51,9 @@ export interface EmbeddedServer {
   readonly listening: false;
   inject(method: EmbeddedMethod, url: string, payload?: unknown): Promise<{ statusCode: number; body: any }>;
   subscribe(sessionId: string, onEvent: (envelope: EventEnvelope) => void): Promise<() => void>;
+  sessionState(sessionId: string): Promise<EmbeddedSessionState>;
+  /** 工具服务连着没有；没连上就重连一次（V56 D-598）。 */
+  ensureToolServer(sessionId: string, name: string): Promise<{ status: string; reconnected: boolean; error?: string }>;
   registeredRoutes(): readonly string[];
   close(): Promise<void>;
 }
@@ -44,7 +62,6 @@ export function createEmbeddedServer(opts: EmbeddedServerOptions): Promise<Embed
 
 export const IHostProcessService: unknown;
 export const IHostFileSystem: unknown;
-export const IHostTerminalService: unknown;
 export const IHostEnvironment: unknown;
 export const IHostPolicyProvider: unknown;
 export const IProjectLocalConfigService: unknown;
@@ -63,13 +80,8 @@ export function configureTrustedRipgrep(path: string | undefined): void;
 export const IAtomicTomlDocumentStore: unknown;
 export const ITelemetryService: unknown;
 export const noopTelemetryService: unknown;
-
-/** ZP-9a：事件日志 I/O。 */
-export interface JournalIo {
-  appendText(filePath: string, text: string): Promise<void>;
-  readLines(filePath: string): AsyncIterable<string>;
-  remove(filePath: string): Promise<void>;
-}
+/** 引擎自带的目录遍历（按 readdir 逐层走，不跟随链接）：宿主文件系统包装层复用。 */
+export function walkDirectoryTree(fs: unknown, root: string, options: unknown, visit: unknown): Promise<{ truncated: boolean }>;
 
 // 落盘加密（审计 S3 第 1 步）：持久化存储与查询库的注入点
 export const IFileSystemStorageService: unknown;
@@ -79,5 +91,14 @@ export class StorageError extends Error {
 }
 export function toStorageIoError(error: unknown, ctx: { path: string; op: string }): StorageError;
 export class QueryStoreRebuiltError extends Error {}
-export function minidbMatch(doc: unknown, filter?: Record<string, unknown> | null): boolean;
-export function minidbGetPath(doc: unknown, path: string): unknown;
+/** 引擎查询库的过滤与取值函数（宿主内存查询库复用，语义与引擎自带实现一致）。 */
+export function queryMatch(doc: unknown, filter?: Record<string, unknown> | null): boolean;
+export function queryGetPath(doc: unknown, path: string): unknown;
+export interface GroupCursor {
+  readonly groupLatestAt: number;
+  readonly groupKey: string;
+  readonly updatedAt: number;
+  readonly id: string;
+}
+export function encodeGroupCursor(cursor: GroupCursor): string;
+export function decodeGroupCursor(raw: string): GroupCursor;

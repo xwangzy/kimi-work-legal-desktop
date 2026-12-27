@@ -1,5 +1,5 @@
 /** 成果页正文里一段的 DOM：画出增删标记、读回现在的文字、光标位置与字数互换。只在浏览器里用。 */
-import type { Piece } from "./doc-page.ts";
+import { isIssueHole, type Piece } from "./doc-page.ts";
 
 export function paint(el: HTMLElement, pieces: readonly Piece[], selected: string | null): void {
   const f = document.createDocumentFragment();
@@ -14,7 +14,7 @@ export function paint(el: HTMLElement, pieces: readonly Piece[], selected: strin
     if (p.change && p.origin !== "self") s.dataset.c = p.change;
     if (p.gone) s.dataset.gone = "1";
     if (p.locked) s.dataset.lock = "1";
-    if (p.hole) s.dataset.hole = "1";
+    if (p.hole) s.dataset.hole = isIssueHole(p.t) ? "issue" : "fill";
     if (p.locked || p.gone) s.contentEditable = "false";
     f.append(s);
   }
@@ -89,6 +89,16 @@ export function setCaret(el: HTMLElement, at: number | "end"): void {
   r.collapse(true);
   s.removeAllRanges();
   s.addRange(r);
+}
+/** 选中第几个占位：接着打字就换掉它。 */
+export function selectHole(el: HTMLElement, i: number): void {
+  const h = el.querySelectorAll("[data-hole]")[i];
+  if (!h) return setCaret(el, "end");
+  const r = document.createRange();
+  r.selectNodeContents(h);
+  const s = window.getSelection();
+  s?.removeAllRanges();
+  s?.addRange(r);
 }
 /** 这次按键会动到别人还没处理的修改。 */
 export function hitsLocked(el: HTMLElement, ranges: readonly StaticRange[]): boolean {

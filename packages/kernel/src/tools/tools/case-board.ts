@@ -4,7 +4,8 @@
  *
  * 为什么由内核画、不让助手自己拼 HTML：第 78 批对抗评测（诉讼可视化任务）里本产品只能交 Word 汇报与 Excel 附表、没有任何图表；
  * 托管 Agent 能自由写 HTML，但图里的合计、方向与时间点全凭模型心算与手抄。这里助手只交结构化数据，内核做三件事：
- * 1. 核对：日期格式与不晚于截至日、金额为非负有限数、每个节点必须写来源文件且来源是本事项的材料（逐条报错，整份不生成）；
+ * 1. 核对：日期格式与不晚于截至日、金额为非负有限数、每个节点必须写来源文件且来源是本事项的材料，
+ *    写了 quote 的须能在那份材料里逐字找到（V57 D-702；以前只查长度，却加着引号印出来）（逐条报错，整份不生成）；
  * 2. 汇总：分收、付两个方向算诉请、裁判 / 和解、已付合计，材料未显示的金额单列“未显示”件数、不按 0 计；
  * 3. 绘制：纯 HTML + 内联 SVG，零脚本、零外部资源（预览隔离框架与打印都能直接显示），一种主色 + 灰阶，A4 打印友好。
  * 文字原样转义；事项代号（令牌）保留，预览在本机还原、导出时按事项令牌表还原。
@@ -12,6 +13,7 @@
 import { DomainError } from "@zr-legal/domain";
 import type { InvokeCtx } from "../registry.ts";
 import { registerToolArtifact } from "./review.ts";
+import { buildCaseIndex, materialCaseIndex, normalizeQuoteText, quoteInMaterials } from "../../services/case-provenance.ts";
 
 export type CaseDirection = "receivable" | "payable";
 export type CaseStage = "未起诉" | "一审" | "二审" | "再审" | "仲裁" | "执行" | "调解" | "已结";
@@ -82,12 +84,28 @@ const MAX_AMOUNT = 1e12;
 
 const DATE_RE = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/;
 
-/** “YYYY-MM-DD”或“YYYY-MM”→ 当日 UTC 毫秒（只有年月的放在当月 15 日）；不合法为 null。纯函数。 */
-export function parseBoardDate(s: unknown): number | null {
+/**
+ * “YYYY-MM-DD”或“YYYY-MM”→ 起止两天的 UTC 毫秒；不合法为 null。纯函数。
+ * 只有年月的是整个月（V57 D-702）：以前放在当月 15 日画成一个点，看图的人会以为查到了是 15 日。
+ */
+export function parseBoardSpan(s: unknown): { from: number; to: number } | null {
   if (typeof s !== "string") return null;
   const m = DATE_RE.exec(s.trim());
   if (!m) return null;
-  const y = Number(m[1]), mo = Number(m[2]), d = m[3] ? Number(m[3]) : 15;
+  if (m[3] === undefined) {
+    const y = Number(m[1]), mo = Number(m[2]);
+    return mo < 1 || mo > 12 ? null : { from: Date.UTC(y, mo - 1, 1), to: Date.UTC(y, mo, 0) };
+  }
+  const t = parseBoardDate(s);
+  return t === null ? null : { from: t, to: t };
+}
+
+/** “YYYY-MM-DD”→ 当日 UTC 毫秒；只有年月或不合法的为 null。纯函数。 */
+export function parseBoardDate(s: unknown): number | null {
+  if (typeof s !== "string") return null;
+  const m = DATE_RE.exec(s.trim());
+  if (!m || m[3] === undefined) return null;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
   if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
   const t = Date.UTC(y, mo - 1, d);
   const back = new Date(t);
@@ -149,8 +167,11 @@ function outcomeOf(c: CaseBoardCase): number | null {
   return null;
 }
 
+/** 这句话是否逐字在那份材料里（material 是 materials 里的一个名字）。 */
+export type QuoteCheck = (material: string, quote: string) => boolean;
+
 /** 核对入参：返回逐条问题（空即可以生成）。纯函数。 */
-export function validateCaseBoard(p: CaseBoardInput, materials: readonly string[]): string[] {
+export function validateCaseBoard(p: CaseBoardInput, materials: readonly string[], hasQuote?: QuoteCheck): string[] {
   const problems: string[] = [];
   if (!p || typeof p !== "object") return ["参数须是对象"];
   if (!String(p.title ?? "").trim()) problems.push("title 不能为空");
@@ -168,22 +189,24 @@ export function validateCaseBoard(p: CaseBoardInput, materials: readonly string[
     for (const [k, v] of Object.entries(c?.amounts ?? {})) {
       if (v !== null && v !== undefined && !isAmount(v)) problems.push(`${at}：amounts.${k} 须是不小于 0 的数字（元）；材料没显示的不写`);
     }
-    if (c?.next_step?.date && parseBoardDate(c.next_step.date) === null) problems.push(`${at}：next_step.date 须写成 YYYY-MM-DD`);
+    if (c?.next_step?.date && parseBoardSpan(c.next_step.date) === null) problems.push(`${at}：next_step.date 须写成 YYYY-MM-DD 或 YYYY-MM`);
     const evs = Array.isArray(c?.events) ? c.events : [];
     if (evs.length === 0) problems.push(`${at}：至少写一个有材料支撑的节点（events）`);
     evs.forEach((e, j) => {
       events++;
       const where = `${at}节点 ${j + 1}`;
-      const t = parseBoardDate(e?.date);
+      const t = parseBoardSpan(e?.date);
       if (t === null) problems.push(`${where}：date 须写成 YYYY-MM-DD 或 YYYY-MM（现为“${String(e?.date ?? "")}”）`);
-      else if (asOf !== null && t > asOf) problems.push(`${where}：${e.date} 晚于截至日 ${p.as_of}；截至日之后的安排写进 next_step`);
+      else if (asOf !== null && t.from > asOf) problems.push(`${where}：${e.date} 晚于截至日 ${p.as_of}；截至日之后的安排写进 next_step`);
       if (!String(e?.event ?? "").trim()) problems.push(`${where}：event 不能为空`);
       if (e?.kind !== undefined && !EVENT_KINDS.includes(e.kind)) problems.push(`${where}：kind 须是 ${EVENT_KINDS.join("、")} 之一`);
       if (e?.amount !== undefined && e.amount !== null && !isAmount(e.amount)) problems.push(`${where}：amount 须是不小于 0 的数字（元）`);
       const doc = String(e?.source?.document ?? "").trim();
+      const found = doc ? matchMaterial(doc, materials) : null;
       if (!doc) problems.push(`${where}：source.document 必须写来源材料的文件名（没有材料支撑的节点不画）`);
-      else if (!matchMaterial(doc, materials)) problems.push(`${where}：来源“${doc.slice(0, 40)}”不是本事项的材料，照材料清单里的文件名写`);
+      else if (!found) problems.push(`${where}：来源“${doc.slice(0, 40)}”不是本事项的材料，照材料清单里的文件名写`);
       if (typeof e?.source?.quote === "string" && e.source.quote.length > 120) problems.push(`${where}：source.quote 至多 120 字`);
+      else if (found && hasQuote && typeof e?.source?.quote === "string" && e.source.quote.trim() && !hasQuote(found, e.source.quote)) problems.push(`${where}：quote“${e.source.quote.slice(0, 30)}”在《${found}》里找不到。图上会给这句话加引号：照原文逐字抄（中间略去的写“……”），抄不到的删去 quote`);
     });
   });
   if (events > MAX_EVENTS) problems.push(`节点至多 ${MAX_EVENTS} 个（现有 ${events} 个）`);
@@ -269,19 +292,22 @@ interface NumberedEvent {
   no: number;
   caseIndex: number;
   t: number;
+  /** 只知年月的，这一段的最后一天；到日的与 t 相同。 */
+  to: number;
   e: CaseBoardEvent;
 }
 
 function numberEvents(p: CaseBoardInput): NumberedEvent[] {
   const all: NumberedEvent[] = [];
-  p.cases.forEach((c, ci) => c.events.forEach((e) => all.push({ no: 0, caseIndex: ci, t: parseBoardDate(e.date)!, e })));
-  all.sort((a, b) => a.t - b.t || a.caseIndex - b.caseIndex);
+  p.cases.forEach((c, ci) => c.events.forEach((e) => ((s) => all.push({ no: 0, caseIndex: ci, t: s.from, to: s.to, e }))(parseBoardSpan(e.date)!)));
+  // 同月里到日的排在前、只知年月的排在后（不替它定先后，只求编号稳定）
+  all.sort((a, b) => a.to - b.to || b.t - a.t || a.caseIndex - b.caseIndex);
   all.forEach((x, i) => (x.no = i + 1));
   return all;
 }
 
 function caseOrder(p: CaseBoardInput): number[] {
-  const first = p.cases.map((c) => Math.min(...c.events.map((e) => parseBoardDate(e.date)!)));
+  const first = p.cases.map((c) => Math.min(...c.events.map((e) => parseBoardSpan(e.date)!.from)));
   return p.cases.map((_, i) => i).sort((a, b) => first[a]! - first[b]! || a - b);
 }
 
@@ -370,7 +396,7 @@ function timelineSvg(p: CaseBoardInput, numbered: NumberedEvent[]): string {
   const order = caseOrder(p);
   const ts = numbered.map((n) => n.t);
   const minT = Math.min(...ts);
-  const maxT = Math.max(asOf, ...ts);
+  const maxT = Math.max(asOf, ...numbered.map((n) => n.to));
   const y0 = new Date(minT).getUTCFullYear();
   const startM = new Date(minT).getUTCMonth();
   const start = Date.UTC(y0, startM, 1);
@@ -402,16 +428,19 @@ function timelineSvg(p: CaseBoardInput, numbered: NumberedEvent[]): string {
     const y = top + k * laneH + laneH / 2;
     const color = c.direction === "payable" ? PAY : INK;
     const evs = numbered.filter((n) => n.caseIndex === ci);
-    const xs = evs.map((n) => x(n.t));
+    const xs = evs.flatMap((n) => [x(n.t), x(n.to)]);
     parts.push(`<text x="${left - 10}" y="${y + 4}" text-anchor="end" font-size="13" fill="#111827">${esc(caseLabel(c))}<title>${esc(c.name)}${c.case_no ? `　${esc(c.case_no)}` : ""}</title></text>`);
     parts.push(`<line x1="${Math.min(...xs)}" y1="${y}" x2="${Math.max(...xs)}" y2="${y}" stroke="${color}" stroke-opacity="0.35" stroke-width="3"/>`);
     for (const n of evs) {
       const xx = x(n.t);
-      parts.push(`<g>${marker(n.e.kind ?? "other", xx, y, color)}<title>${esc(`${n.no}. ${n.e.date} ${n.e.event}${isAmount(n.e.amount) ? `（${fmtYuan(n.e.amount)}）` : ""}`)}</title></g>`);
+      // 只知年月的画成横跨整月的一段（跨度很长时也留 6 像素，看得见是一段而不是一个点）
+      const w = Math.max(6, x(n.to) - xx);
+      const shape = n.to === n.t ? marker(n.e.kind ?? "other", xx, y, color) : `<rect data-span="month" x="${xx}" y="${y - 4}" width="${w}" height="8" rx="4" fill="#ffffff" stroke="${color}" stroke-width="1.5" stroke-dasharray="3 2"/>`;
+      parts.push(`<g>${shape}<title>${esc(`${n.no}. ${n.e.date}${n.to === n.t ? "" : "（只知年月）"} ${n.e.event}${isAmount(n.e.amount) ? `（${fmtYuan(n.e.amount)}）` : ""}`)}</title></g>`);
     }
     // 编号标注（第 79 批 D-402）：挨得近的节点并成一个标注、一律放在泳道上方，不再上下交替——放到下方的会压住下一条泳道的编号
     // （T3 r10 盲评：2022 年附近 15/17、34/35 重叠）；靠近右缘的往里收，不出图
-    for (const cl of clusterLabels(evs.map((n) => ({ x: x(n.t), no: n.no })))) {
+    for (const cl of clusterLabels(evs.map((n) => ({ x: (x(n.t) + x(n.to)) / 2, no: n.no })))) {
       const half = labelWidth(cl.text) / 2;
       const cx = Math.min(Math.max(cl.x, left + half), W - 2 - half);
       parts.push(`<text x="${cx}" y="${y - 9}" text-anchor="middle" font-size="10" fill="${GRAY}">${cl.text}</text>`);
@@ -426,7 +455,7 @@ function timelineSvg(p: CaseBoardInput, numbered: NumberedEvent[]): string {
 
 function legendHtml(): string {
   const item = (k: EventKind) => `<span class="lg"><svg width="16" height="16" viewBox="0 0 16 16">${marker(k, 8, 8, INK)}</svg>${KIND_LABEL[k]}</span>`;
-  return `<div class="legend">${(["filing", "judgment", "settlement", "enforcement", "payment", "other"] as EventKind[]).map(item).join("")}<span class="lg"><span class="sw" style="background:${INK}"></span>我方收款</span><span class="lg"><span class="sw" style="background:${PAY}"></span>我方付款</span><span class="lg"><span class="sw dash"></span>截至日</span></div>`;
+  return `<div class="legend">${(["filing", "judgment", "settlement", "enforcement", "payment", "other"] as EventKind[]).map(item).join("")}<span class="lg"><span class="sw" style="background:${INK}"></span>我方收款</span><span class="lg"><span class="sw" style="background:${PAY}"></span>我方付款</span><span class="lg"><svg width="26" height="16" viewBox="0 0 26 16"><rect x="1" y="4" width="24" height="8" rx="4" fill="#ffffff" stroke="${INK}" stroke-width="1.5" stroke-dasharray="3 2"/></svg>只知年月</span><span class="lg"><span class="sw dash"></span>截至日</span></div>`;
 }
 
 /** 首屏卡片：未结案件一个方向的当前数（有裁判 / 和解的先看裁判 / 和解，都没有才看诉请）。 */
@@ -525,21 +554,21 @@ export function renderCaseBoard(p: CaseBoardInput, materials: readonly string[],
       const pg = String(x.e.source.page ?? "").trim().replace(/^第\s*/, "").replace(/\s*页$/, "").trim();
       const page = pg ? ` 第 ${esc(pg)} 页` : "";
       const quote = x.e.source.quote ? `<br><span class="muted">“${esc(x.e.source.quote)}”</span>` : "";
-      return `<tr><td class="num">${x.no}</td><td style="white-space:nowrap">${esc(x.e.date)}</td><td>${esc(caseLabel(c))}</td><td>${esc(x.e.event)}</td><td class="num">${isAmount(x.e.amount) ? fmtYuan(x.e.amount) : ""}</td><td class="src">《${esc(src.replace(/\.[a-z0-9]+$/i, ""))}》${page}${quote}</td></tr>`;
+      return `<tr><td class="num">${x.no}</td><td style="white-space:nowrap">${esc(x.e.date)}${x.to === x.t ? "" : `<br><span class="muted">只知年月</span>`}</td><td>${esc(caseLabel(c))}</td><td>${esc(x.e.event)}</td><td class="num">${isAmount(x.e.amount) ? fmtYuan(x.e.amount) : ""}</td><td class="src">《${esc(src.replace(/\.[a-z0-9]+$/i, ""))}》${page}${quote}</td></tr>`;
     })
     .join("");
   sections.push(`<h2>${n(k++)}、大事记与来源</h2><table><thead><tr><th>#</th><th>日期</th><th>案件</th><th>事件</th><th>金额</th><th>来源材料</th></tr></thead><tbody>${evRows}</tbody></table>`);
   const limits = (p.limits ?? []).map((s) => String(s).trim()).filter(Boolean).slice(0, 10);
   if (limits.length) sections.push(`<div class="box warn"><b>材料限制</b><ul class="pts">${limits.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></div>`);
   const head = `<div class="bar"></div><div class="kicker">${esc(AUDIENCE[p.audience ?? "internal"] ?? AUDIENCE.internal)}</div><h1>${esc(p.title)}</h1><div class="meta">${p.subject ? `${esc(p.subject)}　｜　` : ""}截至 ${esc(p.as_of)}　｜　依据材料 ${stats.documents} 份${totalMaterials ? `（本事项共 ${totalMaterials} 份）` : ""}、大事记 ${stats.events} 条　｜　制作于 ${esc(generatedOn)}</div>`;
-  const foot = `<div class="foot">图中每个节点都对应一份本事项材料，并已逐条核对出处；合计数按逐案金额计算。可视化用于辅助理解案情，事实与金额以卷宗材料为准，须经办律师审定后使用。</div>`;
+  const foot = `<div class="foot">每个节点都注明来自本事项的哪份材料；加引号的是该材料里的原话，其余是概括。合计数按逐案金额计算。可视化用于辅助理解案情，事实与金额以卷宗材料为准，须经办律师审定后使用。</div>`;
   const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>${esc(p.title)}</title><style>${STYLE}</style></head><body><div class="page">${head}${sections.join("")}${foot}</div></body></html>`;
   return { html, stats };
 }
 
 /** 入口：核对 → 生成；有问题整份不生成并逐条说明。纯函数（材料清单与日期由调用方给）。 */
-export function buildCaseBoard(p: CaseBoardInput, materials: readonly string[], generatedOn: string, totalMaterials?: number): { html: string; stats: CaseBoardStats } {
-  const problems = validateCaseBoard(p, materials);
+export function buildCaseBoard(p: CaseBoardInput, materials: readonly string[], generatedOn: string, totalMaterials?: number, hasQuote?: QuoteCheck): { html: string; stats: CaseBoardStats } {
+  const problems = validateCaseBoard(p, materials, hasQuote);
   if (problems.length) {
     throw new DomainError(
       "validation",
@@ -566,7 +595,16 @@ export function vizCaseBoardTool(ctx: InvokeCtx, p: CaseBoardInput) {
   const plain = ctx.db.all<{ filename: string }>(`SELECT DISTINCT filename FROM document_versions WHERE matter_id = ? AND quarantined_at IS NULL`, [mid]).map((r) => r.filename);
   const tok = ctx.tokens ? ctx.tokens.tokenizer(mid) : null;
   const materials = [...new Set([...plain, ...(tok ? plain.map((f) => tok.tokenize(f).text) : [])])];
-  const { html, stats } = buildCaseBoard(p, materials, localDay(), plain.length);
+  // 引文按材料的解析文字核：代号形态的文件名先换回本名；引文里的代号当通配（quoteInMaterials）
+  const plainOf = new Map<string, string>([...(tok ? plain.map((f) => [tok.tokenize(f).text, f] as const) : []), ...plain.map((f) => [f, f] as const)]);
+  const texts = materialCaseIndex(ctx.db, mid).texts;
+  const hasQuote: QuoteCheck = (material, quote) => {
+    const index = { ...buildCaseIndex([]), texts: texts.filter((t) => t.filename === (plainOf.get(material) ?? material)) };
+    const q = normalizeQuoteText(quote);
+    // quoteInMaterials 不足 8 字的段不核；短引文在这里整句核
+    return index.texts.length > 0 && (q.length < 8 ? index.texts.some((t) => t.norm.includes(q)) : quoteInMaterials(quote, index));
+  };
+  const { html, stats } = buildCaseBoard(p, materials, localDay(), plain.length, hasQuote);
   const r = ctx.blobs.put(Buffer.from(html, "utf8"), mid);
   const title = String(p.title ?? "").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "").trim().slice(0, 60) || "诉讼可视化";
   const how_to_use =

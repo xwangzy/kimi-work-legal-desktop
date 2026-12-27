@@ -129,8 +129,8 @@ test("B-4 律所模板：样式按名称对应、页眉（含徽标图片）与�
   assert.equal(readTemplate(Buffer.from("不是 zip")), null);
 });
 
-test("B-4 重新套版式只换样式、页眉页脚与页面设置：批注、修订、关系与其他部件原样保留；示例合同与清洁稿不带标记", async () => {
-  const { applyRevisionsToDocx, textToDocx } = await import("../src/index.ts");
+test("B-4 重新套版式只换样式、页眉页脚与页面设置：批注、修订、关系与其他部件原样保留；示例合同不带标记", async () => {
+  const { applyRevisionsToDocx } = await import("../src/index.ts");
   const { createHash } = await import("node:crypto");
   const d = createDocx("借款合同", [{ heading: "正文", paragraphs: ["借款人应于三日内付款。"] }]);
   const anchor = "三日内";
@@ -159,20 +159,18 @@ test("B-4 重新套版式只换样式、页眉页脚与页面设置：批注、�
   assert.equal((doc.match(/<w:sectPr\b/g) ?? []).length, 1);
   assert.equal((text(out, "word/_rels/document.xml.rels").match(/\/styles"/g) ?? []).length, 1, "样式表关系只有一条");
   assert.deepEqual(findExternalRefs(readZipEntries(out)), []);
-  // 不带标记：示例合同、清洁稿
+  // 不带标记：示例合同
   assert.equal(isHouseStyled(createDocx("示例合同", [{ heading: "", paragraphs: ["甲"] }], { mark: false })), false);
-  assert.equal(isHouseStyled(textToDocx("清洁稿")), false);
 });
 
 test("复核 R15A-07/08/10/13、R15B-09/10/11/20/21/22：派生文件去标记；模板图片改名不覆盖正文图片；模板页眉引用别的部件不用；SVG 内容类型与外取；首页页眉；模板页面设置；属性顺序；Markdown 与落款边界", async () => {
-  const { applyRevisionsToDocx, sanitizeDocx, scrubDocProps, textToDocx, templateLite, alignSignature } = await import("../src/index.ts");
+  const { sanitizeDocx, scrubDocProps, templateLite, alignSignature } = await import("../src/index.ts");
   const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
   const R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
   const d = createDocx("意见书", [{ heading: "一", paragraphs: ["正文"] }]);
   // 派生文件去标记
   assert.equal(isHouseStyled(scrubDocProps(d)), false);
   assert.equal(isHouseStyled(sanitizeDocx(d).docx), false);
-  assert.equal(isHouseStyled(textToDocx("x")), false);
   // 模板：页眉徽标叫 media/image1.png，正文里也有 media/image1.png
   const logo = Buffer.from("89504e47aaaa", "hex");
   const bodyImg = Buffer.from("89504e47bbbb", "hex");
@@ -245,4 +243,14 @@ test("复核 R15A-07/08/10/13、R15B-09/10/11/20/21/22：派生文件去标记�
   assert.doesNotMatch(lx, />落款与联系方式</);
   assert.equal((lx.match(/<w:pStyle w:val="KwlRight"\/>/g) ?? []).length, 3);
   assert.equal(alignSignature([{ kind: "p", runs: [{ text: "正文" }] }])[0]!.kind, "p");
+});
+
+test("“一页纸”的紧凑版面导出时保留：不随本所正文字号换回小四，函头照套（写稿时数出 1 页、下载成了 2 页）", () => {
+  const firm = { letterhead: { name: "示例律师事务所", lines: [] as string[] }, body: "song-xiaosi" as const, pageNumbers: true };
+  const sections = [{ heading: "一、结论", paragraphs: ["申报总额按已付款核减。"] }];
+  const one = text(restyleDocx(createDocx("一页说明", sections, { compact: true }), firm), "word/styles.xml");
+  assert.match(one, /<w:docDefaults>[\s\S]*<w:sz w:val="21"\/>[\s\S]*w:line="264"[\s\S]*<\/w:docDefaults>/);
+  const usual = text(restyleDocx(createDocx("说明", sections), firm), "word/styles.xml");
+  assert.match(usual, /<w:docDefaults>[\s\S]*<w:sz w:val="24"\/>/);
+  assert.match(text(restyleDocx(createDocx("一页说明", sections, { compact: true }), firm), "word/header1.xml"), /示例律师事务所/);
 });

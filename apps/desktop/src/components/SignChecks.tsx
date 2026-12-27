@@ -3,9 +3,11 @@
  * 论点未确认的理由、本所方法的检查项。勾选只作留痕，哪些没勾不能签由后台再核一遍。
  */
 import { useMemo, useState } from "react";
+import type { Blank } from "../api-casework.ts";
+import { BlankList } from "./BlankList.tsx";
 import { CitationClaims } from "./CitationClaims.tsx";
-import { citationChecklist, citationNeeds, citationsAllowSign, type ArtifactCitations, type CitationTicks } from "../lib/citation-review.ts";
-import { checkItemText } from "../lib/review-flow.ts";
+import { lostLine } from "../lib/office-view.ts";
+import { citationChecklist, citationNeeds, citationsAllowSign, decisionsLeft, type ArtifactCitations, type CitationTicks } from "../lib/citation-review.ts";
 
 const tidy = (t: string): string => t.replace(/\s+/g, " ").trim();
 
@@ -32,20 +34,19 @@ export function useSignChecks(data: any) {
   const internalOnly = data?.audience === "internal";
   const outlineOpen = data?.outline_unconfirmed === true;
   const outlineShort = outlineOpen && [...tidy(outlineReason)].length < 4;
-  /** 还差什么才能签（一句话）；没有就是 null。 */
-  const lack: string | null = !citationsAllowSign(cneeds, cticks)
-    ? cneeds.counts.wrong > 0
-      ? "有引用核对不通过，要先改正"
-      : cneeds.counts.supportPending > 0 || cneeds.counts.unsupported > 0
-        ? "“论断与依据”还没有逐条确认"
-        : "引用核对还没勾完"
-    : gaps > 0 && !gapsAck
-      ? "有没读到的材料，要先确认知悉"
-      : placeholders.total > 0 && !placeholdersAck
-        ? "文件里还有待补占位，要先确认知悉"
-        : outlineShort
-          ? "要写不确认论点就签发的理由"
-          : null;
+  /** 还差什么才能签，一次列全（V56 第七轮界面评审 R6：前面都清完了，底部才冒出“论断与依据还没逐条确认”）。 */
+  const ticksLeft = (cneeds.counts.cases > 0 && !cticks.cases) || (cneeds.counts.outside > 0 && !cticks.outside) || (cneeds.counts.timing > 0 && !cticks.timing) || (cneeds.unchecked && !cticks.unchecked);
+  const lacks: { text: string; id: string }[] = [
+    ...(cneeds.counts.wrong > 0 ? [{ text: `有 ${cneeds.counts.wrong} 条引用核出来不对，要先改正`, id: "review-citations" }] : []),
+    ...(cneeds.counts.unsupported > 0 ? [{ text: `${cneeds.counts.unsupported} 条引用标为不合用，改了稿子才能签`, id: "sc-claims" }] : []),
+    ...(cneeds.counts.supportPending > 0 ? [{ text: `“论断与依据”里合不合用还要你定 ${decisionsLeft(artCites?.items ?? [])} 次`, id: "sc-claims" }] : []),
+    ...(ticksLeft ? [{ text: "引用核对还没勾完", id: "review-citations" }] : []),
+    ...(gaps > 0 && !gapsAck ? [{ text: `有 ${gaps} 份材料没读到，要先确认知悉`, id: "sc-own" }] : []),
+    ...(placeholders.total > 0 && !placeholdersAck ? [{ text: `文件里还有 ${placeholders.total} 处没补完，补齐以前签了也导不出对外版：先补，或确认知悉`, id: "sc-own" }] : []),
+    ...(outlineShort ? [{ text: "论点没经你确认就产出了：回任务页确认，或写一句直接签发的理由", id: "sc-own" }] : []),
+  ];
+  if (lacks.length === 0 && !citationsAllowSign(cneeds, cticks)) lacks.push({ text: "引用核对还没做完", id: "review-citations" });
+  const lack: string | null = lacks[0]?.text ?? null;
   /** 签发留痕：人工核对的勾选只作留痕（不代表系统验证）。 */
   const checklist = (ack: boolean) => ({
     reviewed_open_items: ack,
@@ -60,20 +61,20 @@ export function useSignChecks(data: any) {
     ...(placeholders.total > 0 ? { placeholders_acknowledged: placeholdersAck, placeholders: placeholders.total } : {}),
     at: new Date().toISOString(),
   });
-  return { gapsAck, setGapsAck, placeholdersAck, setPlaceholdersAck, outlineReason, setOutlineReason, checked, setChecked, cticks, setCticks, claimsOpen, setClaimsOpen, setClaimsOverride, items, runCases, artCites, cneeds, gaps, placeholders, internalOnly, outlineOpen, lack, checklist };
+  return { lacks, gapsAck, setGapsAck, placeholdersAck, setPlaceholdersAck, outlineReason, setOutlineReason, checked, setChecked, cticks, setCticks, claimsOpen, setClaimsOpen, setClaimsOverride, items, runCases, artCites, cneeds, gaps, placeholders, internalOnly, outlineOpen, lack, checklist };
 }
 export type SignChecksState = ReturnType<typeof useSignChecks>;
 
 /** interactive = false 时只列出系统核对的结果，不给勾选（Word 稿在签发页勾选并签发）。 */
-export function SignChecks({ data, s, pending, canSign, interactive, tokenMap, onLocate, onChanged }: { data: any; s: SignChecksState; pending: boolean; canSign: boolean; interactive: boolean; tokenMap: Map<string, string | null>; onLocate?: (claim: string) => void; onChanged: () => void }) {
+export function SignChecks({ data, s, pending, refsListed, canSign, interactive, tokenMap, onLocate, onChanged, blanks }: { /** 没认出法规的“第几条”已在签发页逐处列出 */ refsListed?: boolean; data: any; /** 没补完的空逐处列出（签发页给） */ blanks?: readonly Blank[]; s: SignChecksState; pending: boolean; canSign: boolean; interactive: boolean; tokenMap: Map<string, string | null>; onLocate?: (claim: string) => void; onChanged: () => void }) {
   const { gapsAck, setGapsAck, placeholdersAck, setPlaceholdersAck, outlineReason, setOutlineReason, checked, setChecked, cticks, setCticks, claimsOpen, setClaimsOpen, setClaimsOverride, items, runCases, artCites, cneeds, gaps, placeholders, internalOnly, outlineOpen } = s;
   return (
     <>
-              <div id="review-citations" />
+              <div id="review-citations" tabIndex={-1} />
 
               {cneeds.counts.wrong > 0 && (
                 <div className="banner banner-red">
-                  这些引用核对不通过，要先改正再签发：
+                  这些引用核出来不对，要先改正再签发：
                   <ul>
                     {cneeds.wrong.slice(0, 20).map((c, i) => (
                       <li key={i}>
@@ -144,10 +145,10 @@ export function SignChecks({ data, s, pending, canSign, interactive, tokenMap, o
                 </div>
               )}
               {artCites?.checked && (artCites.items ?? []).length > 0 && (
-                <details className="pane-fold" open={claimsOpen ?? (cneeds.counts.supportPending > 0 || cneeds.counts.unsupported > 0)} onToggle={(e) => setClaimsOpen(e.currentTarget.open)}>
+                <details id="sc-claims" tabIndex={-1} className="pane-fold" open={claimsOpen ?? (cneeds.counts.supportPending > 0 || cneeds.counts.unsupported > 0)} onToggle={(e) => setClaimsOpen(e.currentTarget.open)}>
                   <summary>
                     论断与依据
-                    {cneeds.counts.supportPending > 0 ? `（${cneeds.counts.supportPending} 条待你逐条确认）` : cneeds.counts.unsupported > 0 ? `（${cneeds.counts.unsupported} 条标为不支持，须先改正）` : ""}
+                    {cneeds.counts.supportPending > 0 ? `（合不合用还要你定 ${decisionsLeft(artCites.items ?? [])} 次）` : cneeds.counts.unsupported > 0 ? `（${cneeds.counts.unsupported} 条标为不合用，须先改正）` : ""}
                   </summary>
                   <CitationClaims
                     artifactVersionId={data.artifact_version_id}
@@ -164,7 +165,7 @@ export function SignChecks({ data, s, pending, canSign, interactive, tokenMap, o
                 </details>
               )}
               {cneeds.partial > 0 && <p className="muted">另有 {cneeds.partial} 条引用只核到条号，款项没有核对（法规库没有这一条的正文）。</p>}
-              {cneeds.unrecognized > 0 && <p className="muted">文中另有 {cneeds.unrecognized} 处“第X条”系统没认出是哪部法规，请自行核对。</p>}
+              {cneeds.unrecognized > 0 && !refsListed && <p className="muted">文中另有 {lostLine(cneeds.unrecognized)}，请自己看一眼。</p>}
               {cneeds.unchecked && (
                 <div className="banner banner-orange">
                   系统读不出这份文件的文字（例如图片、扫描件、PDF），没有核对其中的引用。如果文中有法条或案号，请人工核对；没有的话勾选即可。
@@ -178,12 +179,13 @@ export function SignChecks({ data, s, pending, canSign, interactive, tokenMap, o
 
               {interactive && (
                 <>
-              <div className="section-title">你来核对</div>
+              <div className="section-title" id="sc-own" tabIndex={-1}>你来核对</div>
               {items.length > 0 ? (
                 <>
-                  <p className="muted">按本所方法的检查项逐条核对；勾选表示你已人工核对。</p>
+                  <p className="muted">这几件系统替不了你判断。看过的勾上，会写进签发记录。</p>
                   <ul className="lawyer-checks">
-                    {items.map((t, i) => (
+                    {/* 稿子里没有【待填】的，不问【待填】的事；序号照原清单，签发记录对得上 */}
+                    {items.map((t, i) => (placeholders.total === 0 && t.includes("【待填】") ? null :
                       <li key={i}>
                         <label>
                           <input
@@ -198,7 +200,7 @@ export function SignChecks({ data, s, pending, canSign, interactive, tokenMap, o
                               })
                             }
                           />
-                          {checkItemText(t)}
+                          {t}
                         </label>
                       </li>
                     ))}
@@ -215,10 +217,16 @@ export function SignChecks({ data, s, pending, canSign, interactive, tokenMap, o
                     : `本次有 ${gaps} 份材料没有读到：缺口已在文件中写明，将随文件告知客户（会写进签发记录）`}
                 </label>
               )}
+              {(blanks?.length ?? 0) > 0 && (
+                <div className="cw-row cw-row-bad" id="so-blanks">
+                  <b className="cw-row-title">还有 {blanks!.length} 处没补完。补齐以前导不出对外版；补了就是新的一版，要重新签发，最好现在就补。</b>
+                  <BlankList artifactId={data.artifact_version_id} items={blanks!} cites={data.completeness?.artifact_citations?.items ?? []} />
+                </div>
+              )}
               {placeholders.total > 0 && canSign && (
                 <label className="review-ack">
                   <input type="checkbox" checked={placeholdersAck} onChange={(e) => setPlaceholdersAck(e.target.checked)} />
-                  {`文件里还有 ${placeholders.total} 处待补占位（${placeholders.kinds.slice(0, 3).map((k) => k.text).join("、")}等）：我已知悉，发出前在 Word 里补齐（会写进签发记录）`}
+                  {`文件里还有 ${placeholders.total} 处没补完（${placeholders.kinds.slice(0, 3).map((k) => k.text).join("、")}${placeholders.kinds.length > 3 ? "等" : ""}）：我知道，补齐以前不会交出去（会写进签发记录）`}
                 </label>
               )}
               {outlineOpen && pending && (

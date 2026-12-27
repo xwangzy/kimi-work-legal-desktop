@@ -1,10 +1,13 @@
 /**
  * 材料：导入、解析、表格、事实、检索与文档页。
  */
+import { imageExt } from "@zr-legal/office";
+import { materialForEditor } from "../../services/editor-api.ts";
+import { searchMaterials } from "../../services/matter-folder.ts";
 import { DomainError, TERMINAL_RUN_STATUSES, newId, notFound, sha256Hex, validation } from "@zr-legal/domain";
 import { IS_LIBRARY_SQL } from "../../services/library.ts";
 import { PREFILL_MAX_DOCS, clipDocs, prefillMessages, prefillableFields, verifyPrefill } from "../../services/card-prefill.ts";
-import { TABLE_TEMPLATES, addColumn, cellContext, createTable, decideCell, draftFromTable, exportTable, getTable, ledgerReminderCandidates, listTables, pushCellsToFacts, removeColumn } from "../../services/review-tables.ts";
+import { TABLE_TEMPLATES, addColumn, addDocuments, cellContext, createTable, decideCell, draftFromTable, exportTable, getTable, learnTable, ledgerReminderCandidates, listTables, pushCellsToFacts, removeColumn } from "../../services/review-tables.ts";
 import { type TitleCandidate, rankTitles } from "../../services/title-search.ts";
 import { applyStructuredPatches } from "../../services/structured-patch.ts";
 import { assertAi } from "../../services/ai-block.ts";
@@ -13,22 +16,32 @@ import { basename } from "node:path";
 import { dataLevelOf } from "../../egress/gate-host.ts";
 import { decideFact, listFacts, quotePages } from "../../services/review-cards.ts";
 import { docxListLabels, extractParagraphs, sanitizeDocx } from "@zr-legal/docx-engine";
-import { factOcrFlags } from "../../services/ocr-uncertain.ts";
+import { factOcrFlags, unclearIn } from "../../services/ocr-uncertain.ts";
 import { isTeamMatter, markLocalWrite } from "../../services/review-flow.ts";
+import { checkArtifactCitations } from "../../services/artifact-citations.ts";
+import { lookupIndex } from "../../services/case-provenance.ts";
 import { localToday } from "../../services/local-date.ts";
 import { lstatSync, readFileSync } from "node:fs";
 import { markFactWrite } from "../../services/fact-sync.ts";
 import { noteFactChange } from "../../services/stale-basis.ts";
 import { ocrReady } from "../../services/parse-pipeline.ts";
 import { quarantineText, removalReachesTeam } from "../../services/material-removal.ts";
+import { NOT_PDF_NOTES, latestNotes, otherNotes, startNotes } from "../../services/pdf-notes.ts";
 import { randomUUID } from "node:crypto";
 import { restoreArtifactBytes } from "../../services/export-restore.ts";
 import { selectedModelOf } from "../../services/model-prefs.ts";
-import { sendPreview } from "../../services/send-preview.ts";
+import { assertChecked, sendPreview } from "../../services/send-preview.ts";
 import { triageMatter } from "../../services/material-triage.ts";
 import { withFileVersions } from "../../services/artifact-lineage.ts";
+import { modernize } from "../../services/modernize.ts";
 import { type Handler, MAX_BYTES, audit, docIdsOf, materialBundles, parseJson, requireArtifact, requireMatterAccess } from "../model.ts";
 import type { ApiContext } from "./context.ts";
+
+/** 每人正文搜索的轮次：新的一轮开始，旧的就停。 */
+const textTurns = new Map<string, number>();
+
+/** 任务自己的答复与复核意见：搜索里排在正式文书后面。 */
+const SIDE_KINDS: ReadonlySet<string> = new Set(["a1_agent_draft", "a1_review_note"]);
 
 export const materialsHandlers = (cx: ApiContext): Record<string, Handler> => ({
   // ─── 材料（§15.2 materials.mount/import：原件不修改；变化即新版本） ───
@@ -43,13 +56,14 @@ export const materialsHandlers = (cx: ApiContext): Record<string, Handler> => ({
       if (st.isSymbolicLink()) throw validation("符号链接不跟随：请导入真实文件本身（防越界引用）");
       bytes = readFileSync(String(p.path));
       filename = String(p.filename ?? basename(String(p.path)));
-    } else if (p?.data_base64) {
+    } else if (typeof p?.data_base64 === "string" && (p.data_base64 !== "" || p?.filename)) {
       bytes = Buffer.from(String(p.data_base64), "base64");
       filename = String(p.filename ?? "未命名");
     } else {
       throw validation("需要 path 或 data_base64");
     }
-    if (bytes.length === 0 || bytes.length > MAX_BYTES) throw validation(`文件大小非法（上限 ${MAX_BYTES}）`);
+    if (bytes.length === 0) throw validation("这个文件是空的，里面没有内容");
+    if (bytes.length > MAX_BYTES) throw validation(`这个文件太大（${Math.ceil(bytes.length / 1048576)} MB），最多 ${Math.floor(MAX_BYTES / 1048576)} MB`);
     const sha256 = sha256Hex(bytes);
     if (p?.sha256 && p.sha256 !== sha256) throw new DomainError("hash_mismatch", "内核复算 hash 与声明不符，已拒收", 422);
     // 同事项同内容不重复保存（第 66 批 K1）：本事项里已有一份内容相同、仍有效（未隔离/未移除、未被新版本取代）的导入副本，就返回那一份——
@@ -58,7 +72,7 @@ export const materialsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     if (!(typeof p?.supersedes === "string" && p.supersedes) && p?.dedupe !== false) {
       const dup = cx.db.get<{ document_version_id: string; filename: string }>(
         `SELECT dv.document_version_id, dv.filename FROM document_versions dv
-          WHERE dv.matter_id = ? AND dv.sha256 = ? AND dv.storage_mode = 'import' AND dv.quarantined_at IS NULL
+          WHERE dv.matter_id = ? AND ? IN (dv.sha256, dv.origin_sha256) AND dv.storage_mode = 'import' AND dv.quarantined_at IS NULL
             AND NOT EXISTS (SELECT 1 FROM document_versions n WHERE n.supersedes = dv.document_version_id)
           ORDER BY dv.created_at ASC, dv.rowid ASC LIMIT 1`,
         [matter.matter_id, sha256],
@@ -94,21 +108,28 @@ export const materialsHandlers = (cx: ApiContext): Record<string, Handler> => ({
       if (!prev) throw new DomainError("conflict", "要替换的那一版材料不在本事项里，或已经有更新的版本：请刷新后再保存", 409);
       supersedes = prev.document_version_id;
     }
+    // 旧格式先转成能读、能改的新格式（V57 D-698）
+    const modern = await modernize(cx.deps.documentEngine, filename, bytes);
+    // “合同.doc”与“合同.docx”两份都在时，转出来的那份写明来历，不让两份同名
+    if (modern && cx.db.get(`SELECT 1 AS x FROM document_versions WHERE matter_id = ? AND filename = ? AND quarantined_at IS NULL AND COALESCE(origin_name, '') <> ? LIMIT 1`, [matter.matter_id, modern.filename, filename]))
+      modern.filename = modern.filename.replace(/\.(\w+)$/, `（原 .${modern.origin.ext}）.$1`);
+    const kept = modern?.bytes ?? bytes;
     const result = await cx.insertDocumentWithParse({
       matterId: matter.matter_id,
       tenantId: id.tenantId,
-      filename,
-      bytes,
-      mime: String(p?.mime ?? "application/octet-stream"),
+      filename: modern?.filename ?? filename,
+      bytes: kept,
+      mime: modern?.mime ?? String(p?.mime ?? "application/octet-stream"),
       storageMode: "import",
-      storageUri: () => cx.blobs.put(bytes, matter.matter_id).storage_uri,
-      sha256,
+      storageUri: () => cx.blobs.put(kept, matter.matter_id).storage_uri,
+      sha256: modern ? sha256Hex(kept) : sha256,
+      ...(modern ? { origin: { filename: modern.origin.filename, ext: modern.origin.ext, sha256 } } : {}),
       uploadedBy: id.userId,
       identity: id,
       supersedes,
     });
     audit(cx.db, id, "materials.import", "document", result.document_version_id, sha256, cx.keyctx);
-    return { ...result, sha256, note: "导入副本进入内容寻址块（不可变）；纠错请上传新版本" };
+    return { ...result, sha256, ...(modern ? { filename: modern.filename, converted_from: modern.origin.ext } : {}), note: modern ? `原文件是 .${modern.origin.ext}，已转成《${modern.filename}》，你电脑上的原文件没有动` : "导入副本进入内容寻址块（不可变）；纠错请上传新版本" };
   },
   /**
    * 把本事项的 Word 成果作为新材料（V14 第 39 批：多轮修订）。V13 W7 真实走查：律师要在第一轮修订稿上接着改第二轮，
@@ -163,7 +184,7 @@ export const materialsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     requireMatterAccess(cx.db, doc.matter_id, id);
     cx.requireMatterWriter(cx.db, doc.matter_id, id);
     const role = p?.role ?? null;
-    if (role !== null && role !== "ours" && role !== "theirs" && role !== "reference") throw validation("用途须为 ours / theirs / reference 或 null");
+    if (role !== null && role !== "ours" && role !== "theirs" && role !== "reference" && role !== "internal") throw validation("用途须为 ours / theirs / reference / internal 或 null");
     // 第 74 批（F-5）：团队共享事项里改用途随同步给同事（较新者为准）；清除记为空用途的一行（同事那边也清掉）。个人事项照旧
     if (isTeamMatter(cx.db, doc.matter_id)) {
       cx.db.run(
@@ -374,6 +395,8 @@ export const materialsHandlers = (cx: ApiContext): Record<string, Handler> => ({
       }))
       .filter((d) => d.text.trim().length > 0);
     if (docs.length === 0) throw validation("勾选的材料里没有读得出的文字（扫描件请等识别完成）：没有预填");
+    const ids = chosen.map((d) => d.document_version_id);
+    assertChecked(cx.db, cx.tokens, matter.matter_id, ids, "才能预填");
     const clip = clipDocs(docs);
     const prefillId = `pfl_${randomUUID().replace(/-/g, "")}`;
     const at = new Date().toISOString();
@@ -477,7 +500,7 @@ export const materialsHandlers = (cx: ApiContext): Record<string, Handler> => ({
       page_count: parsed.pageCount,
       pages_with_issues: low.length,
       marking_notice: reparseNotice,
-      note: `已生成新解析版本（原件未修改，hash 一致；旧解析版本保留）。${ocrReady({ ocrModelPaths: cx.ocrModelPaths, mockOcr: cx.parseMock }) ? "" : "本机 OCR 未就绪：扫描/图片页按 unreadable 标记，未伪造文本。"}`,
+      note: `已生成新解析版本（原件未修改，hash 一致；旧解析版本保留）。${ocrReady({ ocrModelPaths: cx.ocrModelPaths }) ? "" : "本机 OCR 未就绪：扫描/图片页按 unreadable 标记，未伪造文本。"}`,
     };
   },
   /** 材料全文（审查工作台左栏，按段落；DOCX 取段落文本，其他取最新解析文本）。原文只给可信界面。 */
@@ -505,7 +528,37 @@ export const materialsHandlers = (cx: ApiContext): Record<string, Handler> => ({
       );
       paragraphs = (t?.content ?? "").split(/\n/);
     }
-    return { filename: doc.filename, paragraphs: paragraphs.slice(0, 20_000) };
+    return { filename: doc.filename, paragraphs: paragraphs.slice(0, 20_000), unclear: unclearIn(cx.db, docId) };
+  },
+  /** 图片材料的原图（V57）：只给界面看；Word、PDF 等走编辑器。 */
+  "materials.image": (p, id) => {
+    const row = cx.db.get<any>(`SELECT * FROM document_versions WHERE document_version_id = ? AND tenant_id = ?`, [String(p?.document_version_id ?? ""), id.tenantId]);
+    if (row) requireMatterAccess(cx.db, row.matter_id, id);
+    const m = materialForEditor(row, () => cx.blobs.read(String(row.storage_uri)), () => quarantineText(row.quarantine_reason).preview);
+    const kind = imageExt(m.bytes);
+    if (kind !== "png" && kind !== "jpg") throw new DomainError("unsupported_file", "这份材料不是能直接显示的图片", 422);
+    return { mime: kind === "png" ? "image/png" : "image/jpeg", data_base64: m.bytes.toString("base64") };
+  },
+  /** 在 PDF 材料上批注（V57 D-1041）：原件不动，另存的批注稿有就接着写，没有就从原件开一份。 */
+  "materials.annotate": (p, id) => {
+    const row = cx.db.get<any>(`SELECT * FROM document_versions WHERE document_version_id = ? AND tenant_id = ?`, [String(p?.document_version_id ?? ""), id.tenantId]);
+    if (row) requireMatterAccess(cx.db, row.matter_id, id);
+    const m = materialForEditor(row, () => cx.blobs.read(String(row.storage_uri)), () => quarantineText(row.quarantine_reason).preview);
+    const had = latestNotes(cx.db, row.document_version_id);
+    if (had) {
+      const others = otherNotes(cx.db, row.document_version_id).map((x) => ({ artifact_version_id: x.artifact_version_id, mine: x.created_by === id.userId, by_name: x.created_by === id.userId ? null : cx.personNameOf(x.created_by, id.tenantId), created_at: x.created_at }));
+      return { artifact_version_id: had.artifact_version_id, others };
+    }
+    cx.requireMatterWriter(cx.db, row.matter_id, id, { action: "add" });
+    const made = startNotes({ db: cx.db, blobs: cx.blobs }, row, m.bytes, id.userId);
+    audit(cx.db, id, "materials.annotate", "artifact", made, row.sha256, cx.keyctx);
+    return { artifact_version_id: made, others: [] };
+  },
+  /** 核对一份材料里的引用（V56）：对方的诉状、合同也能核；本机法规库比对，不用 AI、不联网。 */
+  "materials.citations": async (p, id) => {
+    const r = (await cx.api["materials.text"]!(p, id)) as { filename: string; paragraphs: string[] };
+    const m = cx.db.get<{ matter_id: string; event_date: string | null; region: string | null }>(`SELECT m.matter_id, m.event_date, m.region FROM matters m JOIN document_versions d ON d.matter_id = m.matter_id WHERE d.document_version_id = ?`, [String(p.document_version_id)]);
+    return { filename: r.filename, citations: checkArtifactCitations(cx.lawdb, "material.md", Buffer.from(r.paragraphs.join("\n"), "utf8"), localToday(), { event_date: m?.event_date ?? null, region: m?.region ?? null }, m ? lookupIndex(cx.db, m.matter_id) : undefined) };
   },
   /**
    * 全局搜索（Z3 §8.2 #31；余项续复核 RC-A-05、RC-B-06/07）：在本人能看到的全部事项、任务与交付件里按标题找，
@@ -539,7 +592,7 @@ export const materialsHandlers = (cx: ApiContext): Record<string, Handler> => ({
       `SELECT a.artifact_version_id, a.matter_id, a.kind, a.version, a.audience, a.filename, a.storage_uri, a.created_at
          FROM artifact_versions a JOIN open_matter_members mm ON mm.matter_id = a.matter_id AND mm.user_id = ? AND mm.removed_at IS NULL
          JOIN matters m ON m.matter_id = a.matter_id
-        WHERE m.tenant_id = ? AND m.status = 'active' AND m.lifecycle <> 'purged' ORDER BY a.created_at DESC LIMIT ?`,
+        WHERE m.tenant_id = ? AND a.${NOT_PDF_NOTES} AND m.status = 'active' AND m.lifecycle <> 'purged' ORDER BY a.created_at DESC LIMIT ?`,
       [id.userId, id.tenantId, ART_CAP + 1],
     );
     // 材料（第 49 批）：只认每份材料的最新版本（没有被后来的版本取代），按文件名与案卷文件夹里的相对位置找；只在本机内存里匹配
@@ -555,24 +608,46 @@ export const materialsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     );
     // “第 n 版”按同一份文件（v9.4 第 25 批）：每个事项算一次
     const fileVer = new Map<string, number>();
+    // 同一份文件只列最新一版：搜“答辩状”先看到能用的那份，旧版在稿子页里翻（V56 第五轮界面评审）
+    const oldVer = new Set<string>();
     const byMatter = new Map<string, typeof arts>();
     for (const a of arts.slice(0, ART_CAP)) byMatter.set(a.matter_id, [...(byMatter.get(a.matter_id) ?? []), a]);
-    for (const [mid, list] of byMatter) for (const r of withFileVersions(cx.db, mid, list)) fileVer.set(r.artifact_version_id, r.version);
+    for (const [mid, list] of byMatter) for (const r of withFileVersions(cx.db, mid, list)) {
+      fileVer.set(r.artifact_version_id, r.version);
+      if (!r.is_latest) oldVer.add(r.artifact_version_id);
+    }
+    // 追问和最初那次是一件事：搜出来只列一条，点开是最近那一轮，名字是最初那句话；中间说过的话照样搜得到
+    const snapOf = new Map(runs.slice(0, RUN_CAP).map((r) => [r.run_id, parseJson<any>(r.input_snapshot, {})]));
+    const rootOf = (id: string): string => {
+      const seen = new Set<string>();
+      for (let at = id; ; ) {
+        const prev = snapOf.get(at)?.followup_of;
+        if (typeof prev !== "string" || !snapOf.has(prev) || seen.has(at)) return at;
+        seen.add(at);
+        at = prev;
+      }
+    };
+    const said = new Map<string, string[]>();
+    for (const [id, s] of snapOf) said.set(rootOf(id), [...(said.get(rootOf(id)) ?? []), String(s?.goal ?? "").replace(/\s+/g, " ").trim()]);
+    const shown = new Set<string>();
     const cands: TitleCandidate[] = [
       ...matters.map((m) => ({ kind: "matter" as const, title: m.title, sub: [m.client_name, m.counterparty].filter(Boolean).join(" / "), at: m.last_at ?? m.created_at, ref: { matter_id: m.matter_id } })),
-      ...runs.slice(0, RUN_CAP).map((r) => {
-        const snap = parseJson<any>(r.input_snapshot, {});
+      ...runs.slice(0, RUN_CAP).flatMap((r) => {
+        const root = rootOf(r.run_id);
+        if (shown.has(root)) return [];
+        shown.add(root);
+        const snap = snapOf.get(root);
         const skill = typeof snap?.skill === "string" ? snap.skill : null;
         const label = (skill ? labels[`skill:${skill}`] : undefined) ?? labels[`scenario:${r.scenario}`] ?? "";
         const goal = String(snap?.goal ?? "").replace(/\s+/g, " ").trim();
         const named = typeof snap?.title === "string" ? snap.title : "";
-        return { kind: "run" as const, title: named || goal || label || "任务", sub: titleOf.get(r.matter_id) ?? "", extra: named ? `${label} ${goal}` : label, at: r.updated_at, ref: { run_id: r.run_id, matter_id: r.matter_id, scenario: r.scenario, skill, goal, title: named || null } };
+        return [{ kind: "run" as const, title: named || goal || label || "任务", sub: titleOf.get(r.matter_id) ?? "", extra: [label, ...(said.get(root) ?? []).filter((g) => named || g !== goal)].join(" "), at: r.updated_at, ref: { run_id: r.run_id, matter_id: r.matter_id, scenario: r.scenario, skill, goal, title: named || null } }];
       }),
-      ...arts.slice(0, ART_CAP).map((a0) => {
+      ...arts.slice(0, ART_CAP).filter((a) => !oldVer.has(a.artifact_version_id)).map((a0) => {
         const a = { ...a0, version: fileVer.get(a0.artifact_version_id) ?? a0.version };
         const title = cx.artifactTitle(a.artifact_version_id, a.filename, a.storage_uri);
         const label = labels[`kind:${a.kind}`] ?? "";
-        return { kind: "deliverable" as const, title: title ?? (label || a.filename), sub: titleOf.get(a.matter_id) ?? "", extra: `${label} ${a.filename}`, at: a.created_at, ref: { artifact_version_id: a.artifact_version_id, matter_id: a.matter_id, kind: a.kind, version: a.version, filename: a.filename, title } };
+        return { kind: "deliverable" as const, ...(SIDE_KINDS.has(a.kind) ? { side: true } : {}), title: title ?? (label || a.filename), sub: titleOf.get(a.matter_id) ?? "", extra: `${label} ${a.filename}`, at: a.created_at, ref: { artifact_version_id: a.artifact_version_id, matter_id: a.matter_id, kind: a.kind, version: a.version, filename: a.filename, title } };
       }),
       ...mats.slice(0, MAT_CAP).map((d) => ({ kind: "material" as const, title: d.filename, sub: titleOf.get(d.matter_id) ?? "", extra: d.rel_path ?? "", at: d.created_at, ref: { document_version_id: d.document_version_id, matter_id: d.matter_id, filename: d.filename, rel_path: d.rel_path } })),
     ];
@@ -608,6 +683,48 @@ export const materialsHandlers = (cx: ApiContext): Record<string, Handler> => ({
       truncated: { runs: runs.length > RUN_CAP, deliverables: arts.length > ART_CAP, materials: mats.length > MAT_CAP },
     };
   },
+  /**
+   * 全局搜索的材料正文（V56 产品评审 P2-17、D-527）：搜“验收”“860,000”在材料里的，按最近办过的事项逐个找。
+   * 正文可能有几千万字，和标题分开取：标题先出来，正文每找完一个事项让一次主线程，律师接着输入了就丢下旧的一轮。
+   * 文件名已命中的由界面去重；只在本机、不外发；片段里的代号还原后返回，与标题搜索记在同一条“还原”记录里。
+   */
+  "search.material_texts": async (p, id) => {
+    const q = String(p?.q ?? "").slice(0, 100);
+    const turn = (textTurns.get(id.userId) ?? 0) + 1;
+    textTurns.set(id.userId, turn);
+    if (!q.trim()) return { hits: [], more: false };
+    const TEXT_MATTERS = 200;
+    const matters = cx.db.all<{ matter_id: string; title: string }>(
+      `SELECT m.matter_id, m.title FROM matters m JOIN open_matter_members mm ON mm.matter_id = m.matter_id AND mm.user_id = ? AND mm.removed_at IS NULL
+        WHERE m.tenant_id = ? AND m.status = 'active' AND m.lifecycle <> 'purged' AND NOT ${IS_LIBRARY_SQL}
+        ORDER BY COALESCE((SELECT MAX(r.updated_at) FROM runs r WHERE r.matter_id = m.matter_id), m.created_at) DESC LIMIT ?`,
+      [id.userId, id.tenantId, TEXT_MATTERS + 1],
+    );
+    const found: { document_version_id: string; matter_id: string; matter_title: string; filename: string; rel_path: string | null; snippet: string; hits: number }[] = [];
+    for (const m of matters.slice(0, TEXT_MATTERS)) {
+      await new Promise((r) => setImmediate(r));
+      if (textTurns.get(id.userId) !== turn) return { hits: [], more: false, superseded: true };
+      for (const h of searchMaterials(cx.db, m.matter_id, q).hits) {
+        if (h.hits === 0 || !h.snippet || h.name_match) continue;
+        found.push({ document_version_id: h.document_version_id, matter_id: m.matter_id, matter_title: m.title, filename: h.filename, rel_path: h.rel_path, snippet: h.snippet, hits: h.hits });
+      }
+    }
+    found.sort((a, b) => b.hits - a.hits);
+    let restored = 0;
+    const touched = new Set<string>();
+    const hits = found.slice(0, 6).map((h) => {
+      const sn = cx.tokens && h.snippet.includes("〔") ? cx.tokens.restore(h.matter_id, h.snippet) : { text: h.snippet, restored: 0 };
+      if (sn.restored) (restored += sn.restored), touched.add(h.matter_id);
+      return { ...h, snippet: sn.text };
+    });
+    if (restored > 0) {
+      const w = cx.searchRestoreWindow(id);
+      w.calls += 1;
+      w.restored += restored;
+      for (const m of touched) w.matters.add(m);
+    }
+    return { hits, more: found.length > 6 || matters.length > TEXT_MATTERS };
+  },
   // 表格审阅（v9.4 第 19 批 C-01）：律师建表、逐格核；Agent 经 table.get / table.fill 填；文字为令牌形态，界面还原显示
   "tables.templates": () => ({ templates: TABLE_TEMPLATES }),
   "tables.list": (p, id) => {
@@ -633,6 +750,7 @@ export const materialsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     cx.requireMatterWriter(cx.db, matter.matter_id, id);
     const cell = decideCell(cx.db, matter.matter_id, id.userId, { table_id: p?.table_id, cell_id: p?.cell_id, document_version_id: p?.document_version_id, column: p?.column, decision: p?.decision, value: p?.value, expected_updated_at: p?.expected_updated_at });
     // 审计只记格子号与决定（不记值）
+    if (cell.state === "edited") learnTable(cx, matter.matter_id, String(p?.table_id ?? "")); // 改完的整张表连着列头认一遍（隐私第八轮 N1）
     audit(cx.db, id, "review_cell.decided", "review_cell", cell.cell_id, sha256Hex(JSON.stringify({ state: cell.state })), cx.keyctx);
     return { cell };
   },
@@ -650,6 +768,13 @@ export const materialsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     cx.requireMatterWriter(cx.db, matter.matter_id, id);
     const table = addColumn(cx.db, matter.matter_id, String(p?.table_id ?? ""), { label: p?.label, hint: p?.hint, format: p?.format, options: p?.options, when: p?.when });
     audit(cx.db, id, "review_table.column_added", "review_table", table.table_id, sha256Hex(JSON.stringify({ columns: table.columns.length })), cx.keyctx);
+    return { table };
+  },
+  "tables.add_documents": (p, id) => {
+    const matter = requireMatterAccess(cx.db, String(p?.matter_id ?? ""), id);
+    cx.requireMatterWriter(cx.db, matter.matter_id, id);
+    const table = addDocuments(cx.db, matter.matter_id, String(p?.table_id ?? ""), p?.document_version_ids);
+    audit(cx.db, id, "review_table.documents_added", "review_table", table.table_id, sha256Hex(JSON.stringify({ docs: table.document_version_ids })), cx.keyctx);
     return { table };
   },
   "tables.remove_column": (p, id) => {

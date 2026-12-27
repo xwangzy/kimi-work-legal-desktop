@@ -99,6 +99,8 @@ export interface MergeInput {
   currentToBase?: (number | null)[] | undefined;
   /** 没有指认的作者一律算谁 */
   author: string;
+  /** 取舍的人在文书里的名字：“我来写”的那一段是他写的，不是对方改的 */
+  writer?: string | undefined;
   /** 文件里的作者名 → 产品里的名字 */
   authors?: ReadonlyMap<string, string> | undefined;
   /** 作者名可信、不换（两版都在产品里登记过）；缺省一律按指认的换 */
@@ -634,8 +636,10 @@ export function applyImport(i: MergeInput, choices: ReadonlyMap<string, Conflict
       const text = choice.text.replace(/[\r\n]+/g, "");
       if (text.length > 20_000) throw new DomainError("validation", "一段文字太长了（上限 2 万字）", 422);
       const look: LookItem = { id: "", kind: "manual", block: c.block, where: "两边都改过的一段写不进去", before: clip(c.mine ?? ""), after: clip(text), todo: true };
-      if (s.block === null) steps.push({ at: s.after ?? 0, kind: "insert", lines: [text], author: c.author, look });
-      else steps.push(text ? { at: s.block, kind: "edit", lines: [text], author: c.author, look } : { at: s.block, kind: "delete", lines: [], author: c.author, look });
+      // 只记写字的人；对方那一版原样留在版本列表里，随时能比
+      const author = i.writer ?? c.author;
+      if (s.block === null) steps.push({ at: s.after ?? 0, kind: "insert", lines: [text], author, look });
+      else steps.push(text ? { at: s.block, kind: "edit", lines: [text], author, look } : { at: s.block, kind: "delete", lines: [], author, look });
     }
   }
   // 从后往前写；同一位置先插后改，前面段落的位置不变

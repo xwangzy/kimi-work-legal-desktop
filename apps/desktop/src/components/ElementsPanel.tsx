@@ -3,11 +3,14 @@
  * 清单来自案件类型，内容有没有律师审定照实写。状态只有五种短词，不写“已证明”，不写胜负。
  */
 import { aiStopped } from "../lib/ai-block.ts";
-import { useEffect, useState } from "react";
-import { analysis, type Burden, type DeskIssue, type ElementRow, type ElementState, type NextStep } from "../api-analysis.ts";
+import { dateWrong } from "../lib/date-input.ts";
+import { Fragment, useEffect, useState } from "react";
+import { analysis, type Burden, type DeskIssue, type ElementCite, type ElementRow, type ElementState, type NextStep, type ProofElement, type ProofFact, type ProofMap, type ProofSource } from "../api-analysis.ts";
 import { casework } from "../api-casework.ts";
-import { BURDEN_LABEL, byFocus, elementCount, elementTone, issueTag, packNote, sortIssues, STATE_HINT } from "../lib/analysis-page.ts";
+import { BURDEN_LABEL, byFocus, caseTypeHint, elementCount, elementTone, issueBrief, issueTag, packNote, placeOf, sortIssues, STATE_HINT } from "../lib/analysis-page.ts";
 import { CHOICE_TEXT } from "../lib/issues-page.ts";
+import { CaseChart } from "./CaseChart.tsx";
+import { DateField } from "./DateField.tsx";
 import type { Desk } from "./AnalysisDesk.tsx";
 import { NoIssuesYet } from "./NoIssuesYet.tsx";
 import { ConfirmButton } from "./ConfirmButton.tsx";
@@ -16,13 +19,29 @@ import { Select } from "./Select.tsx";
 
 export function ElementsPanel({ desk, sub }: { desk: Desk; sub: string | null }) {
   const { view, locked, busy, matterId, run } = desk;
-  const [focusView, setFocusView] = useState(false);
+  const [how, setHow] = useState<"issue" | "focus" | "chart">("issue");
+  const focusView = how === "focus";
   const [onlyMine, setOnlyMine] = useState(false);
   const [edit, setEdit] = useState<string | null>(null);
   const [askSide, setAskSide] = useState(false);
   useEffect(() => {
+    if (sub) setHow((h) => (h === "chart" ? "issue" : h));
     if (sub) requestAnimationFrame(() => document.getElementById(`el-${sub}`)?.scrollIntoView({ block: "center" }));
   }, [sub]);
+  // 页码与事实由后台按原文算好；没取到时先只显示文件名
+  const [proof, setProof] = useState<ProofMap | null>(null);
+  useEffect(() => {
+    let live = true;
+    analysis
+      .proofMap(matterId)
+      .then((m) => live && setProof(m))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [matterId, view.elements]);
+  const chain = new Map((proof?.claims ?? []).flatMap((c) => c.elements).map((x) => [x.element_id, x]));
+  const facts = [...new Map([...(proof?.claims ?? []).flatMap((c) => c.elements.flatMap((x) => x.facts)), ...(proof?.loose ?? [])].map((f) => [f.fact_id, f])).values()];
   const issues = sortIssues(view.issues.filter((i) => i.type !== "court"));
   const court = view.issues.some((i) => i.type === "court");
   const bare = issues.filter((i) => !view.elements.some((e) => e.issue_id === i.issue_id));
@@ -42,6 +61,7 @@ export function ElementsPanel({ desk, sub }: { desk: Desk; sub: string | null })
     );
   };
   const groups = focusView && court ? byFocus(view.issues, view.focus) : [{ focus: null, items: issues }];
+  const hollow = (i: DeskIssue): boolean => bare.includes(i) && edit !== `new:${i.issue_id}`;
   const block = (i: DeskIssue, key: string) => {
     const all = view.elements.filter((e) => e.issue_id === i.issue_id);
     const xs = onlyMine ? all.filter((e) => e.burden !== "them") : all;
@@ -58,10 +78,10 @@ export function ElementsPanel({ desk, sub }: { desk: Desk; sub: string | null })
             {xs.map((e) =>
               edit === e.element_id ? (
                 <li key={e.element_id} className="cw-item">
-                  <Editor desk={desk} issueId={i.issue_id} cur={e} onDone={() => setEdit(null)} />
+                  <Editor desk={desk} issueId={i.issue_id} cur={e} facts={facts} onDone={() => setEdit(null)} />
                 </li>
               ) : (
-                <Row key={e.element_id} e={e} desk={desk} active={sub === e.element_id} onEdit={() => setEdit(e.element_id)} />
+                <Row key={e.element_id} e={e} link={chain.get(e.element_id)} desk={desk} active={sub === e.element_id} onEdit={() => setEdit(e.element_id)} />
               ),
             )}
           </ul>
@@ -69,7 +89,7 @@ export function ElementsPanel({ desk, sub }: { desk: Desk; sub: string | null })
         {all.length === 0 && <p className="muted an-none">还没列要件。</p>}
         {!locked &&
           (edit === `new:${key}` ? (
-            <Editor desk={desk} issueId={i.issue_id} onDone={() => setEdit(null)} />
+            <Editor desk={desk} issueId={i.issue_id} facts={facts} onDone={() => setEdit(null)} />
           ) : (
             <button type="button" className="btn-link" onClick={() => setEdit(`new:${key}`)}>
               我来加一条
@@ -83,16 +103,14 @@ export function ElementsPanel({ desk, sub }: { desk: Desk; sub: string | null })
     <section className="cw" aria-label="要件与证明">
       <div className="facts-head">
         <div className="an-head-left">
-          {court && (
-            <div className="facts-tabs" role="radiogroup" aria-label="怎么排">
-              {([[false, "按争点"], [true, "按法庭焦点"]] as const).map(([k, l]) => (
-                <button key={l} type="button" role="radio" aria-checked={focusView === k} className={`facts-tab${focusView === k ? " on" : ""}`} onClick={() => setFocusView(k)}>
-                  {l}
-                </button>
-              ))}
-            </div>
-          )}
-          {view.elements.length > 0 && (
+          <div className="facts-tabs" role="radiogroup" aria-label="怎么看">
+            {([["issue", "按争点"], ...(court ? [["focus", "按法庭焦点"] as const] : []), ["chart", "证据关系图"]] as const).map(([k, l]) => (
+              <button key={k} type="button" role="radio" aria-checked={how === k} className={`facts-tab${how === k ? " on" : ""}`} onClick={() => setHow(k)}>
+                {l}
+              </button>
+            ))}
+          </div>
+          {view.elements.length > 0 && how !== "chart" && (
             <label className="cw-filter">
               <input type="checkbox" checked={onlyMine} onChange={(e) => setOnlyMine(e.target.checked)} />
               只看我方要证明的
@@ -114,10 +132,20 @@ export function ElementsPanel({ desk, sub }: { desk: Desk; sub: string | null })
       </div>
       <p className="facts-note muted">
         {view.elements.length > 0 && <>{elementCount(view.elements)}。</>}
-        {c.has_pack ? packNote(c) : c.case_type ? `${c.case_type_label}还没有要件清单：可以自己加，或让 AI 按读过的材料整理。` : "先在上面选案件类型，有清单的类型可以一下列出来。"}
+        {c.has_pack ? packNote(c) : c.case_type ? `${c.case_type_label}还没有要件清单：可以自己加，或让 AI 按读过的材料整理。` : caseTypeHint(c, view.case_types)}
+        {/* 案件类型没定时要件全空（P2-9）：猜得出就在这里点一下，不用回到页首找 */}
+        {!c.case_type && c.guess && !locked && (
+          <>
+            {" "}
+            <button type="button" className="btn-link" disabled={busy} onClick={() => void run(() => analysis.setCase(matterId, { case_type: c.guess }))}>
+              就定为{view.case_types[c.guess] ?? "这一类"}
+            </button>
+          </>
+        )}
         {!read && !aiStopped(view.ai_block) && !locked && " 让 AI 整理之前，先让它把材料读一遍。"}
       </p>
-      {groups.map((g) =>
+      {how === "chart" && <CaseChart desk={desk} kind="proof" />}
+      {how !== "chart" && groups.map((g) =>
         focusView && court ? (
           <div key={g.focus?.issue_id ?? "rest"} className="cw-sec an-focus">
             <h2 className="section-title h-sub">{g.focus ? `焦点 ${g.focus.order}：${g.focus.text}` : "还没归到焦点的"}</h2>
@@ -125,7 +153,17 @@ export function ElementsPanel({ desk, sub }: { desk: Desk; sub: string | null })
             {g.items.map((i) => block(i, `${g.focus?.issue_id ?? "rest"}:${i.issue_id}`))}
           </div>
         ) : (
-          g.items.map((i) => block(i, i.issue_id))
+          <Fragment key="all">
+            {g.items.filter((i) => !hollow(i)).map((i) => block(i, i.issue_id))}
+            {g.items.some(hollow) && (
+              <details className="an-empty-fold" open={g.items.every(hollow) && !c.has_pack && g.items.length <= 3}>
+                <summary>
+                  还没列要件的 {g.items.filter(hollow).length} 个争点：{g.items.filter(hollow).slice(0, 3).map((i) => issueBrief(i)).join("、")}{g.items.filter(hollow).length > 3 ? "…" : ""}
+                </summary>
+                {g.items.filter(hollow).map((i) => block(i, i.issue_id))}
+              </details>
+            )}
+          </Fragment>
         ),
       )}
       <Steps desk={desk} />
@@ -149,29 +187,36 @@ export function ElementsPanel({ desk, sub }: { desk: Desk; sub: string | null })
   );
 }
 
-function Row({ e, desk, active, onEdit }: { e: ElementRow; desk: Desk; active: boolean; onEdit: () => void }) {
+const Places = ({ xs, desk, lead }: { xs: readonly ProofSource[]; desk: Desk; lead?: string }) =>
+  xs.length === 0 ? null : (
+    <p className="an-docs">
+      {lead && <span className="muted">{lead}</span>}
+      {xs.map((s, i) => (
+        <button key={`${s.document_version_id}:${i}`} type="button" className="btn-link" title={s.quote ? `“${s.quote}”` : undefined} onClick={() => desk.onOpenDoc(s)}>
+          {placeOf(s)}
+        </button>
+      ))}
+    </p>
+  );
+
+function Row({ e, link, desk, active, onEdit }: { e: ElementRow; link: ProofElement | undefined; desk: Desk; active: boolean; onEdit: () => void }) {
   const { view, locked, busy, matterId } = desk;
-  const docs = e.evidence.flatMap((x) => view.evidence.find((d) => d.document_version_id === x) ?? []);
+  const plain = (ids: readonly string[]): ProofSource[] => ids.flatMap((x) => view.evidence.filter((d) => d.document_version_id === x).map((d) => ({ no: "", document_version_id: x, filename: d.filename, party: d.party, page: null, at: null, quote: null })));
   return (
     <li id={`el-${e.element_id}`} className={`cw-item${active ? " active" : ""}`}>
       <div className="cw-line">
         <div className="cw-body">
           <p className="cw-text">
+            {link && <span className="an-tag">{link.no}</span>}
             {e.text}
             <span className={`pill pill-${elementTone(e)}`} title={STATE_HINT[e.state]}>
               {view.element_labels[e.state]}
             </span>
             {e.ai && <span className="an-ai">{e.from_list ? "按清单列的" : "AI 列的"}</span>}
           </p>
-          {docs.length > 0 && (
-            <p className="an-docs">
-              {docs.map((d) => (
-                <button key={d.document_version_id} type="button" className="btn-link" onClick={() => desk.onOpenDoc(d)}>
-                  {d.filename}
-                </button>
-              ))}
-            </p>
-          )}
+          <Places xs={link?.evidence ?? plain(e.evidence)} desk={desk} />
+          <Places xs={link?.counter ?? plain(e.counter ?? [])} desk={desk} lead="反证：" />
+          {e.rebut && <p className="cw-quote">怎么答：{e.rebut}</p>}
           {e.gap && <p className="cw-quote">{e.state === "exempt" ? `不用证明：${e.gap}` : `还缺：${e.gap}`}</p>}
           <p className="cw-sub">
             <span>
@@ -179,6 +224,20 @@ function Row({ e, desk, active, onEdit }: { e: ElementRow; desk: Desk; active: b
               {e.burden_note ? `（${e.burden_note}）` : ""}
             </span>
             {e.basis && <span>依据：{e.basis}</span>}
+            {(link?.facts.length ?? 0) > 0 && (
+              <span>
+                靠：
+                {link!.facts.map((f, i) => (
+                  <Fragment key={f.fact_id}>
+                    {i > 0 && "、"}
+                    <button type="button" className="btn-link" title={f.statement} onClick={() => desk.go("facts", f.fact_id)}>
+                      {f.no}
+                    </button>
+                    {!f.confirmed && "（未确认）"}
+                  </Fragment>
+                ))}
+              </span>
+            )}
             {e.usual && <span>常用证据：{e.usual}</span>}
           </p>
         </div>
@@ -197,19 +256,63 @@ function Row({ e, desk, active, onEdit }: { e: ElementRow; desk: Desk; active: b
 
 const STATES: readonly ElementState[] = ["in_hand", "contested", "weak", "none", "exempt"];
 
-function Editor({ desk, issueId, cur, onDone }: { desk: Desk; issueId: string; cur?: ElementRow; onDone: () => void }) {
+/** 勾材料；勾上的可以指明是哪一句（读过的从要点里选，没读过的自己写位置）。 */
+function Picks({ desk, legend, ids, cites, against, onIds, onCites }: { desk: Desk; legend: string; ids: readonly string[]; cites: readonly ElementCite[]; against: boolean; onIds: (id: string, on: boolean) => void; onCites: (c: ElementCite[]) => void }) {
+  const [order] = useState(() => [...desk.view.evidence].sort((a, b) => Number(ids.includes(b.document_version_id)) - Number(ids.includes(a.document_version_id))));
+  const mine = (id: string): ElementCite[] => cites.filter((c) => c.document_version_id === id && c.against === against);
+  const put = (id: string, next: { quote: string | null; at: string | null } | null): void => onCites([...cites.filter((c) => !(c.document_version_id === id && c.against === against)), ...(next ? [{ document_version_id: id, against, ...next }] : [])]);
+  return (
+    <fieldset className="an-picks">
+      <legend>{legend}</legend>
+      <div className="an-picks-list">
+        {order.map((x) => {
+          const on = ids.includes(x.document_version_id);
+          const said = (x.digest?.points ?? []).filter((p) => p.located && p.quote);
+          const at = mine(x.document_version_id);
+          return (
+            <div key={x.document_version_id}>
+              <label className="cw-check">
+                <input type="checkbox" checked={on} onChange={(ev) => onIds(x.document_version_id, ev.target.checked)} />
+                <span>
+                  {x.filename}
+                  {x.purpose && !against && <span className="muted"> · {x.purpose}</span>}
+                </span>
+              </label>
+              {on &&
+                (said.length > 0 ? (
+                  <Select
+                    className="an-sel"
+                    aria-label={`《${x.filename}》的哪一句`}
+                    value={at[0]?.quote ?? ""}
+                    options={[{ value: "", label: at.length > 1 ? `已指明 ${at.length} 句` : "哪一句（可不选）" }, ...said.map((p) => ({ value: p.quote!, label: p.text }))]}
+                    onChange={(q) => put(x.document_version_id, q ? { quote: q, at: null } : null)}
+                  />
+                ) : (
+                  <input type="text" aria-label={`《${x.filename}》的哪一页`} placeholder="在哪一页、哪一段（可不写）" maxLength={40} value={at[0]?.at ?? ""} onChange={(ev) => put(x.document_version_id, ev.target.value ? { quote: null, at: ev.target.value } : null)} />
+                ))}
+            </div>
+          );
+        })}
+        {order.length === 0 && <p className="muted">这个事项还没有材料。</p>}
+      </div>
+    </fieldset>
+  );
+}
+
+function Editor({ desk, issueId, cur, facts, onDone }: { desk: Desk; issueId: string; cur?: ElementRow; facts: readonly ProofFact[]; onDone: () => void }) {
   const { view, busy, matterId } = desk;
-  const [d, setD] = useState({ text: cur?.text ?? "", burden: cur?.burden ?? ("unset" as Burden), basis: cur?.basis ?? "", gap: cur?.gap ?? "", state: cur?.state ?? ("none" as ElementState), evidence: cur?.evidence ?? ([] as string[]) });
+  const [d, setD] = useState({ text: cur?.text ?? "", burden: cur?.burden ?? ("unset" as Burden), basis: cur?.basis ?? "", gap: cur?.gap ?? "", state: cur?.state ?? ("none" as ElementState), evidence: cur?.evidence ?? ([] as string[]), counter: cur?.counter ?? ([] as string[]), cites: cur?.cites ?? ([] as ElementCite[]), facts: cur?.facts ?? ([] as string[]), rebut: cur?.rebut ?? "" });
   // 勾没勾证据决定能选哪些状态：一份都没勾的只能是没有证据或不用证明
   const has = d.evidence.length > 0;
   const toggle = (id: string, on: boolean): void => {
     const evidence = on ? [...d.evidence, id] : d.evidence.filter((x) => x !== id);
     setD({ ...d, evidence, state: evidence.length === 0 && d.state !== "exempt" ? "none" : evidence.length > 0 && d.state === "none" ? "contested" : d.state });
   };
-  const [order] = useState(() => [...view.evidence].sort((a, b) => Number(d.evidence.includes(b.document_version_id)) - Number(d.evidence.includes(a.document_version_id))));
+  // 勾了反证，就不再是“对方没有有效质疑”
+  const against = (id: string, on: boolean): void => setD({ ...d, counter: on ? [...d.counter, id] : d.counter.filter((x) => x !== id), state: on && d.state === "in_hand" ? "contested" : d.state });
   const lack = !d.text.trim() ? "请写下要证明什么" : d.state === "exempt" && !d.gap.trim() ? "写一句为什么不用证明" : null;
   const save = async (): Promise<void> => {
-    const r = await desk.run(() => analysis.element(matterId, { ...(cur ? { element_id: cur.element_id } : { issue_id: issueId }), text: d.text.trim(), burden: d.burden, basis: d.basis.trim() || null, gap: d.gap.trim() || null, state: d.state, evidence: d.evidence }));
+    const r = await desk.run(() => analysis.element(matterId, { ...(cur ? { element_id: cur.element_id } : { issue_id: issueId }), text: d.text.trim(), burden: d.burden, basis: d.basis.trim() || null, gap: d.gap.trim() || null, state: d.state, evidence: d.evidence, counter: d.counter, cites: d.cites, facts: d.facts, rebut: d.rebut.trim() || null }));
     if (r) onDone();
   };
   return (
@@ -226,21 +329,33 @@ function Editor({ desk, issueId, cur, onDone }: { desk: Desk; issueId: string; c
         <span>依据（可不写）</span>
         <input type="text" value={d.basis} maxLength={300} onChange={(e) => setD({ ...d, basis: e.target.value })} />
       </label>
-      <fieldset className="an-picks">
-        <legend>用哪些材料证明（已勾 {d.evidence.length} 份）</legend>
-        <div className="an-picks-list">
-          {order.map((x) => (
-            <label key={x.document_version_id} className="cw-check">
-              <input type="checkbox" checked={d.evidence.includes(x.document_version_id)} onChange={(ev) => toggle(x.document_version_id, ev.target.checked)} />
-              <span>
-                {x.filename}
-                {x.purpose && <span className="muted"> · {x.purpose}</span>}
-              </span>
-            </label>
-          ))}
-          {order.length === 0 && <p className="muted">这个事项还没有材料。</p>}
-        </div>
-      </fieldset>
+      <Picks desk={desk} legend={`用哪些材料证明（已勾 ${d.evidence.length} 份）`} ids={d.evidence} cites={d.cites} against={false} onIds={toggle} onCites={(cites) => setD({ ...d, cites })} />
+      <details className="an-more" open={d.counter.length > 0 || !!d.rebut}>
+        <summary>反证和怎么答（{d.counter.length} 份）</summary>
+        <Picks desk={desk} legend="对方拿什么否定它，或者我方哪份材料里有对它不利的话" ids={d.counter} cites={d.cites} against onIds={against} onCites={(cites) => setD({ ...d, cites })} />
+        <label className="field field-wide">
+          <span>对方会怎么质证，我方怎么答、拿什么补</span>
+          <textarea rows={2} value={d.rebut} maxLength={500} placeholder="例如：对方会说签收人不是其员工；补社保记录或此前三次由他签收的送货单" onChange={(e) => setD({ ...d, rebut: e.target.value })} />
+        </label>
+      </details>
+      {facts.length > 0 && (
+        <details className="an-more">
+          <summary>靠哪几条事实（{d.facts.length} 条）</summary>
+          <div className="an-picks">
+            <div className="an-picks-list">
+              {[...facts].sort((x, y) => Number(cur?.facts?.includes(y.fact_id) ?? false) - Number(cur?.facts?.includes(x.fact_id) ?? false)).map((f) => (
+                <label key={f.fact_id} className="cw-check">
+                  <input type="checkbox" checked={d.facts.includes(f.fact_id)} onChange={(ev) => setD({ ...d, facts: ev.target.checked ? [...d.facts, f.fact_id] : d.facts.filter((x) => x !== f.fact_id) })} />
+                  <span>
+                    {f.no}　{f.statement}
+                    {!f.confirmed && <span className="muted"> · 未确认</span>}
+                  </span>
+                </label>
+              ))}
+            </div>
+          </div>
+        </details>
+      )}
       <div className="an-states" role="radiogroup" aria-label="现在的状态">
         {STATES.map((s) => (
           <button key={s} type="button" role="radio" aria-checked={d.state === s} className={`btn-ghost btn-sm${d.state === s ? " on" : ""}`} disabled={s !== "exempt" && (s === "none") === has} onClick={() => setD({ ...d, state: s })}>
@@ -309,7 +424,7 @@ function Steps({ desk }: { desk: Desk }) {
   return (
     <div className="cw-sec">
       <h2 className="section-title h-sub">下一步（{n}）</h2>
-      <p className="cw-lead">我方要证明、但没有证据或偏弱的，和没写全质证意见的。补上以后这里自动去掉。</p>
+      <p className="cw-lead">我方要证明、但没有证据或偏弱的，有反证还没写怎么答的，和没写全质证意见的。补上以后这里自动去掉。</p>
       <ul className="cw-list">
         {view.steps.map((s) => {
           const noted = todos.has(s.text.slice(0, 500));
@@ -346,16 +461,16 @@ function Steps({ desk }: { desk: Desk }) {
                       <Select aria-label="谁来做" value={form.owner} options={people.map((m) => ({ value: m.user_id, label: m.is_me ? "我" : (m.name ?? "同事") }))} onChange={(v) => setForm({ ...form, owner: v })} />
                     </div>
                   )}
-                  <label className="field">
+                  <div className="field">
                     <span>什么时候前（可不填）</span>
-                    <input type="date" value={form.due} onChange={(e) => setForm({ ...form, due: e.target.value })} />
-                  </label>
+                    <DateField label="什么时候前" value={form.due} onChange={(due) => setForm({ ...form, due })} />
+                  </div>
                   {err && <p className="cw-need">{err}</p>}
                   <div className="cw-form-actions">
                     <button type="button" className="btn-ghost btn-sm" onClick={() => setForm(null)}>
                       取消
                     </button>
-                    <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={() => void save(s)}>
+                    <button type="button" className="btn-primary btn-sm" disabled={busy || !!dateWrong(form.due)} onClick={() => void save(s)}>
                       记进“期限与分工”
                     </button>
                   </div>

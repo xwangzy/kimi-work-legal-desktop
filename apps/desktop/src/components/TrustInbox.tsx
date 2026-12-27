@@ -17,10 +17,12 @@ export function useTrustHome(): { t: TrustHome; must: number; reload: () => void
   const reload = useCallback(() => {
     const put = (p: Partial<TrustHome>) => setT((x) => ({ ...x, ...p }));
     void trustDevices.ownPending().then((r) => put({ devices: r.items })).catch(() => undefined);
-    void escrow.status().then((s) => put({ escrow: escrowHomeLine(s) })).catch(() => undefined);
     void governance
       .overview()
       .then((g) => {
+        // 恢复份额只挡团队事项：连着团队空间时才在首页提；没有团队时，建团队事项那一步会说明并给入口
+        if (!g.available || !g.team) put({ escrow: null });
+        else void escrow.status().then((s) => put({ escrow: escrowHomeLine(s) })).catch(() => undefined);
         if (!g.available || !g.team) return put({ decide: [], notices: [] });
         void governance.notices().then((n) => put({ notices: n.notices })).catch(() => undefined);
         if (!g.me_risk) return put({ decide: [] });

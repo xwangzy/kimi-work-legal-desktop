@@ -70,7 +70,7 @@ export function Conflicts({ items, where, picked, onPick, labels, tone }: { item
             </div>
             <div className="doc-cf-own">
               {t?.take === "text" ? (
-                <textarea value={t.text} rows={Math.min(10, Math.max(2, Math.ceil(t.text.length / 50)))} aria-label={`${where(c)}改成这样`} onChange={(e) => onPick(c.id, { take: "text", text: e.target.value })} />
+                <textarea value={t.text} rows={Math.min(10, Math.max(2, Math.ceil(t.text.length / 50)))} aria-label={`${where(c)}改为这样`} onChange={(e) => onPick(c.id, { take: "text", text: e.target.value })} />
               ) : (
                 <button type="button" className="btn-link" onClick={() => write(c)}>
                   {c.merged ? "我来写（先把两边的改动合在一起）" : "我来写"} <kbd>3</kbd>

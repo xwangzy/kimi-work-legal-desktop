@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
 import { agendaGroups, bjToday, countPill, dayMarks, entryTitle, leafParts, monthGrid, monthsFrom, scheduleHuman } from "../src/lib/reminders.ts";
 import { auditFilter, auditResultShort, auditSentence, auditTime, auditWho, type AuditRowLike } from "../src/lib/firm-usage.ts";
@@ -245,11 +245,11 @@ test("备份：一条状态 + 纵向三步（当前一步 now、做完 done、�
   assert.equal(backupPlan(null).tone, "info");
 });
 
-test("备份与安全页：状态 + 三步 + “遇到问题时”两行；功能一个不少", () => {
+test("备份与安全页：状态 + 三步；检测连接与导出在“帮助与诊断”；功能一个不少", () => {
   const page = src("pages/Connections.tsx");
   const comp = src("components/RecoveryBackup.tsx");
   assert.match(page, /<BackupTrack safe=\{safe\} \/>/);
-  assert.match(page, /遇到问题时/);
+  assert.match(page, /function SupportTab\(/);
   assert.match(page, /<ConnectionCheck \/>/);
   for (const s of ["生成恢复包", "试着恢复一次", "每天自动备份", "恢复包和恢复码要分开放", "选择备份位置", "立即备份", "先完成上一步", "重新生成"]) assert.ok(comp.includes(s), s);
   assert.doesNotMatch(page, /status-tiles status-tiles-2/, "不再有两张等大的状态卡");
@@ -322,7 +322,7 @@ test("技术支持页：三节（运行状态 / 联系支持前 / 给 IT 的技�
   const i2 = page.indexOf("联系支持前</h2>");
   const i3 = page.indexOf("给 IT 的技术信息</h2>");
   assert.ok(i1 > 0 && i2 > i1 && i3 > i2, "三节顺序");
-  for (const s of ["立即检测", "导出诊断信息", "开启 24 小时", "复制版本信息", "技术信息（给 IT）", "加密保存的局限（给 IT）", "没能确认是否发出的内容"]) assert.ok(page.includes(s), s);
+  for (const s of ["立即检测", "导出诊断信息", "开启 24 小时", "复制版本信息", "技术信息（给 IT）", "加密保存的局限（给 IT）", "条发送不确定有没有发出"]) assert.ok(page.includes(s), s);
   assert.ok(page.indexOf("加密保存的局限（给 IT）") > i3);
   assert.doesNotMatch(page, /本机功能一览<\/div>/, "不再是一张写“未知”的功能表");
 });
@@ -332,4 +332,14 @@ test("结果列只写“成功 / 被拒绝 / 未生效”，原因写人话、�
   assert.deepEqual(auditResultShort("denied:session_member_mismatch"), { text: "被拒绝", why: "登录的账号与这台电脑的成员不符", tone: "bad" });
   assert.deepEqual(auditResultShort("rolled_back:state_persist_failed"), { text: "未生效", why: "写盘失败", tone: "warn" });
   assert.deepEqual(auditResultShort("denied:some_new_code"), { text: "被拒绝", why: null, tone: "bad" });
+});
+test("操作记录（V56）：核对校验码有中文名；换发证书时旧证书再登记一次不算出事，不标红、不进“重要改动”", () => {
+  const join = row("join.check");
+  assert.equal(auditSentence(join).known, true);
+  assert.doesNotMatch(auditSentence(join).what, /join/);
+  const old = row("device.register", { result: "rejected:device_cert_superseded" });
+  assert.equal(auditResultShort(old.result).tone, "ok");
+  assert.match(auditResultShort(old.result).why ?? "", /不用处理/);
+  assert.deepEqual(auditFilter([old], "important").counts, { important: 0, all: 1 });
+  assert.equal(auditFilter([row("device.register", { result: "rejected:device_revoked" })], "important").counts.important, 1, "别的拒绝照旧列");
 });

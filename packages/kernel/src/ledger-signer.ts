@@ -524,7 +524,3 @@ export function verifyCertSignature(cert: DeviceCertificate, rootPublicKeyPem: s
   const { signature, ...unsigned } = cert;
   return verifyBytes(anchor, new TextEncoder().encode(canonicalJson(unsigned)), signature);
 }
-
-export function sha256HexOf(buf: Buffer): string {
-  return createHash("sha256").update(buf).digest("hex");
-}

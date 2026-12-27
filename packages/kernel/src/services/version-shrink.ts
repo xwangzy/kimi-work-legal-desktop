@@ -39,7 +39,7 @@ export interface ShrinkNote {
 }
 
 /** 本版字数不到同一任务里同名、同类的上一版（按登记时间）的 80% 时，返回提示；否则 null。 */
-export function shrinkCheck(db: KernelDb, runId: string | undefined | null, kind: string, filename: string, currentId: string, currentChars: number): ShrinkNote | null {
+export function shrinkCheck(db: KernelDb, runId: string | undefined | null, kind: string, filename: string, currentId: string, currentChars: number, compressedTo: number | null = null): ShrinkNote | null {
   if (!runId || currentChars <= 0) return null;
   const prev = db.get<{ artifact_version_id: string; manifest: string | null }>(
     `SELECT artifact_version_id, manifest FROM artifact_versions WHERE run_id = ? AND kind = ? AND filename = ? AND artifact_version_id <> ? AND ${LIVE_ARTIFACT} ORDER BY created_at DESC, rowid DESC LIMIT 1`,
@@ -53,6 +53,8 @@ export function shrinkCheck(db: KernelDb, runId: string | undefined | null, kind
     prevChars = 0;
   }
   if (!(prevChars > 0) || currentChars >= prevChars * SHRINK_RATIO) return null;
+  // 上一版超了这类文书合适的长度，这一版是照提醒压短的（method-length.ts）：不说它“少了内容”；压过头的照样提示
+  if (compressedTo !== null && prevChars > compressedTo && currentChars >= compressedTo * 0.6) return null;
   const pct = Math.round((1 - currentChars / prevChars) * 100);
   return {
     previous_artifact_version_id: prev.artifact_version_id,

@@ -130,7 +130,8 @@ describe("随包运行时（scripts/build-runtime.mjs）", () => {
   });
 
   test("随包解析进程（W6）：随包 Node 从运行时目录装载 pdfjs/pdfium/canvas/onnxruntime 与 OCR 模型，不依赖仓库 node_modules", { timeout: 180_000 }, async () => {
-    const { runParseBatch, testingPdf } = await import("@zr-legal/parse-ocr");
+    const { ocrModelPathsIn, runParseBatch } = await import("@zr-legal/parse-ocr");
+    const testingPdf = await import("../../parse-ocr/test/support/testing-pdf.ts");
     const r = resolveBundledRuntime(rt);
     assert.ok(r.ok);
     if (!r.ok) return;
@@ -149,7 +150,7 @@ describe("随包运行时（scripts/build-runtime.mjs）", () => {
     ctx.font = "64px sans-serif";
     ctx.fillText("INVOICE 2024", 40, 105);
     const dir = r.env.ZR_OCR_MODEL_DIR!;
-    const modelPaths = { det: join(dir, "ch_PP-OCRv5_det_mobile.onnx"), rec: join(dir, "ch_PP-OCRv5_rec_mobile.onnx"), dict: join(dir, "ppocrv5_dict.txt") };
+    const modelPaths = ocrModelPathsIn(dir);
     const img = await runParseBatch({ file: canvas.toBuffer("image/png"), kind: "image", modelPaths, ...worker });
     assert.equal(img.pages.length, 1);
     assert.equal(img.pages[0]!.kind, "image");

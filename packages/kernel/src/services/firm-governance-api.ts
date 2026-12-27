@@ -3,8 +3,7 @@
  * 删除与解除保全的第二人确认、审计导出。判断都在内核；界面只显示。
  */
 import { auditLabel } from "./audit-labels.ts";
-import { createHash } from "node:crypto";
-import { DomainError, FaultCode, notFound, validation } from "@zr-legal/domain";
+import { DomainError, FaultCode, notFound, validation, sha256Hex } from "@zr-legal/domain";
 import { canonicalJson } from "@zr-legal/keys";
 import { everOwners, firmSwitchOn, searchBlocked, type ConfirmAction, type GovernanceNotice, type MatterConfirmation, type RemovalEvent } from "@zr-legal/firm-trust";
 import type { KernelDb } from "../db.ts";
@@ -35,7 +34,6 @@ export interface FirmGovernanceApiDeps {
 }
 
 const ACTION_TEXT: Record<ConfirmAction, string> = { delete: "删除", release_hold: "解除保全", release_isolation: "撤销隔离" };
-const sha = (s: string | Buffer): string => createHash("sha256").update(s).digest("hex");
 
 /** 链上的全部在册负责人；没有成员链（旧开发形态）时取成员表。 */
 export function ownersOf(deps: ChainDeps, matterId: string): string[] {
@@ -88,7 +86,7 @@ export function relayRemovalOf(deps: ChainDeps, matterId: string, self: string):
   const v = chainView(deps, matterId);
   const remaining = [...v.members].filter(([u, m]) => m.role !== null && u !== self).length;
   const lamport = Math.max(0, ...[...v.events.values()].map((e) => e.p.lamport)) + 1;
-  return { event_id: sha(`kwl-relay-removal/1\n${matterId}\n${self}\n${at}`), matter_id: matterId, removed: self, at, lamport, remaining };
+  return { event_id: sha256Hex(`kwl-relay-removal/1\n${matterId}\n${self}\n${at}`), matter_id: matterId, removed: self, at, lamport, remaining };
 }
 export function enqueueRemovals(db: KernelDb, tenantId: string, events: readonly RemovalEvent[]): void {
   for (const e of events) enqueueOutbox(db, tenantId, { kind: "member_removal", ref: e.event_id, path: "/v1/member-removals", body: { events: [e] } });
@@ -359,7 +357,7 @@ export function createFirmGovernanceApi(d: FirmGovernanceApiDeps): Record<string
       const r = await call("POST", `/v1/matter-confirmations/${cid}/${what}`, what === "confirm" ? { checked: true } : {});
       if (!r.ok) return fail(r);
       const c = r.json.confirmation as MatterConfirmation;
-      d.audit(id, `matter.confirm_${what}`, "matter", c.matter_id, sha(cid));
+      d.audit(id, `matter.confirm_${what}`, "matter", c.matter_id, sha256Hex(cid));
       await service.sync().catch(() => undefined);
       return { ok: true, confirmation: confirmationOut(c, id) };
     },
@@ -404,10 +402,10 @@ export function createFirmGovernanceApi(d: FirmGovernanceApiDeps): Record<string
           cloud,
           cloud_heads: d.service?.storedHeads() ?? [],
         };
-        const digest = sha(canonicalJson(body));
+        const digest = sha256Hex(canonicalJson(body));
         bytes = Buffer.from(JSON.stringify({ body, sha256: digest, signature: d.sign(Buffer.from(`kwl-audit-export/1\n${digest}`, "utf8")) }, null, 2), "utf8");
       }
-      const digest = sha(bytes);
+      const digest = sha256Hex(bytes);
       const saved = p?.save_path ? d.saveTo(String(p.save_path), bytes) : null;
       d.audit(id, "governance.audit_exported", "tenant", id.tenantId, digest);
       return { filename: saved?.name ?? `审计记录-${at.slice(0, 10)}.${p?.format === "csv" ? "csv" : "json"}`, ...(saved ? { saved: true } : { data_base64: bytes.toString("base64") }), sha256: digest, counts: { local: local.length, cloud: cloud.length } };

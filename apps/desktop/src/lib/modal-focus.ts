@@ -30,8 +30,8 @@ export const FOCUSABLE_SELECTOR = [
   .map((s) => `${s}:not([tabindex="-1"])`)
   .join(", ");
 
-/** 打开时优先聚焦的填写项。不选第一个按钮：确认类弹窗的第一个按钮常是“确定删除”“确定停用”，焦点落上去按回车就生效。 */
-export const FIRST_FIELD_SELECTOR = ['input:not([disabled]):not([type="hidden"])', "textarea:not([disabled])", "select:not([disabled])"]
+/** 打开时优先聚焦的填写项。不选第一个按钮：确认类弹窗的第一个按钮常是“确定删除”“确定停用”，焦点落上去按回车就生效。自家的下拉、单选卡和选事项的按钮算填写项。勾选框不算：它常是“我核过了”一类的确认，焦点落上去误按空格就替人勾了（V57）。 */
+export const FIRST_FIELD_SELECTOR = ['input:not([disabled]):not([type="hidden"]):not([type="checkbox"])', "button[role='radio']:not([disabled])", "textarea:not([disabled])", "select:not([disabled])", "button.select-trigger:not([disabled])", "button[data-field]:not([disabled])"]
   .map((s) => `${s}:not([tabindex="-1"])`)
   .join(", ");
 

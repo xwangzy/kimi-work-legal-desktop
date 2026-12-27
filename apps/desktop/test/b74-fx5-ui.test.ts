@@ -3,7 +3,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
 import { relayPoint, residencyPoint, residencySpaceOf } from "../src/lib/ai-notice.ts";
 import { authorizationLineWithRecorder, authorizationPendingText } from "../src/lib/authorization.ts";
@@ -103,9 +103,6 @@ test("A·P2-5 / P3-6：负责人已删除后，同事删本机副本的回执如
 
 test("A·P3-8：负责人已删除、转只读的事项页不再给“客户授权待记录”“复核 N 份草稿”", () => {
   assert.match(code("pages/Matter.tsx"), /removed=\{removedMe \|\| ownerDeleted\}/);
-  const ov = code("components/MatterOverview.tsx");
-  assert.match(ov, /const derived = readOnly \? \[\] : list\.derived;/);
-  assert.match(ov, /\{derived\.map\(\(d, i\) => \{/);
 });
 
 test("B·QB-2 / QB-3：成功且有用量、比例被舍成 0 的一行写“<0.1%”；试用说明按两次实测写“约 2～3 单”", () => {

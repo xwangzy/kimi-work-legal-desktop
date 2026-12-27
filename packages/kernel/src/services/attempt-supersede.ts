@@ -16,9 +16,8 @@
  */
 import type { KernelDb } from "../db.ts";
 
-/** 成果行条件：已被重新运行取代的不算（SQL 片段，可带表别名前缀用 liveArtifact("a")）。 */
+/** 成果行条件：已被重新运行取代的不算（SQL 片段）。 */
 export const LIVE_ARTIFACT = "status <> 'superseded'";
-export const liveArtifact = (alias: string): string => `${alias}.status <> 'superseded'`;
 
 export interface SupersededFiles {
   /** 标成“已被取代”的成果（此前登记、仍是草稿）。 */

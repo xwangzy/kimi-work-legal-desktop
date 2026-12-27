@@ -51,7 +51,7 @@ test("记录：按天分组、做完的不写状态、点回原处", () => {
   assert.equal(turnHref({ kind: "run", id: "r1", files: [f], artifact_version_id: null }, "m1"), "/run/r1/m1");
   assert.equal(turnHref({ kind: "edit", id: "e1", files: [], artifact_version_id: "av9" }, "m1"), "/doc/av9");
   assert.equal(fileHref(f, { kind: "run", id: "r1" }, "m1"), "/doc/av1");
-  assert.equal(fileHref({ ...f, filename: "清单.xlsx" }, { kind: "run", id: "r1" }, "m1"), "/run/r1/m1");
+  assert.equal(fileHref({ ...f, filename: "清单.xlsx" }, { kind: "run", id: "r1" }, "m1"), "/run/r1/m1/av1");
 });
 
 test("一套识别：首页与事项输入框共用 pickMethod，不各写一套；发起前都有一行确认", () => {
@@ -59,7 +59,7 @@ test("一套识别：首页与事项输入框共用 pickMethod，不各写一套
     assert.match(src(f), /pickMethod\(/, f);
     assert.doesNotMatch(src(f), /matchIntent\(|suggestScenario\(/, `${f} 不该自己认方法`);
   }
-  assert.match(src("components/MatterAsk.tsx"), /followOf: f\.run_id/, "接着说沿用原会话");
+  assert.match(src("components/MatterAsk.tsx"), /plan\.followOf/, "接着说沿用原会话");
 });
 
 test("目标篇幅：下拉与自己填都收得住；超了才说，别的不打扰", () => {
@@ -67,15 +67,15 @@ test("目标篇幅：下拉与自己填都收得住；超了才说，别的不�
   assert.deepEqual(targetOf("3000"), { max: 3000 });
   assert.equal(targetOf(""), null);
   assert.equal(valueOf({ max: 2000 }), "2000");
-  assert.equal(sp(targetText({ max: 3000 })), "不超过 3 000 字");
+  assert.equal(sp(targetText({ max: 3000 })), "不超过 3,000 字");
   assert.equal(targetText({ keep: true }), "别再变长");
   assert.deepEqual(customTarget("2,500 字"), { target: { max: 2500 } });
   for (const bad of ["", "0", "99", "三千", "1e5", "-300", "1000000"]) assert.ok("error" in customTarget(bad), bad);
   const l = { chars: 1240, delta: -320, check: null };
-  assert.equal(sp(lengthText(l)), "1 240 字，比上一版少 320 字");
-  assert.equal(sp(lengthText({ ...l, delta: null })), "1 240 字");
+  assert.equal(sp(lengthText(l)), "1,240 字，比上一版少 320 字");
+  assert.equal(sp(lengthText({ ...l, delta: null })), "1,240 字");
   assert.equal(lengthText({ chars: null, delta: null, check: null }), "");
-  assert.equal(sp(overText({ ...l, check: { target: { max: 1000 }, limit: 1000, chars: 1240, over: 240 } })), "超过定的 1 000 字，多 240 字");
+  assert.equal(sp(overText({ ...l, check: { target: { max: 1000 }, limit: 1000, chars: 1240, over: 240 } })), "超过定的 1,000 字，多 240 字");
   assert.equal(overText({ ...l, check: { target: { max: 2000 }, limit: 2000, chars: 1240, over: 0 } }), "");
 });
 

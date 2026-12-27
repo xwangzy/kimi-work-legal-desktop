@@ -45,9 +45,12 @@ const SAMPLES: Sample[] = [
   { name: "20 五个工作日跨劳动节并计入调休上班日", input: work("2026-04-30", 5), expect: "2026-05-11", why: "05-01 至 05-05 放假；05-06①、05-07②、05-08③、05-09（周六调休上班）④，05-10 周日跳过，05-11⑤" },
   { name: "21 五个工作日跨春节并计入调休上班日", input: work("2026-02-11", 5), expect: "2026-02-25", why: "02-12①、02-13②、02-14（周六调休上班）③，02-15 至 02-23 放假，02-24④、02-25⑤" },
   { name: "22 五个工作日跨国庆", input: work("2026-09-29", 5), expect: "2026-10-12", why: "09-30①，10-01 至 10-07 放假，10-08②、10-09③、10-10（周六调休上班）④，10-11 周日跳过，10-12⑤" },
-  { name: "23 末日所在年份未收录（2027）→ 按放假办法固定日期假日顺延 + warning（v9.4 复核 Q1-01）", input: civil("2026-12-17", "day", 15), expect: "2027-01-04", why: "12-17 + 15 = 2027-01-01（周五）：元旦是放假办法规定的固定日期假日 → 01-02、01-03 周末 → 01-04（周一）；2027 年调休与农历节日未知，须律师核对", warnYears: [2027] },
+  { name: "23 末日所在年份未收录（2028）→ 按放假办法固定日期假日顺延 + warning（v9.4 复核 Q1-01）", input: civil("2027-12-17", "day", 15), expect: "2028-01-03", why: "12-17 + 15 = 2028-01-01（周六）：元旦是放假办法规定的固定日期假日 → 01-02 周日 → 01-03（周一）；2028 年调休未知，须律师核对", warnYears: [2028] },
   { name: "24 未收录年份（2023）末日周六按周末顺延 → warning", input: civil("2023-03-03", "day", 15), expect: "2023-03-20", why: "03-03 + 15 = 03-18（周六），只按周末顺延至 03-20（周一）", warnYears: [2023] },
-  { name: "25 工作日跨入未收录年份 → 元旦按固定日期假日跳过 + warning", input: work("2026-12-30", 5), expect: "2027-01-07", why: "12-31①，2027-01-01 元旦（放假办法固定日期）跳过，01-02–03 周末跳过，01-04②、01-05③、01-06④、01-07⑤", warnYears: [2027] },
+  { name: "25 工作日跨入未收录年份 → 元旦按固定日期假日跳过 + warning", input: work("2027-12-30", 5), expect: "2028-01-06", why: "12-31①，2028-01-01 元旦（放假办法固定日期）、01-02 周日跳过，01-03②、01-04③、01-05④、01-06⑤", warnYears: [2028] },
+  { name: "26 2027 年元旦放假 1 日至 3 日（国办发明电〔2026〕10号）", input: civil("2026-12-17", "day", 15), expect: "2027-01-04", why: "12-17 + 15 = 2027-01-01（周五），放假至 01-03，顺延至 01-04（周一）" },
+  { name: "27 2027 年春节：五个工作日跳过 2 月 5 日至 13 日、计入 2 月 14 日调休上班", input: work("2027-02-01", 5), expect: "2027-02-15", why: "02-02①、02-03②、02-04③，02-05 至 02-13 放假，02-14（周日调休上班）④、02-15⑤" },
+  { name: "28 2027 年春节：名义末日落在初一，顺延到调休上班的周日", input: civil("2027-01-22", "day", 15), expect: "2027-02-14", why: "01-22 + 15 = 02-06（初一），放假至 02-13；02-14（周日）调休上班，不是休假日" },
 ];
 
 for (const s of SAMPLES) {
@@ -152,7 +155,7 @@ test("calc.deadline 非法输入报 validation", () => {
 });
 
 test("cn-holidays：收录年份均有官方来源，区间与调休日自洽", () => {
-  assert.deepEqual(CN_HOLIDAYS.map((y) => y.year), [2024, 2025, 2026]);
+  assert.deepEqual(CN_HOLIDAYS.map((y) => y.year), [2024, 2025, 2026, 2027]);
   for (const y of CN_HOLIDAYS) {
     assert.match(y.url, /^https:\/\/www\.gov\.cn\//);
     assert.match(y.doc_no, /^国办发明电〔\d{4}〕\d+号$/);
@@ -168,9 +171,11 @@ test("cn-holidays：收录年份均有官方来源，区间与调休日自洽", 
       assert.equal(isRestDay(w.date), false);
     }
   }
-  // 通知原文合计天数核对：2025 春节 8 天、国庆中秋 8 天；2026 春节 9 天、国庆 7 天
+  // 通知原文合计天数核对：2025 春节 8 天、国庆中秋 8 天；2026 春节 9 天、国庆 7 天；2027 春节 9 天、国庆 7 天
   const days = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 86_400_000 + 1;
   const get = (y: number, name: string) => CN_HOLIDAYS.find((x) => x.year === y)!.off.find((o) => o.name === name)!;
+  assert.equal(days(get(2027, "春节").from, get(2027, "春节").to), 9);
+  assert.equal(days(get(2027, "国庆节").from, get(2027, "国庆节").to), 7);
   assert.equal(days(get(2025, "春节").from, get(2025, "春节").to), 8);
   assert.equal(days(get(2025, "国庆节、中秋节").from, get(2025, "国庆节、中秋节").to), 8);
   assert.equal(days(get(2026, "春节").from, get(2026, "春节").to), 9);
@@ -182,15 +187,15 @@ test("calc.deadline 在对 Agent 开放的工具清单内", () => {
   const t = findTool("calc.deadline")!;
   assert.equal(t.sideEffect, "read");
   assert.equal(t.resource, "pure");
-  assert.equal(t.version, "3"); // 第 61 批：加程序期间目录（type、foreign_domicile、asset）；第 65 批：加保全复议等五类期间
+  assert.equal(t.version, "4"); // 第 61 批：加程序期间目录（type、foreign_domicile、asset）；第 65 批：加保全复议等五类期间；V57：行政机关来文五类、向前数的期限
 });
 
 test("v9.4 复核 Q1-01/02：未收录年份按放假办法的固定日期假日处理；届满日是调休上班的周末时给警告", () => {
-  const a = calcDeadline(civil("2026-12-17", "day", 15));
-  assert.notEqual(a.deadline, "2027-01-01", "元旦不能是届满日");
-  assert.equal(dayStatus("2027-01-01").kind, "holiday");
-  assert.equal(dayStatus("2027-05-02").kind, "holiday", "2025 年起劳动节 2 天");
-  assert.equal(dayStatus("2027-10-03").kind, "holiday");
+  const a = calcDeadline(civil("2027-12-17", "day", 15));
+  assert.notEqual(a.deadline, "2028-01-01", "元旦不能是届满日");
+  assert.equal(dayStatus("2028-01-01").kind, "holiday");
+  assert.equal(dayStatus("2028-05-02").kind, "holiday", "2025 年起劳动节 2 天");
+  assert.equal(dayStatus("2028-10-03").kind, "holiday");
   assert.equal(dayStatus("2023-05-02").kind, "workday", "2025 年前劳动节 1 天（2023 未收录）");
   const b = calcDeadline(civil("2024-04-03", "day", 1));
   assert.equal(b.deadline, "2024-04-07");

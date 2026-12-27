@@ -13,6 +13,8 @@
  * 档位如实标注：所有场景都还没有通过法律质量门槛，统一为“试用”（结果是草稿，须律师复核）。
  */
 
+import { PARTIES_PREFIX } from "./parties.ts";
+
 export type BusinessLine = "litigation" | "transactional" | "inhouse";
 
 export const LINE_LABELS: Record<BusinessLine, string> = { litigation: "诉讼仲裁", transactional: "非诉", inhouse: "企业法务" };
@@ -122,6 +124,7 @@ export const NEEDS_PARTIES_CARDS = [
   "labor-arb-defense",
   "demand-lit",
   "demand-inhouse",
+  "letter-reply",
   "contract-draft",
   "corporate-resolutions",
   "agency",
@@ -139,21 +142,28 @@ export function cardGets(c: Pick<ScenarioCard, "gets">): string {
   return c.gets.map((g) => g.replace(/（[^）]*）/g, "").replace(/\.(docx|xlsx|pptx|md|pdf)\b/gi, "").trim()).filter(Boolean).join(" · ");
 }
 
+export type FileFormat = "Word" | "Excel" | "PPT" | "PDF";
+/** 交付件有哪几种格式，按出现顺序去重（说明类 .md 不算文件格式）。 */
+export function cardFormats(gets: readonly string[]): FileFormat[] {
+  const kind: Record<string, FileFormat> = { docx: "Word", xlsx: "Excel", pptx: "PPT", pdf: "PDF" };
+  return [...new Set(gets.flatMap((g) => [...g.matchAll(/\.(docx|xlsx|pptx|pdf)\b/gi)].map((m) => kind[m[1]!.toLowerCase()]!)))];
+}
+
 /** 交付件的律师写法（第 26 批，评审 U2-26②）：去掉扩展名，保留括注（开始面板、意图建议、输入框菜单用）。 */
 /**
- * 开始面板副标题（第 71 批，区域 6/8）：“诉讼仲裁 · 交付：测算说明（Word）、测算表（Excel）”——原先“交付 测算说明、诉讼成本与回收测算”
+ * 开始面板副标题（第 71 批，区域 6/8；V56 起不写业务线，目录已按办什么事分）：“交付：测算说明（Word）、测算表（Excel）”——原先“交付 测算说明、诉讼成本与回收测算”
  * 缺冒号，后半句把卡名又写了一遍。交付件名与卡名相同的按文件类型写“表格 / 文书”。纯函数。
  */
-export function deliverableSubtitle(c: Pick<ScenarioCard, "gets" | "line" | "title">): string {
+export function deliverableSubtitle(c: Pick<ScenarioCard, "gets" | "title">): string {
   const kind: Record<string, string> = { docx: "Word", xlsx: "Excel", pptx: "PPT", pdf: "PDF", md: "文字" };
   const generic: Record<string, string> = { docx: "文书", xlsx: "表格", pptx: "演示稿", pdf: "文件", md: "说明" };
   const items = c.gets.map((g) => {
     const ext = /\.(docx|xlsx|pptx|md|pdf)\b/i.exec(g)?.[1]?.toLowerCase() ?? "";
     let base = g.replace(/\.(docx|xlsx|pptx|md|pdf)\b/gi, "").replace(/（[^）]*）/g, "").trim();
-    if (!base || base === c.title) base = generic[ext] ?? "文件";
+    if (!base || base === c.title) base = /（([^）]*)）/.exec(g)?.[1] ?? generic[ext] ?? "文件"; // “合同沿革与现行条款（内部稿）.docx” → 内部稿，比“文书”说得清
     return kind[ext] ? `${base}（${kind[ext]}）` : base;
   });
-  return `${LINE_LABELS[c.line]} · 交付：${items.join("、")}`;
+  return `交付：${items.join("、")}`;
 }
 
 /** 材料一栏的短说明（第 71 批：开始面板、确认框、任务页同一口径）：全勾或一份不勾都是“全部 n 份”，勾了一部分写“已选 k/n 份”。纯函数。 */
@@ -169,6 +179,17 @@ export function getsPlain(c: Pick<ScenarioCard, "gets">): string[] {
 /** 卡片上的“需要”一行（v9.4）：去掉括注里的先后顺序说明（开始面板里有）。 */
 export function cardGives(c: Pick<ScenarioCard, "gives">): string {
   return c.gives.replace(/（[^）]*）/g, "").trim();
+}
+
+/** 首页卡片上“要：……”只写头一样，写得下；还要别的写“等”，全部在开始面板和悬停里。纯函数。 */
+export function cardNeeds(c: Pick<ScenarioCard, "gives">): string {
+  const all = cardGives(c);
+  const parts = all.split(/[；，、]|(?:或|和|与)(?=“)/).map((x) => x.trim());
+  // 太短的（“合同等”）说不清要什么，带上第二样；太长的在“与、或”处断开，窄窗口里不出省略号
+  let first = parts[0]!;
+  if (first.length <= 2 && parts[1]) first = `${first}、${parts[1]}`;
+  else if (first.length > 11) first = /^(.{4,11}?)[与或]/.exec(first)?.[1] ?? first;
+  return first.length < all.length ? `${first}等` : first;
 }
 
 /**
@@ -195,6 +216,18 @@ export function fieldRedirect(card: Pick<ScenarioCard, "fields">, values: Record
 
 /** 函件类型（与方法 demand-letter 的 references/letter-types.md 六类一致，第 26 批）。 */
 const LETTER_TYPES = ["催款律师函", "履行催告函", "解除前催告函", "解除通知", "向保证人主张权利通知", "停止侵权函"];
+
+/** 话里说清了发哪种函的，直接选上（V56 第十轮界面评审 U7：“发一封催款律师函”还要再选一次函件类型）。说得不准的留给律师选。 */
+export function guessLetterType(text: string): string | null {
+  const t = text.replace(/\s/g, "");
+  if (/保证人|担保人/.test(t) && /保证责任|担保责任|保证期间|承担责任|主张/.test(t)) return "向保证人主张权利通知";
+  if (/侵权|抄袭|盗用|仿冒/.test(t) && /停止|删除|下架/.test(t)) return "停止侵权函";
+  if (/解除(?:合同|协议|租约)?(?:的)?通知|通知[^，。；]{0,10}解除/.test(t)) return "解除通知";
+  if (/(?:否则|逾期|不[^，。；]{0,6}就)[^，。；]{0,10}解除/.test(t)) return "解除前催告函";
+  if (/催(?:款|收|付|缴)|欠(?:款|费|租)|(?:付|还|缴|结|补交|支付)(?:清|了)?[^，。；]{0,8}(?:款|钱|租金|货款|费)|付清|还款/.test(t)) return "催款律师函";
+  if (/履行|交货|交付|发货|开票|办理过户/.test(t)) return "履行催告函";
+  return null;
+}
 
 /** 按文件名与事项名预选合同类型的关键词（第 26 批）：先具体后宽泛；猜不出不选，律师自己选。 */
 const CONTRACT_TYPE_HINTS: [RegExp, string][] = [
@@ -303,14 +336,14 @@ export const SCENARIOS: ScenarioCard[] = [
     scenario: "a1.agent_task",
     skill: "issue-evidence-matrix",
     verb: "开始分析",
-    goal: "请梳理争点与证据：拟主张或需应对的请求为{claims}；我方诉讼地位：{side}；已知的对方抗辩：{defenses}。有我确认过的事实时只用确认的事实；还没有确认的，用材料载明的事实并标【未确认】，评估写“初步判断”。不评估胜诉率。",
+    goal: "请梳理争点与证据：拟主张或需应对的请求为{claims}；我方诉讼地位：{side}；已知的对方抗辩：{defenses}。全部事实都进矩阵，确认没确认另标一列；够不够只看有没有证据。对方的证据和我方材料里不利的话也对到要件，写明怎么答。不评估胜诉率。",
     fields: [
       { key: "side", label: "我方地位", kind: "select", options: ["原告 / 申请人", "被告 / 被申请人", "第三人"], required: true },
       { key: "claims", label: "涉及的请求", kind: "text", required: true, placeholder: "例如：支付货款 120 万元及逾期利息", help: "我方要主张的，或要应对的对方请求" },
       { key: "defenses", label: "已知的对方抗辩", kind: "text", placeholder: "例如：已付清；质量有问题；超过诉讼时效", more: true },
     ],
     minMaterials: 0,
-    steps: ["先用你确认过的事实，未确认的标【未确认】", "按请求拆成要件，标出一般由哪一方举证", "事实与证据挂到要件下，标出薄弱与缺证", "列出对方可能的抗辩和补证动作"],
+    steps: ["按请求和抗辩拆成要件，标出一般由哪一方举证", "事实与证据挂到要件下，写到第几页；没确认的事实另标", "找对方的反证和我方材料里不利的话，写怎么答", "标出薄弱与缺证，列补证动作"],
     intents: [["争点"], ["证据", "支撑"], ["补证"], ["要件"]],
   },
   // Z3 评审 §2.4、§8 P2 #28：诉讼线原来没有“案情分析 / 诉讼策略”，律师动笔写文书之前要先看清争点、证据强弱与风险
@@ -436,7 +469,7 @@ export const SCENARIOS: ScenarioCard[] = [
       { key: "received_on", label: "收到起诉状日期", kind: "date", required: true, help: "答辩期与管辖权异议期限从这天起算" },
       { key: "stance", label: "总体意见", kind: "select", options: ["全部不认可", "部分认可", "待确认（先问我）"] },
       // 只有律师能定、又会写进对外文书的取舍：开始时定下，不留到任务中途问
-      { key: "procedural", label: "程序抗辩与反诉", kind: "multi", options: ["管辖权异议", "诉讼时效抗辩", "主体不适格", "反诉", "先问我"] },
+      { key: "procedural", label: "程序抗辩与反诉", kind: "multi", options: ["管辖权异议", "有仲裁协议", "诉讼时效抗辩", "主体不适格", "反诉", "先问我"] },
       // 被告在境内没有住所的，答辩期为三十日（复核 RB16B-13）
       { key: "domicile", label: "被告境内住所", kind: "select", options: ["有", "没有（答辩期三十日）"], more: true },
     ],
@@ -680,7 +713,7 @@ export const SCENARIOS: ScenarioCard[] = [
     id: "labor-apply",
     line: "litigation",
     // V16 F2：与“劳动仲裁申请书”卡名几乎一样却不出申请书，改名
-    title: "劳动者请求梳理与金额测算",
+    title: "劳动争议方案（劳动者一方）",
     gives: "劳动合同、工资与考勤记录、解除通知等",
     // 第 27 批（评审 S3-15）：与方法实际产出同名；要成文用“劳动仲裁申请书”卡
     // 第 31 批（审查 B-03）：与方法实际交付同名、主交付物（应对方案）在前
@@ -778,7 +811,7 @@ export const SCENARIOS: ScenarioCard[] = [
     id: "case-law",
     line: "litigation",
     general: true,
-    title: "类案检索报告（用你提供的判决）",
+    title: "类案检索报告",
     gives: "你下载的判决书、裁定书（至少 2 份）；本案材料可一并勾选",
     gets: ["类案检索报告.docx", "类案对比表.xlsx"],
     scenario: "a1.agent_task",
@@ -786,7 +819,7 @@ export const SCENARIOS: ScenarioCard[] = [
     args: { mode: "类案比对" },
     primary: "类案检索报告.docx",
     verb: "开始比对",
-    goal: "请用我提供的裁判文书做类案比对：{question}。我方地位：{side}。逐案抽取要素、与本案比对并分为支持、对立、可区分，归纳裁判规则（写明样本边界），只引用材料里的判决，不凭记忆补案例。",
+    goal: "请做类案比对：{question}。我方地位：{side}。逐案抽取要素、与本案比对并分为支持、对立、可区分，归纳裁判规则（写明样本边界），只引用读到原文的判决：我给的材料，或经我同意后在专业数据库里检索到的；不凭记忆补案例。",
     fields: [
       // 第 71 批（区域 6）：与其他卡同一个下拉框、按事项立场预选；只做研究的选最后一项（原先是自由文字框、可不填）
       { key: "side", label: "我方地位", kind: "select", goalOnly: true, required: true, options: ["原告 / 申请人", "被告 / 被申请人", "第三人", "上诉人", "被上诉人", "只做研究（不选立场）"] },
@@ -885,6 +918,31 @@ export const SCENARIOS: ScenarioCard[] = [
     brief: CASE_BRIEF,
     steps: ["从材料中整理事实与依据", "起草函件正文", "核对引用", "列出发送前核对（收件人、送达方式、期限）"],
     intents: [["律师函"], ["催告"], ["催款函"], ["解除通知"], ["保证人", "主张"], ["保证期间"]],
+    notFor: ["收到", "发来", "来函", "回函"],
+  },
+  {
+    // V57 D-710：收到对方来函——先定今天做什么、哪天前回、哪些话别说，再出回函
+    id: "letter-reply",
+    line: "litigation",
+    general: true,
+    title: "收到来函怎么办",
+    gives: "对方的来函；相关合同与往来记录",
+    gets: ["来函应对（内部稿）.docx", "回函（草稿）.docx"],
+    scenario: "a1.agent_task",
+    skill: "demand-letter",
+    primary: "回函（草稿）.docx",
+    needsParties: true,
+    verb: "开始处理",
+    goal: "我方收到了对方来函（收到日期：{received_on}）。请先写清今天该做什么、哪天之前要回、哪些话别说，再起草回函。我方的想法：{stance_note}；回函名义：{sender}。",
+    fields: [
+      { key: "received_on", label: "收到日期", kind: "date", required: true, help: "答复、异议和解除权的期限多从这天起算" },
+      { key: "stance_note", label: "你的想法", kind: "text", goalOnly: true, placeholder: "例如：货款认，违约金不认；想谈分期" },
+      { ...SENDER, label: "回函名义", options: ["当事人自己回函", "本所受委托回函", "先问我"] },
+    ],
+    minMaterials: 1,
+    steps: ["读来函，对照合同和往来记录逐项核对", "算出哪天之前要回、有没有别的日子要抢", "列出现在别说、别签的话", "起草回函，只认你同意认的部分"],
+    intents: [["收到", "律师函"], ["收到", "催款函"], ["收到", "催告函"], ["收到", "解除", "通知"], ["回函"], ["来函"], ["发来", "函"]],
+    notFor: ["监管", "市场监督", "市监", "税务局", "网信办", "处罚", "责令"],
   },
   // ── 非诉 ──
   {
@@ -900,7 +958,7 @@ export const SCENARIOS: ScenarioCard[] = [
     fields: [
       { key: "type", label: "合同类型", kind: "select", options: CONTRACT_TYPES, required: true },
       { key: "focus", label: "重点关注", kind: "multi", options: ["付款", "交割 / 验收", "违约责任", "知识产权", "保密", "争议解决"] },
-      { key: "redline", label: "建议修订稿", kind: "select", options: ["不用，先看审查意见", "要：按审查意见直接在原件上写修订"], goalText: { "不用，先看审查意见": "", "要：按审查意见直接在原件上写修订": "审查意见出完后，按必须修改与建议修改的意见在原件上写一份建议修订稿（修订痕迹）" } },
+      { key: "redline", label: "建议修订稿", kind: "select", options: ["不用，先看审查意见", "要：按审查意见直接在原件上写修订"], goalText: { "不用，先看审查意见": "", "要：按审查意见直接在原件上写修订": "审查意见出完后，按必须改与尽量争的意见在原件上写一份建议修订稿（修订痕迹）" } },
       { key: "background", label: "交易背景", kind: "text", placeholder: "例如：对方强势、金额 300 万元、打算长期合作", help: "用来把握意见写得多激进。", more: true },
       { key: "paper", label: "文本由谁提供", kind: "select", options: ["对方的格式文本", "我方范本", "双方共同起草", "不清楚"], more: true },
     ],
@@ -951,7 +1009,7 @@ export const SCENARIOS: ScenarioCard[] = [
     scenario: "a1.agent_task",
     skill: "contract-redline",
     verb: "开始撰写",
-    goal: "请根据审查工作台里已接受或修改后接受的意见，写{audience}的修订说明，并整理内部谈判要点。",
+    goal: "请根据审查工作台里已接受或改后接受的意见，写{audience}的修订说明，并整理内部谈判要点。",
     fields: [{ key: "audience", label: "给谁看", kind: "select", options: ["致客户", "致对方", "致客户与致对方两版"], required: true }],
     // 第 31 批：不写时主交付物恒为方法 outputs 第一项“致客户”，选“致对方”提示词也要求出致客户版（误发对方即露底线）
     primaryBy: { field: "audience", map: { 致对方: "修订说明（致对方）.docx" } },
@@ -1057,6 +1115,28 @@ export const SCENARIOS: ScenarioCard[] = [
     steps: ["每个发现写事实出处、法律后果、交易影响与处理", "处理方案落到交易文件条款（先决条件、陈述保证等）", "“核查受限”的事项单独列出", "客户与目标公司的陈述标“陈述”，不写成已核实"],
     intents: [["尽调", "报告"], ["尽调", "发现"], ["尽职调查", "报告"]],
   },
+  {
+    // V57 D-709：我方卖出时按协议自己的定义逐份判断哪些合同要披露
+    id: "dd-disclosure",
+    line: "transactional",
+    title: "卖方披露清单",
+    gives: "交易协议（含“重大合同”的定义和陈述保证）、要逐份判断的合同",
+    gets: ["披露清单.docx（发给对方）", "披露核对表（内部稿）.xlsx"],
+    scenario: "a1.agent_task",
+    skill: "due-diligence",
+    args: { stage: "披露清单" },
+    primary: "披露清单.docx",
+    verb: "开始逐份判断",
+    goal: "我方是{side}，请按交易协议自己的定义逐份判断哪些合同要披露，出披露清单和内部核对表；交易类型：{deal_type}；基准日：{as_of}。要相对方同意才能办的只写进内部表。",
+    fields: [
+      { key: "side", label: "我方地位", kind: "select", options: ["卖方 / 出让方", "目标公司"], required: true },
+      { key: "deal_type", label: "交易类型", kind: "select", options: ["股权收购", "增资", "资产收购", "其他"], required: true },
+      { key: "as_of", label: "基准日", kind: "date", help: "协议写了披露基准日的不用填" },
+    ],
+    minMaterials: 2,
+    steps: ["从协议里取“重大合同”等定义，拆成逐项标准", "逐份合同写命中哪一项，不命中的写差在哪", "对外的清单只写事实；要对方同意的、判断理由放内部表", "判断不了的先列入，写明缺什么"],
+    intents: [["披露清单"], ["披露函"], ["披露", "重大合同"]],
+  },
   // v9.4 第 21 批：原“即将推出”的两项非诉转正（corporate-resolutions、closing-checklist）
   {
     id: "corporate-resolutions",
@@ -1134,7 +1214,7 @@ export const SCENARIOS: ScenarioCard[] = [
   {
     id: "contract-review-inhouse",
     line: "inhouse",
-    title: "合同审核",
+    title: "审合同",
     gives: "一份合同（Word 最佳）",
     gets: ["审查意见书（内部稿）.docx", "逐条审核意见（审查工作台）", "问题清单.xlsx（附件）", "建议修订稿（可选）"],
     scenario: "a1.agent_task",
@@ -1144,7 +1224,7 @@ export const SCENARIOS: ScenarioCard[] = [
     fields: [
       { key: "type", label: "合同类型", kind: "select", options: CONTRACT_TYPES, required: true },
       { key: "focus", label: "重点关注", kind: "multi", options: ["付款", "验收", "违约责任", "知识产权", "保密", "数据合规"] },
-      { key: "redline", label: "建议修订稿", kind: "select", options: ["不用，先看审查意见", "要：按审查意见直接在原件上写修订"], goalText: { "不用，先看审查意见": "", "要：按审查意见直接在原件上写修订": "审查意见出完后，按必须修改与建议修改的意见在原件上写一份建议修订稿（修订痕迹）" } },
+      { key: "redline", label: "建议修订稿", kind: "select", options: ["不用，先看审查意见", "要：按审查意见直接在原件上写修订"], goalText: { "不用，先看审查意见": "", "要：按审查意见直接在原件上写修订": "审查意见出完后，按必须改与尽量争的意见在原件上写一份建议修订稿（修订痕迹）" } },
       { key: "background", label: "交易背景", kind: "text", placeholder: "例如：对方强势、金额 300 万元、打算长期合作", help: "用来把握意见写得多激进。", more: true },
       { key: "paper", label: "文本由谁提供", kind: "select", options: ["对方的格式文本", "我方范本", "双方共同起草", "不清楚"], more: true },
     ],
@@ -1190,6 +1270,26 @@ export const SCENARIOS: ScenarioCard[] = [
     steps: ["先列触发清单：敏感信息、未成年人、共享、出境等", "法定告知事项逐项判定，附逐字原文", "核对政策声明与数据处理说明是否一致", "区分法定义务与管理建议，排出整改优先级"],
     intents: [["隐私政策"], ["个人信息", "合规"], ["个人信息保护"], ["数据", "合规"], ["App", "合规"], ["数据出境"], ["个保法"]],
     notFor: ["数据处理协议", "委托处理协议", "合同"],
+  },
+  // V57（D-712）：签了好几份补充协议之后，现在按哪条
+  {
+    id: "contract-history",
+    line: "transactional",
+    title: "合同沿革与现行条款",
+    gives: "主合同和全部补充协议、变更函、确认单（含签字页）",
+    gets: ["合同沿革与现行条款（内部稿）.docx", "现行条款对照表.xlsx"],
+    scenario: "a1.agent_task",
+    skill: "contract-history",
+    verb: "开始整理",
+    goal: "请把主合同和这些补充协议、变更文件理成现在有效的约定，截至 {as_of}。特别要看的条款：{focus}。两份文件说法冲突的并列出来由我定，不要替我选。",
+    fields: [
+      { key: "as_of", label: "截至哪天", kind: "date", help: "不填按今天" },
+      { key: "focus", label: "特别要看的条款", kind: "text", placeholder: "例如：付款期限、违约金、合同有效期" },
+    ],
+    minMaterials: 2,
+    steps: ["逐份读到签字页，记签署日和生效日", "按生效日列出每处改动，前后原文对照", "定现行条款，取最晚生效的那份", "说法冲突的并列两种写法和后果，留给你定"],
+    intents: [["补充协议", "按哪"], ["补充协议", "现行"], ["现行", "条款"], ["几份", "补充协议"], ["合同", "改过"], ["合同", "沿革"]],
+    notFor: ["起草补充协议", "拟补充协议", "回稿"],
   },
   // 第 61 批（V35，D-267）：已签合同的履约体检（外部评估 R4 dispute-and-performance-risk：拟签审查已有，履约阶段是空白）
   {
@@ -1256,6 +1356,26 @@ export const SCENARIOS: ScenarioCard[] = [
     intents: [["履约"], ["逾期", "交货"], ["对方", "违约"]],
   },
   {
+    // V57（D-699）：一件案子画成一张图；数据逐条核对来源，存成能直接拖改的演示稿
+    id: "case-visuals",
+    line: "litigation",
+    title: "案件图示（时间轴、关系图）",
+    gives: "这件案子的材料",
+    gets: ["案件图示.pptx（方块、连线都能直接拖改）"],
+    scenario: "a1.agent_task",
+    skill: "case-visuals",
+    verb: "开始画图",
+    goal: "请把这件案子画成图。画哪一种：{chart}；给谁看：{reader}；想让人看懂的是：{focus}。",
+    fields: [
+      { key: "chart", label: "画哪一种", kind: "select", options: ["时间轴（先后、隔了多久、哪些有争议）", "法律关系图（谁和谁、什么关系）", "证据关系图（请求、要件、事实、证据）", "看完材料再帮我选"], required: true },
+      { key: "reader", label: "给谁看", kind: "select", options: ["自己理清案情", "客户", "法官或仲裁员"] },
+      { key: "focus", label: "想让人看懂什么", kind: "text", placeholder: "例如：钱从谁转到谁、谁给谁担保" },
+    ],
+    minMaterials: 1,
+    steps: ["读材料，列出相关的节点、主体或要件", "逐条核对出处：来源、原话、金额对不上的不画", "排成一张图，存成能直接拖改的演示稿"],
+    intents: [["时间轴"], ["关系图"], ["可视化"], ["画", "图"]],
+  },
+  {
     // 第 27 批（评审 S2-18）：诉讼律师给客户的阶段报告是高频事；同一方法、诉讼线的卡名与汇报对象
     id: "case-report-lit",
     line: "litigation",
@@ -1301,7 +1421,7 @@ export const SCENARIOS: ScenarioCard[] = [
     // v9.4（S1 §0 第 6 条）：原来挂在通用案卷整理上，名不副实；改用劳动争议方法（模式 = 仲裁应对，立场 = 用人单位）
     id: "labor-response",
     line: "inhouse",
-    title: "劳动仲裁应对",
+    title: "劳动争议方案（用人单位一方）",
     gives: "仲裁申请书、劳动合同、工资与考勤、解除文件、规章制度",
     gets: ["劳动争议应对方案.docx", "请求项与敞口表.xlsx（附件）", "举证责任与证据清单.xlsx（附件）"],
     scenario: "a1.agent_task",
@@ -1393,6 +1513,44 @@ export const SCENARIOS: ScenarioCard[] = [
     intents: [["规章制度"], ["员工手册"], ["制度", "审查"], ["民主程序"], ["公示", "制度"]],
   },
   {
+    // V57 D-714：一部新规出来，本单位的制度差在哪
+    id: "policy-diff",
+    line: "inhouse",
+    title: "新规比对",
+    gives: "本单位现行制度；法规库里没有的新规，附官方文本",
+    gets: ["新规差距说明.docx", "新规要求对照表.xlsx"],
+    scenario: "a1.agent_task",
+    skill: "policy-review",
+    primary: "新规差距说明.docx",
+    verb: "开始比对",
+    goal: "请做新规比对：把《{new_rule}》逐条对照我们的制度，标出有、部分、没有，写明怎么补、谁来办；没比的条款写明为什么没比。",
+    fields: [{ key: "new_rule", label: "新规名称", kind: "text", required: true, placeholder: "例如：人工智能生成合成内容标识办法", help: "写全称，不用加书名号" }],
+    minMaterials: 1,
+    steps: ["把新规从第一条取到最后一条", "一项要求一行，先看管不管我们", "对照制度原文，标有、部分、没有", "写怎么补、谁来办、哪天前"],
+    intents: [["新规"], ["新办法"], ["新规定", "制度"], ["制度", "差在哪"], ["对照", "办法"], ["新出台"]],
+    notFor: ["民主程序", "员工手册合法"],
+  },
+  {
+    // V57 D-711：监管机关来文——先认文书、算期限、排分工，再写回函或申辩
+    id: "regulatory-letter",
+    line: "inhouse",
+    title: "监管来函应对",
+    gives: "来函或告知书全文（含最后一页）；涉及的合同、页面、台账",
+    gets: ["监管来函应对方案（内部稿）.docx", "回函或陈述申辩书（草稿）.docx"],
+    scenario: "a1.agent_task",
+    skill: "regulatory-letter",
+    verb: "开始处理",
+    goal: "公司收到了监管机关来文（收到日期：{received_on}）。请先认清是哪种文书、列出每个期限和谁在哪天前做什么，再起草回函或申辩。想要的结果：{goal}；来函写的事哪些认、哪些不认：{focus}。",
+    fields: [
+      { key: "received_on", label: "收到日期", kind: "date", required: true, help: "听证、缴款、复议都从这天起算，以签收单为准" },
+      { key: "goal", label: "想要的结果", kind: "select", options: ["先帮我判断", "尽快整改了结", "争取少罚或不罚", "不认，要申辩或听证"] },
+      { key: "focus", label: "哪些认、哪些不认", kind: "long", placeholder: "例如：页面确实上线过，但只有两天，没有卖出一件" },
+    ],
+    minMaterials: 1,
+    steps: ["认清文书种类，走到哪一步", "算出听证、申辩、缴款、复议的日子，取早的办", "核对机关写的事实、依据、程序和轻重", "排出谁在哪天前做什么，起草回函或申辩"],
+    intents: [["处罚", "告知书"], ["听证", "告知"], ["处罚决定书"], ["责令", "改正"], ["监管", "函"], ["市场监督", "通知"], ["市监局"], ["约谈"], ["行政", "询问"]],
+  },
+  {
     // v9.4 新增（S1 §5.4 #2）：企业收到起诉状或仲裁申请后的第一步——程序期限与管辖（procedure-check）
     id: "suit-received",
     line: "inhouse",
@@ -1426,7 +1584,7 @@ export function splitIssues(text: string): string[] {
  * 只列已有的场景卡；点开的是下一场景的开始面板（同一事项），材料在面板里照常勾选。
  */
 export const NEXT_STEPS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  casefile: ["issues", "case-analysis", "amount"],
+  casefile: ["issues", "case-analysis", "case-visuals"],
   "case-analysis": ["issues", "pleading", "defense", "litigation-budget"],
   issues: ["pleading", "defense", "amount"],
   defense: ["cross-exam", "hearing-outline", "agency"],
@@ -1451,16 +1609,22 @@ export const NEXT_STEPS: Readonly<Record<string, readonly string[]>> = Object.fr
   "contract-draft": ["contract-review", "audience-pack"],
   "dd-list": ["dd-findings"],
   "dd-findings": ["contract-draft", "closing-checklist", "research-deal"],
+  "dd-disclosure": ["closing-checklist", "contract-review"],
   amount: ["pleading", "demand-lit"],
   // 第 31 批（审查 B-18）：诉讼线的起诉状、律师函之后也指向诉讼线的进展汇报卡（原指向企业法务的“重大案件进展汇报”）
   pleading: ["preservation", "hearing-outline", "case-report-lit"],
   "research-lit": ["citation-audit", "pleading", "demand-lit"],
   "citation-audit": ["pleading", "agency"],
   "demand-lit": ["case-report-lit"],
+  "letter-reply": ["demand-lit", "case-analysis"],
+  "regulatory-letter": ["policy-review", "research-lit"],
+  "policy-diff": ["policy-review", "compliance-qa"],
   intake: ["research-lit", "casefile"],
   "contract-review": ["redline-notes", "redraft", "audience-pack"],
   "redline-notes": ["redraft", "audience-pack"],
   redraft: ["redline-notes", "audience-pack"],
+  // 只比出差异，要判断影响、拟回应意见的接着做重审
+  "redraft-local": ["redraft", "redline-notes"],
   "contract-review-inhouse": ["audience-pack", "compliance-qa"],
   "research-deal": ["contract-review"],
   "compliance-qa": ["demand-inhouse"],
@@ -1469,8 +1633,10 @@ export const NEXT_STEPS: Readonly<Record<string, readonly string[]>> = Object.fr
   "ruling-digest": ["appeal", "litigation-budget", "enforcement"],
   // 第 65 批：测算之后起诉、汇报或发函
   "litigation-budget": ["pleading", "case-report-lit", "demand-lit"],
+  "case-visuals": ["hearing-outline", "agency", "case-report-lit"],
   "case-law": ["appeal", "agency", "research-lit"],
   performance: ["demand-inhouse", "procedure", "amount"],
+  "contract-history": ["contract-review", "performance"],
   privacy: ["compliance-qa", "contract-review-inhouse"],
 });
 
@@ -1572,8 +1738,14 @@ export function numbered(items: readonly string[]): string {
 }
 
 /** 案情说明存成材料时的文件名（第 55 批）：固定前缀，方法与工作准则按这个名字认它是“律师陈述”。 */
-export function briefFilename(day: string): string {
-  return `案情说明（律师口述）${day}.txt`;
+export function briefFilename(day: string, title = "", taken: readonly string[] = []): string {
+  // 同一天给几件任务各写一份，都叫一个名字就分不清了：带上任务名，还重名的编号（第十一轮界面评审 V5）
+  const tag = [...title.replace(/[\\/:*?"<>|·\s]+/g, "")].slice(0, 16).join("");
+  const base = `案情说明（律师口述）${day}${tag ? ` ${tag}` : ""}`;
+  for (let n = 1; ; n++) {
+    const name = `${base}${n > 1 ? `（${n}）` : ""}.txt`;
+    if (!taken.includes(name)) return name;
+  }
 }
 /** 案情说明至少写这么多字才算数（几个字的“见附件”不算案情）。 */
 export const BRIEF_MIN_CHARS = 15;
@@ -1588,9 +1760,9 @@ export function caseGap(card: Pick<ScenarioCard, "brief" | "scenario">, s: { mat
 }
 
 /** 任务说明里指向案情说明的一句（写了案情才有）。 */
-export function briefGoalLine(card: Pick<ScenarioCard, "brief">, brief: string, day: string): string {
+export function briefGoalLine(card: Pick<ScenarioCard, "brief">, brief: string, file: string): string {
   if (!card.brief || !brief.trim()) return "";
-  return `${card.brief.label}见材料《${briefFilename(day)}》：这是我对情况的陈述，先读它；其中的事实按“待我确认”处理，不列进证据目录。`;
+  return `${card.brief.label}见材料《${file}》：这是我对情况的陈述，先读它；其中的事实按“待我确认”处理，不列进证据目录。`;
 }
 
 /**
@@ -1599,7 +1771,19 @@ export function briefGoalLine(card: Pick<ScenarioCard, "brief">, brief: string, 
  */
 export const INHOUSE_READER_LINE = "读者是本公司的业务部门与管理层：按企业法务的口径写，称“我方”“公司”，需要别人拍板的写“需业务部门决定”或“需管理层决定”，不写“客户”“本所”“律师处理”；给业务部门或管理层看的文书留出致送对象、出具部门与日期。";
 
-export function buildGoal(card: ScenarioCard, values: Record<string, string | string[]>, extra: string): string {
+/**
+ * 写给谁看：企业法务线的卡按事项来定（V57 第四轮界面评审必改 4：律所的诉讼事项里问一句话，答复却通篇“我方”“需管理层决定”）。
+ * 事项看得出是诉讼仲裁或非诉的按律所写；同一件事另有律所那一张、他偏挑了企业法务这一张的，照他挑的。
+ */
+export type Reader = "firm" | "inhouse";
+export function readerOf(card: Pick<ScenarioCard, "id" | "line" | "skill" | "title">, matter: { stance?: string | null } | null | undefined): Reader {
+  if (card.line !== "inhouse") return "firm";
+  const l = matterLine(matter);
+  if (!l || l === "inhouse") return "inhouse";
+  return SCENARIOS.some((c) => c.id !== card.id && c.skill === card.skill && c.line !== "inhouse" && c.title === card.title) ? "inhouse" : "firm";
+}
+
+export function buildGoal(card: ScenarioCard, values: Record<string, string | string[]>, extra: string, reader: Reader = card.line === "inhouse" ? "inhouse" : "firm"): string {
   const parts = card.goal.split(/(?<=[。；])/);
   const out = parts
     .map((seg) => {
@@ -1624,7 +1808,7 @@ export function buildGoal(card: ScenarioCard, values: Record<string, string | st
     while (j >= 0 && out[j] === "") j--;
     if (j >= 0 && out[j]!.endsWith("；")) out[j] = `${out[j]!.slice(0, -1)}。`;
   }
-  return [out.join("").trim(), card.line === "inhouse" ? INHOUSE_READER_LINE : "", extra.trim()].filter(Boolean).join("\n");
+  return [out.join("").trim(), reader === "inhouse" ? INHOUSE_READER_LINE : "", extra.trim()].filter(Boolean).join("\n");
 }
 
 /**
@@ -1704,12 +1888,27 @@ export function canStartPartial(card: Pick<ScenarioCard, "allowPartial" | "scena
 }
 
 /** 缺材料时的一句提示：审合同类写“请先添加合同”，回稿比对写清要哪两份，其余写还差几份。 */
-export function missingMaterialsText(card: Pick<ScenarioCard, "scenario" | "skill">, need: number): string {
+export function missingMaterialsText(card: Pick<ScenarioCard, "scenario" | "skill" | "gives">, need: number): string {
   if (card.scenario === "s1b.draft_compare") return "请依次勾选基线稿与对方回稿";
   if (card.skill === "contract-review") return "请先添加合同";
   if (card.skill === "doc-revise") return "请先添加要修改的 Word 文书";
   if (card.skill === "redraft-review") return "请依次勾选我方上一稿与对方回稿";
-  return `还需要选择 ${need} 份材料`;
+  return card.gives ? `还差材料：${card.gives}（至少 ${need} 份）` : `还需要选择 ${need} 份材料`;
+}
+
+/** 比对类要的是哪两份：直接说缺什么，不把“依次勾选”拼进“还差”里。 */
+function pairOf(card: Pick<ScenarioCard, "scenario" | "skill">): string | null {
+  if (card.scenario === "s1b.draft_compare") return "两份 Word：我方基线稿、对方回稿";
+  return card.skill === "redraft-review" ? "两份 Word：我方上一稿、对方回稿" : null;
+}
+
+/** 开始之前还差什么，一次说全：要填的、要添加的、要写的都列出来，不填好一样再冒出下一样（V56 产品评审 S1）。不差返回空串。 */
+export function startGaps(card: Pick<ScenarioCard, "scenario" | "skill" | "gives" | "brief">, g: { fields: readonly string[]; needDocs: number; wordGap: string | null; noCase: boolean }): string {
+  const xs = [
+    g.fields.length > 0 ? `填写${g.fields.join("、")}` : "",
+    g.wordGap ? "添加或勾选要修改的 Word 文书（.docx）" : g.needDocs > 0 ? (pairOf(card) ?? (card.gives ? `添加${card.gives}（至少 ${g.needDocs} 份）` : `选择 ${g.needDocs} 份材料`)) : g.noCase ? `写${card.brief?.label ?? "案情"}，或添加材料` : "",
+  ].filter(Boolean);
+  return xs.length === 0 ? "" : `还差：${xs.join("；")}`;
 }
 
 const LITIGATION_STANCES = new Set(["原告", "被告", "申请人", "被申请人", "第三人", "上诉人", "被上诉人", "劳动者", "plaintiff", "defendant"]);
@@ -1779,45 +1978,32 @@ export function stanceChipText(options: readonly string[] | undefined, stanceTex
   return `事项立场 ${stanceText} · 本卡请另选我方地位`;
 }
 
-type PickableMatter = { matter_id: string; stance?: string | null; created_at?: string | null; activity?: { last_at?: string } | null };
-
-/**
- * 开始面板的默认事项（Z3 评审 #1）：业务线与卡片一致的事项里，优先当前事项，其次最近用过的；
- * 没有一致的，退到看不出业务线的事项；都没有就返回 null（默认“新建事项”）。不会把非诉卡默认挂到诉讼事项上。
- * 当前事项看不出业务线（立场“其他”等）时照用当前事项——它不算不一致（lineMismatchText 也不提醒）；
- * 原先会被任意一件业务线一致的事项（常是示例事项）抢走，连同那件事项的材料一起默认勾选（第 31 批真实走查）。
- */
-export function pickMatterForCard(card: Pick<ScenarioCard, "line">, matters: PickableMatter[], currentId: string | null): string | null {
-  const current = matters.find((m) => m.matter_id === currentId);
-  if (current && matterLine(current) === null) return current.matter_id;
-  const recency = (m: PickableMatter) => String(m.activity?.last_at ?? m.created_at ?? "");
-  const byRecent = [...matters].sort((a, b) => recency(b).localeCompare(recency(a)));
-  for (const want of [card.line, null] as (BusinessLine | null)[]) {
-    const cands = byRecent.filter((m) => matterLine(m) === want);
-    if (cands.length === 0) continue;
-    return (cands.find((m) => m.matter_id === currentId) ?? cands[0]!).matter_id;
-  }
-  return null;
-}
-
 /**
  * 开始面板挂哪个事项（复核 B13-U05）：指定了事项（深链 #/start/<场景>/<事项>、事项页“/ 方法”）就只用它——
  * 它不在列表里（已结案，或不在最近的 100 个里）时返回 null 并标 missing，**不**自动换成别的事项（误挂会让材料与成果进错案卷）；
- * 没指定才按卡片业务线挑。
+ * 没指定的只认律师这次在首页亲手选的；没选就空着，请他在面板里选（V56 评审 P0-1：原来按业务线替他挑一个，会把材料与成果放进别的客户的案卷）。
  */
-export function startMatterFor(keep: string | undefined, matters: PickableMatter[], currentId: string | null, card: Pick<ScenarioCard, "line">, chosen = false): { matterId: string | null; missing: boolean } {
+export function startMatterFor(keep: string | undefined, matters: readonly { matter_id: string }[], currentId: string | null): { matterId: string | null; missing: boolean } {
   if (keep) return matters.some((m) => m.matter_id === keep) ? { matterId: keep, missing: false } : { matterId: null, missing: true };
-  // 律师在首页亲手选了事项、或在输入框里对着这个事项写了任务（chosen）：照用，业务线不一致只在面板里提醒（lineMismatchText），
-  // 不换成别的事项（第 34 批 T1b 真实走查：选了“承包人”立场的工程款事项，点“起草起诉状”后面板换成了另一件诉讼事项）
-  if (chosen && currentId && matters.some((m) => m.matter_id === currentId)) return { matterId: currentId, missing: false };
-  return { matterId: pickMatterForCard(card, matters, currentId), missing: false };
+  return { matterId: currentId && matters.some((m) => m.matter_id === currentId) ? currentId : null, missing: false };
 }
 
 /** 所选事项与卡片业务线不一致时的一行提醒（不阻断）；一致或看不出时返回 null。 */
-export function lineMismatchText(card: Pick<ScenarioCard, "line" | "title">, matter: { stance?: string | null } | null | undefined): string | null {
+export function lineMismatchText(card: Pick<ScenarioCard, "line" | "title">, matter: { stance?: string | null; stage?: string | null } | null | undefined): string | null {
   const l = matterLine(matter);
-  if (!l || l === card.line) return null;
-  return `这是${LINE_LABELS[l]}事项。确定在这里做「${card.title}」吗？`;
+  // 函件、检索、图表哪种事项都用得上（V57 第五轮界面评审：做过催款函的事项里再写一封，还橙字问“确定在这里做吗”）
+  if (!l || l === card.line || /律师函|催告函|来函|检索|时间线|图谱|可视化/.test(card.title)) return null;
+  // 劳动争议两边都可能在诉讼仲裁线或企业法务线：用人单位做劳动仲裁答辩书不是走错了地方（V56 UI 评审）
+  const stance = String(matter?.stance ?? "").trim();
+  if (/^(用人单位|劳动者)/.test(stance)) {
+    if (/劳动/.test(card.title)) return null;
+    // 起诉到法院以后用的确实是答辩状：只说清两张卡的分别，不说走错了
+    if (/答辩状/.test(card.title)) return `我方是${stance}：还在仲裁阶段的，用「劳动仲裁答辩书」；已经起诉到法院的，用这一张。`;
+    if (card.line === "litigation") return null;
+  }
+  // 案子已经在仲裁、诉讼、执行里：不管我方叫什么，用诉讼仲裁的卡都对
+  if (card.line === "litigation" && ["pre_filing", "arbitration", "first_instance", "second_instance", "retrial", "enforcement"].includes(String(matter?.stage ?? ""))) return null;
+  return `这个事项我方是${stance}，「${card.title}」多用在${LINE_LABELS[card.line]}事项里。确定在这里做吗？`;
 }
 
 /**
@@ -1835,12 +2021,26 @@ export function sampleBannerText(m: { stance?: string | null } | null | undefine
   return "示例事项：合同与审查意见是虚构的，只在这台电脑上。去“材料”打开审查意见，逐条决定后生成修订稿。";
 }
 
+export const isCompareCard = (card: Pick<ScenarioCard, "scenario" | "skill">): boolean => card.scenario === "s1b.draft_compare" || card.skill === "redraft-review";
+/**
+ * 两份稿子哪份是我方的、哪份是对方回的：按文件名认，返回 [我方, 对方]；认不准返回 null，让律师自己勾——弄反了，报告会得出相反的结论（V56 界面评审 S4）。
+ */
+export function pairDrafts(docs: readonly { document_version_id: string; filename: string }[]): [string, string] | null {
+  if (docs.length !== 2) return null;
+  const side = (n: string): "ours" | "theirs" | null => (/我方|本方|我所|基线|上一稿|原稿|发出稿/.test(n) ? "ours" : /对方|回稿|反馈稿|修订稿|markup|redline|counter/i.test(n) ? "theirs" : null);
+  const [a, b] = [side(docs[0]!.filename), side(docs[1]!.filename)];
+  if (a === b) return null;
+  const firstIsOurs = a === "ours" || b === "theirs";
+  const pair = firstIsOurs ? [docs[0]!, docs[1]!] : [docs[1]!, docs[0]!];
+  return [pair[0]!.document_version_id, pair[1]!.document_version_id];
+}
+
 /**
  * 开始面板默认勾哪些材料。documents 按导入时间新的在前（matters.get：ORDER BY created_at DESC）。
  * V14 第 39 批真实走查 T2R2：针对一份文书的方法原写“只预选最近一份 Word”，却把列表反过来取，勾上的是最早那份——
  * 律师在成果页点“作为底稿继续修改”后，开始面板勾的是原件而不是刚加进来的上一轮稿子，直接开始就在原件上改了第二轮。
  */
-export function preselectDocs(card: Pick<ScenarioCard, "minMaterials" | "scenario" | "skill">, all: readonly { document_version_id: string; filename: string; supersedes?: string | null }[]): string[] {
+export function preselectDocs(card: Pick<ScenarioCard, "minMaterials" | "scenario" | "skill">, all: readonly { document_version_id: string; filename: string; supersedes?: string | null }[], said = ""): string[] {
   // 第 71 批（主 Agent 拍板）：不需要材料也能做的卡（minMaterials 0）仍一份不预选——没勾 = 助手按需读取本事项全部材料（D-183），
   // 改成默认全勾会把这 17 张卡从“按需读取”变成“材料快照交给助手”，读取行为与用量都会变，不为显示统一而改行为。
   // “全部材料”的显示已统一：开始面板全勾、全不勾都写“全部 N 份”，确认框、任务页、复核页（已读 x/N 份）同一口径
@@ -1849,10 +2049,23 @@ export function preselectDocs(card: Pick<ScenarioCard, "minMaterials" | "scenari
   const old = new Set(all.map((d) => d.supersedes).filter((x): x is string => typeof x === "string" && x.length > 0));
   const docs = all.filter((d) => !old.has(d.document_version_id));
   // 回稿重审要按“上一稿、回稿”的顺序勾两份（第 31 批：原先全选，案卷里有第三份稿时顺序就不是律师心里那两份）
-  if (card.scenario === "s1b.draft_compare" || card.skill === "redraft-review") return [];
+  // 案卷里正好两份 Word、又认得出谁是谁的，替他摆好
+  if (isCompareCard(card)) return pairDrafts(docs.filter((d) => /\.docx$/i.test(d.filename))) ?? [];
   // 针对一份文书的方法（审合同、按意见修改、文稿体检）只预选最近一份 Word（第 31 批：后两张原先把案卷里的证据也全勾上）
   if (card.skill === "contract-review" || card.skill === "doc-revise" || card.skill === "citation-check") {
-    const word = docs.find((d) => d.filename.toLowerCase().endsWith(".docx"));
+    const words = docs.filter((d) => d.filename.toLowerCase().endsWith(".docx"));
+    // V56 评审 P0-1：审合同只预选看着像合同的那份（原话点了名的优先）；案卷里没有像合同的，一份都不选，请律师先放进来——
+    // 原来随手拿最近一份 Word，劳动案里会把内部说明当成“要审的合同”
+    if (card.skill === "contract-review") {
+      const asked = /([一-龥]{0,12}(?:协议|合同|租约|章程|条款))/.exec(said.replace(/(这份|这个|一下|审查|审核|审阅|审一审|审|看看|帮我|对方|发来|的)/g, " "))?.[1]?.trim();
+      const pool = [...words, ...docs.filter((d) => !words.includes(d))];
+      const hit = (asked && asked.length > 2 ? pool.find((d) => d.filename.includes(asked)) : undefined) ?? pool.find((d) => /(合同|协议|租约|章程|条款|订单|agreement|contract|\bSPA\b|\bNDA\b|\bMSA\b|\bSOW\b)/i.test(d.filename) && !/(说明|通知|函|起诉|答辩|申请书|判决|裁定|笔录|意见|清单)/.test(d.filename));
+      return hit ? [hit.document_version_id] : docs.length === 1 ? [docs[0]!.document_version_id] : [];
+    }
+    // 话里点了名的那一份（“把租赁合同里的违约金改低”），没点名的取最近一份
+    const nouns = [...said.matchAll(/起诉状|答辩[状书]|代理词|上诉状|申请书|律师函|意见书|备忘录|(?:[一-龥]{2}(?=合同|协议))?(?:合同|协议)|租约|章程/g)].map((m) => m[0]);
+    // 点了名、材料里没有这一种的（“把答辩状改短一点”，案卷里只有合同）：不拿别的顶上，留给律师勾（V56 第八轮界面评审 S2）
+    const word = words.find((d) => said.includes(d.filename.replace(/\.docx$/i, ""))) ?? words.find((d) => nouns.some((n) => d.filename.includes(n))) ?? (card.skill === "doc-revise" && nouns.length > 0 ? undefined : words[0]);
     // V16 A4：“按你的意见修改文书”只在 Word 原件上改——没有 .docx 时不预选别的文件（此前会勾上一份 .txt）
     if (card.skill === "doc-revise") return word ? [word.document_version_id] : [];
     return word ? [word.document_version_id] : docs.slice(0, 1).map((d) => d.document_version_id);
@@ -1869,7 +2082,7 @@ const RELATED_DOCS: Record<string, RegExp> = {
   "agency-statement": /判决|笔录|起诉状|答辩|证据|质证/,
   "labor-arbitration-draft": /仲裁申请|受理|解除|劳动合同|手册|考勤|工资/,
   "enforcement-application": /判决|调解书|裁定|裁决|生效|还款/,
-  "contract-review": /补充协议|附件|主合同|框架协议|报价|技术(?:协议|要求|规格)|订单|工作说明|\bSOW\b|验收标准|保密协议|往来邮件|谈判/i,
+  "contract-review": /补充协议|附件|主合同|框架协议|报价|技术(?:协议|要求|规格)|订单|工作说明|\bSOW\b|验收标准|保密协议|往来邮件|谈判|沟通|客户|微信|纪要|会议|记录|要求|底线/i,
 };
 /**
  * 勾了一部分材料、同事项里还有这类任务通常用得上的没勾：列出来让律师决定，不替律师勾（勾选就是边界，D-183）。
@@ -1881,6 +2094,19 @@ export function relatedUnpicked<T extends { document_version_id: string; filenam
   const old = new Set(all.map((d) => d.supersedes).filter((x): x is string => typeof x === "string" && x.length > 0));
   return all.filter((d) => !picked.includes(d.document_version_id) && !old.has(d.document_version_id) && re.test(d.filename));
 }
+
+/** 勾了一部分时，事项里没带给助手的那几份（旧版本、已移除的不算）。开始前写明，不替律师勾。 */
+export function leftOut<T extends { document_version_id: string; filename: string; supersedes?: string | null; quarantined_at?: string | null }>(all: readonly T[], picked: readonly string[]): T[] {
+  if (picked.length === 0) return [];
+  const old = new Set(all.map((d) => d.supersedes).filter((x): x is string => typeof x === "string" && x.length > 0));
+  return all.filter((d) => !picked.includes(d.document_version_id) && !old.has(d.document_version_id) && !d.quarantined_at && !d.filename.startsWith(PARTIES_PREFIX));
+}
+
+/** 三份以内全写名字，多了写前两份加总数。 */
+export const leftNames = (docs: readonly { filename: string }[]): string => {
+  const n = docs.map((d) => `《${d.filename.replace(/\.[A-Za-z0-9]{2,5}$/, "")}》`);
+  return n.length <= 3 ? n.join("") : `${n.slice(0, 2).join("")}等 ${n.length} 份`;
+};
 
 /**
  * 只能在 Word 原件上做的方法（V16 A4：按你的意见修改文书）还缺 Word 文书时的一句话；不缺或不是这类方法时返回 null。
@@ -1900,7 +2126,7 @@ export function wordDocGap(card: Pick<ScenarioCard, "skill">, docs: readonly { d
 export function materialScopeText(picked: number, total: number): string {
   if (picked === 0) return `没有勾选材料：助手可以读本事项的全部 ${total} 份材料。只想让它看其中几份，就勾上那几份。`;
   if (picked >= total) return `助手只读勾选的材料（本事项 ${total} 份都勾了）。`;
-  return `助手只读勾选的 ${picked} 份；没勾的 ${total - picked} 份这次不会读取，也不会发给 AI。`;
+  return `助手只读勾选的 ${picked} 份；没勾的 ${total - picked} 份这次不会读取，AI 只看得到文件名；你在争点页定过的、确认过的论点仍会带上。`;
 }
 
 /**
@@ -1910,5 +2136,5 @@ export function materialScopeText(picked: number, total: number): string {
 export function followUpMaterialsText(prev: number, added: number, rest: number): string {
   const left = Math.max(0, rest - added);
   if (added === 0) return `沿用上一轮的 ${prev} 份材料。本事项另有 ${rest} 份没给助手：需要它看的，勾上再追问。`;
-  return `沿用上一轮的 ${prev} 份，这一轮补充 ${added} 份${left > 0 ? `；其余 ${left} 份仍不会读取，也不会发给 AI` : ""}。`;
+  return `沿用上一轮的 ${prev} 份，这一轮补充 ${added} 份${left > 0 ? `；其余 ${left} 份仍不会读取，AI 只看得到文件名` : ""}。`;
 }

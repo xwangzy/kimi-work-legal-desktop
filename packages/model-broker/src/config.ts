@@ -5,7 +5,7 @@
  * - 思考控制按模型族（第 49 批）：K3 系列始终思考、不支持 thinking 参数，用顶层 reasoning_effort（low / high / max）调强度；
  *   K2.6 用 thinking.type（enabled / disabled），不支持 reasoning_effort。见 thinkingControl 与 thinkingParams()；
  * - K3 厂商默认 max，本产品默认 high，代理按步骤下调，max 只在律师显式选择时使用；
- * - 价格为占位版本（price-v0-placeholder）：探针 9 实测后校准，客户点数与真实成本分账；
+ * - 价格是官方公开价，只用于本机估算；真正扣多少以网关账单为准；
  * - 供应商故障不静默切换其他厂商模型（§10.1 故障）：端点配置显式、报错显式；
  * - 三种模型端点（§10.2）：标准 / 自带密钥 / 私有模型，按事项选定；v9 阶段 4 起端点地址与凭据只在出站闸门进程（标准端点 = 法律模型网关），
  *   本包不持有任何上游地址或密钥。
@@ -45,19 +45,20 @@ function tokensEnv(e: BrokerEnv, name: string, fallback: number): number {
   return Number.isInteger(n) && n >= 1_000 && n <= 48_000 ? n : fallback;
 }
 
-export const PRICE_VERSION = "price-v0-placeholder-2026-10-01";
+export const PRICE_VERSION = "official-2026-12";
 
 /** 微元 / token（1 元 = 1e6 微元）。 */
 export interface PriceRow {
   uncached_input: number;
   cached_input: number;
+  /** 写进缓存的那部分按这个价，代替未命中价 */
   cache_write: number;
   output: number; // 含推理 token
 }
 
 export const PRICES: Record<string, PriceRow> = {
-  k3: { uncached_input: 4, cached_input: 1, cache_write: 5, output: 16 },
-  k26: { uncached_input: 2, cached_input: 0.5, cache_write: 2.5, output: 8 },
+  k3: { uncached_input: 13, cached_input: 1.3, cache_write: 26, output: 68 }, // kimi-k3.1-pro；写入按 1 小时缓存算
+  k26: { uncached_input: 6.5, cached_input: 1.1, cache_write: 6.5, output: 27 },
 };
 
 export interface BrokerEnv {

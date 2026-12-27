@@ -44,6 +44,7 @@ async function fixture(
     broker,
     work: { zone: "work", root: work },
     readOnlyRoots: [materials],
+    aliases: { [work]: "/matter/work", [materials]: "/matter/materials" },
     pathClass: PATH_CLASS,
     tmpDir: join(base, "w-tmp"),
     supervisor: {
@@ -101,6 +102,29 @@ describe("W-core 执行域", () => {
     assert.equal(s.dns, "ERR_ACCESS_DENIED");
     assert.equal(s.readEtc, "ERR_ACCESS_DENIED");
     assert.match(s.node, /^v26\./);
+  });
+
+  test("短名（V57 D-774）：同一目录两个名字看到的是同一份；按短名写的落到工作区，材料按短名也只读", async () => {
+    const r = await collect(
+      await sh(fx, `cat /matter/materials/001-借款合同.txt | head -1; mkdir -p /matter/work/短名; echo 甲 > /matter/work/短名/a.txt; cat 短名/a.txt; python3 -c "open('/matter/work/短名/b.txt','w').write(open('短名/a.txt').read())"; cp 短名/b.txt '${shp(fx.work)}/短名/c.txt'; ls /matter/work/短名`),
+    );
+    assert.match(r.out, /^借款金额：人民币 100,000 元\n甲\na\.txt\nb\.txt\nc\.txt\n$/, r.out + r.err);
+    const ro = await collect(await sh(fx, "echo x > /matter/materials/x.txt"));
+    assert.notEqual(ro.code, 0);
+    assert.match(ro.err, /read-only/);
+    assert.deepEqual(readdirSync(join(fx.work, "短名")).sort(), ["a.txt", "b.txt", "c.txt"]);
+    assert.equal(readFileSync(join(fx.work, "短名", "c.txt"), "utf8"), "甲\n");
+    assert.ok(!existsSync(join(fx.materials, "x.txt")));
+  });
+
+  test("往材料区写（V57）：命令停在那一句，前面写好的留下，后面的不执行；不当成执行域出错", async () => {
+    const r = await collect(await sh(fx, "echo 写好了 > 先写的.txt; echo x > /matter/materials/x.txt; echo 不该有 > 后写的.txt"));
+    assert.equal(r.code, 1);
+    assert.match(r.err, /材料区只读：命令停在这一句/);
+    assert.doesNotMatch(r.err, /内部错误|未写回/);
+    assert.equal(readFileSync(join(fx.work, "先写的.txt"), "utf8"), "写好了\n");
+    assert.equal(existsSync(join(fx.work, "后写的.txt")), false);
+    assert.equal(existsSync(join(fx.materials, "x.txt")), false);
   });
 
   test("流式输出：顶层语句结束即流出（sleep 前的输出在命令结束前到达）；退出码如实", async () => {

@@ -26,6 +26,8 @@ const OPEN_METHODS = new Map([
   ["firm_templates.add", "file"],
   // 第 78 批（D-379）：通用办公的附件（本机抽文字核对后暂存）
   ["office.stage", "path"],
+  // 问答附件（V56）：内核在本机抽文字、核对当事人
+  ["chat.stage", "path"],
   // 第 78 批：成批导入（.zip 压缩包）
   ["materials.bundle_open", "path"],
   // Word 导回：选中或拖进来的修改稿；先认一认是哪份稿子的（V55 C2）
@@ -44,6 +46,8 @@ const FOLDER_METHODS = new Map([
   ["archive.set", "dir"],
   // 第 78 批：成批导入（选中或拖进来的文件夹）
   ["materials.bundle_open", "path"],
+  // V57 D-744：把一个文件夹的 Markdown、Word 导进知识库
+  ["kb.import", "path"],
 ]);
 /** 写出类方法：保存句柄换成内核参数名。 */
 const SAVE_METHODS = new Map([
@@ -67,6 +71,9 @@ const SAVE_METHODS = new Map([
   ["deadlines.export", "save_path"],
   // 用时表（V55 M）：只含数值
   ["metrics.export", "save_path"],
+  ["research.export", "save_path"],
+  // V57 D-744：知识条目整库导出成 .md 文件夹（压缩包）
+  ["kb.export", "save_path"],
 ]);
 /** 渲染进程带来的一切路径类参数一律剥掉（复核 S5A-01：否则内核会按页面给的路径读写，含 UNC 网络路径引起的 SMB 外连）。 */
 const PATH_KEYS = ["path", "file", "save_path", "share_dir", "dir", "out", "target"];

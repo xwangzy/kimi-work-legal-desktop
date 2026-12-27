@@ -1,6 +1,7 @@
 /**
  * 事项：新建、修改、结案、成员、交接、共享与删除确认。
  */
+import { partyGuessOf } from "../../services/party-guess.ts";
 import { AUTHORIZATION_AUDIT_ACTION, subprocessorsFor } from "../../services/ai-authorization.ts";
 import { CollabScope, ConsentStatus, DomainError, ModelEndpoint, forbidden, newId, notFound, sha256Hex, validation } from "@zr-legal/domain";
 import { IS_LIBRARY_SQL } from "../../services/library.ts";
@@ -14,9 +15,10 @@ import { assertMayJoin } from "../../services/isolation.ts";
 import { assertNotSample } from "../../services/sample-matter.ts";
 import { assertPersonalMatterAllowed, removedCopySealed } from "../../services/firm-duties.ts";
 import { basisCompleteOf, dataLevelOf, parseBasis } from "../../egress/gate-host.ts";
+import { settleCards } from "../../services/card-marks.ts";
 import { buildMatterArchive } from "../../services/matter-archive.ts";
 import { canonicalJson, generateMatterKey, unwrapMatterKey } from "@zr-legal/keys";
-import { countTokens } from "@zr-legal/tokenizer";
+import { countTokens, givenOf } from "@zr-legal/tokenizer";
 import { deviceTombstoned } from "../../ledger-signer.ts";
 import { directoryGated } from "../../device-directory.ts";
 import { docxRenderReport } from "../../tools/tools/docx.ts";
@@ -26,13 +28,14 @@ import { folderViewOf } from "../../services/matter-folder.ts";
 import { governanceBody, noteConfirmationUsed, riskMembers } from "../../services/firm-governance.ts";
 import { localRunSql } from "../../services/run-ownership.ts";
 import { nowIso } from "../../db.ts";
-import { pendingChecks, unsignedLatestArtifacts } from "../../services/pending-checks.ts";
+import { unclearIn } from "../../services/ocr-uncertain.ts";
 import { recordAuthorization, sameAuth } from "../../services/authorization-sync.ts";
 import { removalReachesTeam } from "../../services/material-removal.ts";
 import { searchBlocked } from "@zr-legal/firm-trust";
 import { wrapForEscrow, wrapForMembers, wrapForSelf } from "../../key-wrap.ts";
+import { notedDocuments } from "../../services/pdf-notes.ts";
 import { writeExportFile } from "../../services/export-file.ts";
-import { type Handler, artifactCitationsFor, audit, basisFrom, matterFactsFrom, matterOut, parseJson, requireMatterAccess } from "../model.ts";
+import { type Handler, audit, basisFrom, matterFactsFrom, matterOut, parseJson, requireMatterAccess } from "../model.ts";
 import type { ApiContext } from "./context.ts";
 
 export const mattersHandlers = (cx: ApiContext): Record<string, Handler> => ({
@@ -155,7 +158,7 @@ export const mattersHandlers = (cx: ApiContext): Record<string, Handler> => ({
               m.model_endpoint, m.collab_scope, m.consent_status, m.basis, m.basis_source, m.basis_ref, m.basis_notice_version, m.full_pseudonym, m.key_dates, m.status, m.created_at, m.stage, m.event_date, m.region,
               m.lifecycle, m.closed_at, m.retention_until, m.legal_hold, m.legal_hold_reason, m.purged_at
          FROM matters m JOIN open_matter_members mm ON mm.matter_id = m.matter_id AND mm.user_id = ? AND mm.removed_at IS NULL
-        WHERE m.tenant_id = ? AND m.status = 'active' AND (m.lifecycle <> 'purged' OR ? = 1) AND NOT ${IS_LIBRARY_SQL} ORDER BY m.created_at DESC LIMIT 100`,
+        WHERE m.tenant_id = ? AND m.status = 'active' AND (m.lifecycle <> 'purged' OR ? = 1) AND NOT ${IS_LIBRARY_SQL} ORDER BY m.created_at DESC LIMIT 2000`,
       [id.userId, id.tenantId, _p?.include_purged === true ? 1 : 0],
     );
     // 进行中与等你确认的任务（UIUX 增量评审 P0-F：侧栏状态点、窗口标题与系统通知，离开执行页也知道有任务在等你）
@@ -210,6 +213,8 @@ export const mattersHandlers = (cx: ApiContext): Record<string, Handler> => ({
         basis_recorded_at: lastAuth.get(m.matter_id)?.at ?? null,
         basis_recorded_by: lastAuth.has(m.matter_id) ? cx.personNameOf(lastAuth.get(m.matter_id)!.by, id.tenantId) : null,
         ...(samples.has(m.matter_id) ? { is_sample: true } : {}),
+        // V56：“只看”的人选事项时就标出来，不等填完、点了开始才拦
+        can_write: cx.canWriteMatter(m.matter_id, id),
         // 第 73 批：已被负责人移出（与 matters.get 同一判定；侧栏、列表、搜索标“已移出”、不挂团队共享记号）
         removed_me: m.collab_scope === CollabScope.team && cx.removedFromMatter(m.matter_id),
         // 第 74 批（D-320）：负责人已删除这个团队共享事项（删除声明核验通过；中软上的副本 7 天内彻底清除）
@@ -222,6 +227,7 @@ export const mattersHandlers = (cx: ApiContext): Record<string, Handler> => ({
   },
   "matters.get": (p, id) => {
     const matter = requireMatterAccess(cx.db, String(p?.matter_id ?? ""), id);
+    const noted = notedDocuments(cx.db, matter.matter_id);
     const docs = cx.db.all(
       `SELECT dv.document_version_id, dv.filename, dv.sha256, dv.size_bytes, dv.mime, dv.storage_mode, dv.created_at, dv.quarantined_at, dv.quarantine_reason, dv.rel_path, dv.supersedes, dv.uploaded_by, dr.role,
               (SELECT pv.quality_flags FROM parse_versions pv WHERE pv.document_version_id = dv.document_version_id ORDER BY pv.created_at DESC, pv.rowid DESC LIMIT 1) AS quality_flags_json
@@ -232,6 +238,10 @@ export const mattersHandlers = (cx: ApiContext): Record<string, Handler> => ({
       ...d,
       // 第 79 批 D-406：最新解析版本的解析标记（扫描页、识别不清页……）。材料表原先读 d.quality_flags 却从未返回，扫描件也只显示“已读取”
       quality_flags: parseJson<string[]>(quality_flags_json ?? null, []),
+      // 识别不清的写明是哪几个字（V57 产品负责人第四轮）；扣下的材料不给原文
+      ...(!d.quarantined_at && /ocr_low_quality_pages/.test(String(quality_flags_json ?? "")) ? { unclear: unclearIn(cx.db, String(d.document_version_id)) } : {}),
+      // 写过批注的 PDF（V57 D-1041）
+      has_notes: noted.has(String(d.document_version_id)),
       // 第 76 批 R4-08（D-355 待拍板的保守默认）：本人此刻移除这份会不会随同步传到同事电脑（团队共享事项里负责人或导入者才会）——
       // 界面据此写移除确认文案，不靠界面猜
       removal_reaches_team: removalReachesTeam(cx.db, matter.matter_id, id.userId, d.uploaded_by),
@@ -261,7 +271,7 @@ export const mattersHandlers = (cx: ApiContext): Record<string, Handler> => ({
         basis_recorded_by: authHistory[0]?.recorded_by ?? null,
         authorization_history: authHistory,
         // 第 73 批（P2-3）：按事项范围的次处理者清单与数据去向
-        subprocessors: subprocessorsFor(matter.collab_scope),
+        subprocessors: subprocessorsFor(matter.collab_scope, cx.externalReach(id.tenantId, id.userId)),
         data_flows: cx.dataFlowsOf(matter.matter_id, matter.collab_scope),
         // V55 恢复第 8 项：这个事项关了外部检索没有；null = 没连控制面的形态，没有这个开关
         search_blocked: cx.deps.governance && cx.deps.firmGov ? searchBlocked(governanceBody(cx.db, id.tenantId), cx.deps.governance.anonIdOf(matter.matter_id)) : null,
@@ -468,6 +478,7 @@ export const mattersHandlers = (cx: ApiContext): Record<string, Handler> => ({
     // D-225：每次记录或重新确认授权都追加一条明文记录（历史不覆盖）
     if (basisSourceNext?.v) cx.auditAuthorization(id, matter.matter_id, basisSourceNext.v, after?.basis ?? null, after?.collab_scope ?? scopeAfter, authRec?.record_id ?? null);
     if (shareBasisIn) cx.auditShareBasis(id, matter.matter_id);
+    if (policyChange) cx.deps.sourcesChanged?.();
     return {
       matter: matterOut(after),
       ...(shareBasisIn ? { share_basis: cx.shareBasisOf(matter.matter_id, scopeAfter, id)?.current ?? null } : {}),
@@ -603,7 +614,8 @@ export const mattersHandlers = (cx: ApiContext): Record<string, Handler> => ({
   "matters.archive": (p, id) => {
     const matter = requireMatterAccess(cx.db, String(p?.matter_id ?? ""), id);
     cx.requireMatterOwner(cx.db, matter.matter_id, id, "导出结案归档需要事项负责人角色");
-    cx.assertNotRevokedForExport("导出归档");
+    cx.assertMayTakeOut(matter.matter_id, "导出归档");
+    if (cx.tokens) for (const c of settleCards({ ...cx.pageDeps(id), tokens: cx.tokens }, matter.matter_id, id.userId)) audit(cx.db, id, "riskcard.decided", "risk_card", c.card_id, sha256Hex(JSON.stringify({ decision: c.decision, from: "revision" })), cx.keyctx);
     const out = buildMatterArchive(
       {
         db: cx.db,
@@ -703,8 +715,12 @@ export const mattersHandlers = (cx: ApiContext): Record<string, Handler> => ({
   "matters.parties.list": (p, id) => {
     const matter = requireMatterAccess(cx.db, String(p?.matter_id ?? ""), id);
     if (!cx.tokens) throw new DomainError("provider_unavailable", "令牌化工作区未启用", 503);
-    return { parties: cx.tokens.listParties(matter.matter_id), full_pseudonym: cx.tokens.fullPseudonym(matter.matter_id) };
+    // 没列进名单、但已经认出来并换成代号的人（V56 第十轮界面评审：名单空着，看不到认出了谁）
+    const recognized = cx.tokens.recognizedPeople(matter.matter_id);
+    return { parties: cx.tokens.listParties(matter.matter_id), full_pseudonym: cx.tokens.fullPseudonym(matter.matter_id), recognized };
   },
+  /** 客户与相对方都没填时，从材料开头认出的双方；律师点了才记。 */
+  "matters.party_guess": (p, id) => ({ guess: partyGuessOf(cx.db, requireMatterAccess(cx.db, String(p?.matter_id ?? ""), id)) }),
   "matters.parties.upsert": (p, id) => {
     const matter = requireMatterAccess(cx.db, String(p?.matter_id ?? ""), id);
     cx.requireMatterWriter(cx.db, matter.matter_id, id);
@@ -751,19 +767,6 @@ export const mattersHandlers = (cx: ApiContext): Record<string, Handler> => ({
     return { removed, parties: cx.tokens.listParties(matter.matter_id) };
   },
   // 事项待办（v9.4 第 20 批，C1 §3.2）：手工待办 + 从任务与成果推出的待办；文字为律师原文，审计不记文字
-  // 统一待核清单（v9.4 第 21 批，主文 §6.4）：事实、审阅表、审查意见、论点、成果未决项、引用逐条决定，一处列全
-  "matters.pending_checks": (p, id) => {
-    const matter = requireMatterAccess(cx.db, String(p?.matter_id ?? ""), id);
-    const checks = pendingChecks(cx.db, matter.matter_id);
-    for (const a of unsignedLatestArtifacts(cx.db, matter.matter_id)) {
-      if (!/\.(docx|md|txt|markdown)$/i.test(a.filename)) continue;
-      const c = artifactCitationsFor(cx.db, cx.blobs, cx.lawdb, a);
-      const n = (c?.support_pending ?? 0) + (c?.unsupported ?? 0);
-      if (c?.checked && n > 0)
-        checks.push({ kind: "citations", count: n, text: `《${a.filename}》有 ${n} 处引用要逐条决定${c.unsupported ? `（${c.unsupported} 处标为不支持，须改正）` : ""}`, target: { artifact_version_id: a.artifact_version_id } });
-    }
-    return { checks, total: checks.reduce((k, x) => k + x.count, 0) };
-  },
   /**
    * 第 74 批（D-324）：补记或更正团队共享事项的共享依据（负责人；事项进行中）。依据没有缺省；“其他”须写说明；出处可空。
    * 只增不改（历史保留）；写签名审计；随事项段同步给成员（同事只读显示，记录人是这位负责人）。不改授权、不影响同步与 AI。
@@ -781,7 +784,7 @@ export const mattersHandlers = (cx: ApiContext): Record<string, Handler> => ({
     if (!cx.tokens) throw new DomainError("provider_unavailable", "令牌化工作区未启用", 503);
     const docIds = Array.isArray(p?.document_version_ids) ? (p.document_version_ids as unknown[]).map(String).slice(0, 50) : [];
     const level = dataLevelOf(matter.confidentiality, matter.consent_status);
-    const r = summarizeSend(cx.db, cx.tokens, matter.matter_id, docIds, String(p?.goal ?? ""), level === "L3a" || matter.full_pseudonym === 1, { fullScan: level === "L3a", extraTexts: [String(matter.stance ?? ""), String(matter.jurisdiction ?? "")] });
+    const r = summarizeSend(cx.db, cx.tokens, matter.matter_id, docIds, String(p?.goal ?? ""), level === "L3a" || matter.full_pseudonym === 1, { fullScan: level === "L3a" || matter.full_pseudonym === 1, extraTexts: [String(matter.stance ?? ""), String(matter.jurisdiction ?? "")] });
     return { suspects: r.suspects.slice(0, 200) as SuspectView[], summary: r.summary };
   },
   /** 律师对疑似姓名的判定：是姓名 → 加入当事人名单（之后发送前替换）；不是 → 本事项不再提示。审计只记条数。 */
@@ -790,9 +793,9 @@ export const mattersHandlers = (cx: ApiContext): Record<string, Handler> => ({
     cx.requireMatterWriter(cx.db, matter.matter_id, id);
     const { tokens } = cx;
     if (!tokens) throw new DomainError("provider_unavailable", "令牌化工作区未启用", 503);
-    const items = Array.isArray(p?.items) ? (p.items as { value?: unknown; decision?: unknown }[]) : [];
+    const items = Array.isArray(p?.items) ? (p.items as { value?: unknown; decision?: unknown; full?: unknown }[]) : [];
     if (items.length === 0 || items.length > 200) throw validation("须有 1–200 条判定");
-    const clean = items.map((x) => ({ value: String(x?.value ?? "").trim(), decision: x?.decision }));
+    const clean = items.map((x) => ({ value: String(x?.value ?? "").trim(), decision: x?.decision, full: String(x?.full ?? "").trim() }));
     for (const x of clean) {
       if (x.value.length < 2 || x.value.length > 64) throw validation("每条文字须为 2–64 字");
       if (x.decision !== "name" && x.decision !== "not_name") throw validation("判定须为 name 或 not_name");
@@ -802,7 +805,10 @@ export const mattersHandlers = (cx: ApiContext): Record<string, Handler> => ({
     cx.db.tx(() => {
       for (const x of names) {
         try {
-          tokens.upsertParty(matter.matter_id, { name: x.value, kind: "person" }, id.userId);
+          // “平安，可能就是樊平安”：记成樊平安的别名，不另立一个人
+          const fulls = [...new Set([...(givenOf(x.full) === x.value ? [x.full] : []), ...tokens.fullsOf(matter.matter_id, x.value)])];
+          if (fulls.length > 0) tokens.confirmGiven(matter.matter_id, x.value, fulls, id.userId);
+          else tokens.upsertParty(matter.matter_id, { name: x.value, kind: "person" }, id.userId);
         } catch (e) {
           rejected.push(`${x.value}：${(e as Error).message}`);
           continue;
@@ -823,8 +829,10 @@ export const mattersHandlers = (cx: ApiContext): Record<string, Handler> => ({
     if (text.length > 2_000_000) throw validation("文本过长");
     const m = cx.restoreWindow(id, matter.matter_id);
     // 单次调用同样受条数上限约束（复核 B3-A16）：先数文本里的代号，累计会超出即拒绝——不能一次取走整张令牌表
-    const incoming = countTokens(text);
-    if (m.calls >= cx.RESTORE_MAX_CALLS_PER_MIN || m.restored + incoming > cx.RESTORE_MAX_TOKENS_PER_MIN) {
+    // 写掉外框的代号也能还原（D-654），所以按真正会还原的条数算，不只数带外框的
+    const r = m.calls < cx.RESTORE_MAX_CALLS_PER_MIN ? cx.tokens.restore(matter.matter_id, text) : null;
+    const incoming = Math.max(countTokens(text), r?.restored ?? 0);
+    if (!r || m.calls >= cx.RESTORE_MAX_CALLS_PER_MIN || m.restored + incoming > cx.RESTORE_MAX_TOKENS_PER_MIN) {
       if (!m.throttled) {
         // 限流本身记审计（复核 B3-A15：最值得追查的正是这类批量取原文）
         m.throttled = true;
@@ -837,7 +845,6 @@ export const mattersHandlers = (cx: ApiContext): Record<string, Handler> => ({
       cx.safeAudit(id, "matter.tokens_restore_started", matter.matter_id, { window_start: new Date(m.windowStart).toISOString() });
     }
     m.calls++;
-    const r = cx.tokens.restore(matter.matter_id, text);
     m.restored += r.restored;
     return r;
   },

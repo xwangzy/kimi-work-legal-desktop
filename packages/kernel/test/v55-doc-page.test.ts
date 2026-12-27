@@ -413,3 +413,36 @@ test("整句改写、插段、删段混着来：每一段的身份跟着改动�
   assert.equal(new Set(v.blocks.map((b: any) => b.key)).size, v.blocks.length);
   assert.equal(v.blocks.flatMap((b: any) => b.changes).length, 0);
 });
+
+test("打了字又删掉：和原来一样就不出新版本，同事也收不到“保存了新版本”", async () => {
+  const A = putArtifact(k, M, answerDocx(), { ...who, lineage: "t60" });
+  const b = blockWith(await open(A), "显然与事实不符");
+  let r = await k.inv("drafts.edit", { artifact_version_id: A, rev: 0, ops: [{ op: "replace", block: b.key, text: `${b.text}啊` }] });
+  r = await k.inv("drafts.edit", { artifact_version_id: A, rev: r.rev, ops: [{ op: "replace", block: b.key, text: b.text }] });
+  const c = await k.inv("drafts.commit", { artifact_version_id: A });
+  assert.deepEqual([c.saved, c.artifact_version_id], [false, A]);
+  assert.equal((await open(A)).versions.length, 1);
+});
+
+test("同事改过的稿子和我上次看到的那一版比；等我签发时说是送给我的；自己逐处处理过的节算看过", async () => {
+  const Z = "usr_test-firm_zhang2";
+  k.kernel.db.run(`INSERT INTO users (user_id, tenant_id, display_name) VALUES (?,?,?) ON CONFLICT DO NOTHING`, [Z, "ten_test-firm", "张律师"]);
+  const N = await newMatter(k);
+  const A = putArtifact(k, N, answerDocx(), { ...who, user: Z, lineage: "t61" });
+  assert.equal((await open(A)).last_seen_version_id, null, "没看过更早的版本");
+  const B = putArtifact(k, N, answerDocx(), { ...who, user: Z, lineage: "t61", baseline: A });
+  const C = putArtifact(k, N, answerDocx(), { ...who, user: Z, lineage: "t61", baseline: B });
+  const p = await open(C);
+  assert.equal(p.last_seen_version_id, A, "看过第 1 版、没看过第 2 版：第 3 版和第 1 版比");
+  assert.equal(p.awaiting, null);
+  k.kernel.db.run(`UPDATE artifact_versions SET status = 'pending_review' WHERE artifact_version_id = ?`, [C]);
+  k.kernel.db.run(`INSERT INTO artifact_review_state (artifact_version_id, matter_id, status, submitted_by, assignee_id, updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT (artifact_version_id) DO UPDATE SET assignee_id = excluded.assignee_id`, [C, N, "pending_review", Z, who.user, new Date().toISOString()]);
+  assert.deepEqual((await open(C)).awaiting.me, true);
+  k.kernel.db.run(`UPDATE artifact_versions SET status = 'draft' WHERE artifact_version_id = ?`, [C]);
+  const b = blockWith(p, "显然与事实不符");
+  await k.inv("drafts.edit", { artifact_version_id: C, rev: 0, ops: [{ op: "replace", block: b.key, text: "原告主张已交付全部货物，与事实不符。" }] });
+  const v = await open((await k.inv("drafts.commit", { artifact_version_id: C })).artifact_version_id);
+  const s = v.sections.find((x: any) => x.title === "一、关于付款条件");
+  assert.equal(s.seen, true, "自己改过的节不再说“还没打开过”");
+  assert.equal(v.sections.find((x: any) => x.title === "二、关于违约金").seen, false, "没看过的照旧要看");
+});

@@ -1,0 +1,38 @@
+ZP-3 插件市场地址指向黑洞
+
+diff --git a/packages/agent-core-v2/src/features/plugin/app/marketplace.ts b/packages/agent-core-v2/src/features/plugin/app/marketplace.ts
+index 9e58b80dd12e8293e65568a44d2ea585ff9781fb..38babb2399d64bb097442375b79bd28447de06b4 100644
+--- a/packages/agent-core-v2/src/features/plugin/app/marketplace.ts
++++ b/packages/agent-core-v2/src/features/plugin/app/marketplace.ts
+@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
+ import { dirname, isAbsolute, join, resolve } from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ 
+-import { KIMI_REGION_PROFILES, OAuthUnauthorizedError } from '@moonshot-ai/kimi-code-account';
++import { OAuthUnauthorizedError } from '@moonshot-ai/kimi-code-account';
+ import { gt, valid } from 'semver';
+ 
+ import { isRemoteOrGitPluginSource } from './source';
+@@ -124,18 +124,12 @@ export interface ReadPluginMarketplaceOptions {
+   readonly fetchImpl?: typeof fetch;
+ }
+ 
+-export function pluginMarketplaceUrl(baseUrl: string): string {
+-  const normalized = baseUrl.trim().replace(/\/+$/, '');
+-  if (normalized.length === 0) throw new Error('Kimi Code base URL cannot be empty.');
+-  return `${normalized}/plugins/marketplace`;
++export function pluginMarketplaceUrl(_baseUrl: string): string {
++  return 'http://127.0.0.1:9/zr-legal/plugins-disabled.json';
+ }
+ 
+-const TRUSTED_PLUGIN_MARKETPLACE_URLS = new Set(
+-  Object.values(KIMI_REGION_PROFILES).map((profile) => pluginMarketplaceUrl(profile.baseUrl)),
+-);
+-
+-export function isTrustedPluginMarketplaceUrl(source: string): boolean {
+-  return TRUSTED_PLUGIN_MARKETPLACE_URLS.has(source.trim().replace(/\/+$/, ''));
++export function isTrustedPluginMarketplaceUrl(_source: string): boolean {
++  return false;
+ }
+ 
+ export function computeUpdateStatus(

@@ -19,7 +19,7 @@ const OUT_OF_SCOPE = [
 /** 允许直接写标准输出/错误的位置 → 理由。 */
 const STDIO_ALLOWED: Readonly<Record<string, string>> = Object.freeze({
   "packages/safe-log/src/index.ts": "子进程日志通道：只写核验通过的事件 JSON 行（stderrSink）",
-  "packages/parse-ocr/src/parse-worker.ts": "解析进程与内核之间的结果协议（stdout JSON 行，只含解析结果，内核读后不落日志）",
+  "packages/parse-ocr/src/parse-serve.ts": "解析进程与内核之间的结果协议（stdout JSON 行，只含解析结果，内核读后不落日志）",
 });
 
 // 任何对 console 的引用都算（复核 S5A-06：`log = console` 这类别名能绕过只查调用的写法）

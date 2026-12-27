@@ -36,7 +36,7 @@ const LOGO: Record<string, { light: string; dark: string }> = {
   yuandian_law: { light: ydLight, dark: ydDark },
 };
 
-function DbMark({ id }: { id: string }) {
+export function DbMark({ id }: { id: string }) {
   const logo = LOGO[id];
   return (
     <span className="pdb-mark" aria-hidden="true">

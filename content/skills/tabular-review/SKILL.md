@@ -6,7 +6,7 @@ when_to_use: 律师在事项“材料 → 表格审阅”里建了表并点“�
 arguments: [table_id, mode]
 kwl:
   id: tabular-review
-  version: 1.1.1
+  version: 1.1.3
   lines: [诉讼仲裁, 非诉, 企业法务]
   chain: casefile
   tier: beta
@@ -16,6 +16,11 @@ kwl:
   source_lineage: [spec:v9.4评审C1§3.3, product:harvey-review-table, product:legora-tabular-review]
   profile: map
   not_for: [没有先建表的逐份阅读, 写成文书]
+  intents:
+    - { id: tabular-review, title: 批量审阅表, covers: 很多份文件按同样几个问题逐份提取，做成一张表, say: [把这三十份合同的期限和金额拉成一张表, 几十份租约逐份提取租金、押金、到期日, 批量审阅这批合同，每份回答同样的问题] }
+  data_sources: []
+  checks: [标“冲突”的格子打开原文看过, 没找到的几格，确认是文件里真没有, 要拿去算钱的列逐格核过]
+  channel: matter
   origin: original
   license: 中软自有
 ---
@@ -30,7 +35,7 @@ kwl:
 - **问表模式**（方法参数 `mode` = 问表，v1.1）：律师就这张表提问（例如“哪些合同有控制权变更条款、要不要对方同意”“到期日在明年上半年的有几份”）。见第 3A 节。
 
 ## 2. 输入与前置检查
-1. 方法参数 `table_id`是要填的表。没有这个参数时，停止并回报“请在事项材料页的表格审阅里点‘让助手填表’”，不要自己建表。
+1. 方法参数 `table_id`是要填的表。`table.get` 只给这次要填的那几份材料（律师可能先试填几份，或只补新加的）：给几份填几份，回报里写明填的是哪几份，不提没给的。没有这个参数时，停止并回报“请在事项材料页的表格审阅里点‘让助手填表’”，不要自己建表。
 2. `table.get` 读表：列（column 编号、列名、格式、填写说明 hint）、材料（document_version_id、filename、unreadable）、已有格子（state、locked）。
 3. `materials.list` 核对每份材料的读取质量；`quality` 为 partial 的材料，在回报里写明未读取的页。
 

@@ -26,16 +26,6 @@ import type { KernelDb } from "./db.ts";
 export type DirectoryTrust = "firm_root" | "account_ca";
 export type UnlistedWhere = "segment" | "member_event" | "record" | "device_row";
 
-export interface DirectoryDevice {
-  device_id: string;
-  member_id: string;
-  role: string;
-  sign_pub_pem: string;
-  enc_pub_pem: string;
-  trust: DirectoryTrust;
-  status: "active" | "expired" | "revoked";
-}
-
 /** 比对用的摘要：设备编号、归属成员、两把公钥（不含证书编号、有效期、角色）。 */
 export function directoryKeyDigest(c: Pick<DeviceCertificate, "deviceId" | "memberId" | "signPublicKeyPem" | "encPublicKeyPem">): string {
   return createHash("sha256")

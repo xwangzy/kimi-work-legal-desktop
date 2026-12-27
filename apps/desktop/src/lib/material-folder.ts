@@ -34,6 +34,10 @@ export function relDir(relPath: string | null | undefined): string | null {
   return i > 0 ? relPath.slice(0, i) : null;
 }
 
+const NAMES = new Intl.Collator("zh-CN", { numeric: true });
+/** 材料一律按文件名排（01、02……10）：律师给材料编的号就是他要的顺序（V57 界面评审 45）。 */
+export const byFilename = <T extends { filename: string }>(docs: readonly T[]): T[] => [...docs].sort((a, b) => NAMES.compare(a.filename, b.filename));
+
 /** 搜索词：按空白（含全角空格）切分、去重（不分大小写）。 */
 export function queryTerms(q: string): string[] {
   const out: string[] = [];

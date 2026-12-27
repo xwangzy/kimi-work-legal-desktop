@@ -118,5 +118,5 @@ test("第 32 批：带表格的文书——格子里的代号导出还原、待�
   assert.ok(dl.tokens_restored >= 1);
   const outXml = readZipText(out, "word/document.xml") ?? "";
   assert.equal((outXml.match(/<w:tbl>/g) ?? []).length, 2, "导出套版式后两张表都在");
-  assert.ok(outXml.indexOf("</w:tbl>") < outXml.indexOf("1.2 合同总价"), "表后正文接在表后");
+  assert.ok(outXml.indexOf("</w:tbl>") < outXml.indexOf("合同总价以上表"), "表后正文接在表后");
 });

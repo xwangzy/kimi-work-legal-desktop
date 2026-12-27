@@ -58,15 +58,15 @@ test("登记送达：推出期限、设提醒；更正后旧期限作废、提�
   assert.equal(r.deadlines.length, 2);
   assert.ok(r.deadlines.every((d: any) => d.due > localToday() && d.confirm_state === "alone"), "只有一位成员：提示常驻");
   const rem = (): any[] => k.kernel.db.all(`SELECT * FROM reminders WHERE matter_id = ? AND status = 'active'`, [M]);
-  assert.equal(rem().length, 2);
+  assert.equal(rem().length, 4, "两项期限各提醒两次（V56）");
   // 争点页的管辖异议连着这一天
   await k.inv("issues.seed", { matter_id: M });
   const iss = await k.inv("issues.list", { matter_id: M });
   assert.equal(iss.issues.find((i: any) => i.proc_key === "jurisdiction").due.due, r.deadlines[0].due);
   const r2 = await k.inv("services.set", { matter_id: M, service_id: r.service_id, doc_type: "judgment", served_on: plus(-2), served_to: "当事人本人", served_how: "电子送达" });
   assert.deepEqual(r2.deadlines.map((d: any) => d.name), ["上诉期（判决）"]);
-  assert.equal(rem().length, 1);
-  assert.equal(rem()[0].due_date, r2.deadlines[0].due);
+  assert.equal(rem().length, 2);
+  assert.ok(rem().every((x) => x.due_date === r2.deadlines[0].due));
   const listed = (await k.inv("reminders.list", {})).reminders ?? (await k.inv("reminders.list", {})).items;
   assert.equal(listed.find((x: any) => x.reminder_id === rem()[0].reminder_id).deadline_id, r2.deadlines[0].deadline_id, "期限页据此把提醒并进登记的期限");
   await assert.rejects(k.inv("deadlines.close", { matter_id: M, deadline_id: r2.deadlines[0].deadline_id, status: "void" }), /更正或撤销/);

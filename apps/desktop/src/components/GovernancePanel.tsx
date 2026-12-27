@@ -1,17 +1,23 @@
 /** 设置 → 团队 → 本所治理（V55 G0⑦、G1a、G1c）：风控是谁、待处理的离职与换密钥、本所通知、审计导出。任命与开关在网页控制台。 */
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { dateWrong } from "../lib/date-input.ts";
 import { confirmations, governance, trustDevices, type Confirmation, type GovernanceNotice, type GovernanceOverview, type UnlistedDevice } from "../api-trust.ts";
 import { notifyDataChanged, onDataChanged } from "../lib/events.ts";
 import { dayTime } from "../lib/labels.ts";
 import { ACTION_WORD, auditRange, daysText, governanceFresh, matterCall, rekeyText, shortMatter, unreadOf } from "../lib/trust.ts";
+import { DateField } from "./DateField.tsx";
+import { EscrowPanel } from "./EscrowPanel.tsx";
 import { ConfirmationDialog } from "./SecondPerson.tsx";
 import { Select } from "./Select.tsx";
 import { SettingRow } from "./SettingRow.tsx";
 
 const SHOWN = 5;
 
-/** canExport：管理员、合伙人（风控由 overview.me_risk 认）。 */
-export function GovernancePanel({ canExport }: { canExport: boolean }) {
+/**
+ * canExport：管理员、合伙人（风控由 overview.me_risk 认）。
+ * brief：普通律师（V56 产品评审）——只露通知；谁是风控、保留多久、恢复份额收成一行，想看能点开，不占一屏。
+ */
+export function GovernancePanel({ canExport, brief = false }: { canExport: boolean; brief?: boolean }) {
   const [g, setG] = useState<GovernanceOverview | null>(null);
   const [err, setErr] = useState("");
   const [unlisted, setUnlisted] = useState<{ key: string; text: string }[]>([]);
@@ -40,11 +46,12 @@ export function GovernancePanel({ canExport }: { canExport: boolean }) {
     };
   }, []);
   const fresh = g ? governanceFresh(g) : null;
+  const short = brief && !g?.me_risk;
   const todo = (g?.offboard_pending?.length ?? 0) + (g?.rekey_pending?.length ?? 0) + unlisted.length;
   return (
     <section className="panel device-section trust-sec" aria-labelledby="sec-gov">
       <h2 className="section-h h-section" id="sec-gov" tabIndex={-1}>
-        本所治理
+        {short ? "本所通知" : "本所治理"}
       </h2>
       {!g ? (
         <p className="muted">{err || "正在读取…"}</p>
@@ -72,6 +79,8 @@ export function GovernancePanel({ canExport }: { canExport: boolean }) {
                   {done}
                 </p>
               )}
+              {short && <Notices />}
+              <Fold on={short}>
               <SettingRow label="风控" hint="删除团队事项、解除保全都要风控确认。任命在网页控制台里做：一位提名，另一位确认。">
                 {g.risk!.length === 0 ? (
                   <p className="trust-line trust-warn">还没有任命。任命之前，团队事项删不了，保全也解除不了。</p>
@@ -119,7 +128,8 @@ export function GovernancePanel({ canExport }: { canExport: boolean }) {
                 )}
                 {g.pending_reports > 0 && <p className="trust-line muted">有 {g.pending_reports} 条记录还没有送到中软，联网后自动补送。</p>}
               </SettingRow>
-              <Notices />
+              </Fold>
+              {!short && <Notices />}
               {(canExport || g.me_risk) && <AuditExport />}
             </>
           )}
@@ -138,6 +148,18 @@ export function GovernancePanel({ canExport }: { canExport: boolean }) {
         />
       )}
     </section>
+  );
+}
+
+/** 收成一行；里头带着恢复份额的说明（管理员那一页单独成一节） */
+function Fold({ on, children }: { on: boolean; children: ReactNode }) {
+  if (!on) return <>{children}</>;
+  return (
+    <details className="quiet-details trust-fold">
+      <summary>本所怎么管团队事项：谁是风控、保留多久、恢复份额</summary>
+      {children}
+      <EscrowPanel admin={false} />
+    </details>
   );
 }
 
@@ -212,7 +234,8 @@ function AuditExport() {
   const [format, setFormat] = useState<"csv" | "json">("csv");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const bad = !!r.from && !!r.to && r.from > r.to;
+  const wrong = !!dateWrong(r.from) || !!dateWrong(r.to);
+  const bad = !wrong && !!r.from && !!r.to && r.from > r.to;
   const go = async () => {
     setBusy(true);
     setMsg(null);
@@ -228,12 +251,12 @@ function AuditExport() {
   return (
     <SettingRow label="审计记录" hint="谁在什么时候做了什么，不含事项名称与内容。只含这台电脑上的和中软服务的；同事电脑上的要在他们那里各自导出。">
       <div className="trust-export">
-        <label>
-          从 <input type="date" aria-label="起始日期" value={r.from} max={r.to || undefined} onChange={(e) => setR({ ...r, from: e.target.value })} />
-        </label>
-        <label>
-          到 <input type="date" aria-label="结束日期" value={r.to} min={r.from || undefined} onChange={(e) => setR({ ...r, to: e.target.value })} />
-        </label>
+        <span className="trust-export-day">
+          从 <DateField compact label="起始日期" value={r.from} max={r.to || undefined} onChange={(from) => setR({ ...r, from })} />
+        </span>
+        <span className="trust-export-day">
+          到 <DateField compact label="结束日期" value={r.to} min={r.from || undefined} onChange={(to) => setR({ ...r, to })} />
+        </span>
         <Select
           aria-label="文件格式"
           value={format}
@@ -243,7 +266,7 @@ function AuditExport() {
             { value: "json", label: "原始记录（可核对有没有被改过）" },
           ]}
         />
-        <button type="button" className="btn-ghost" disabled={busy || bad} onClick={() => void go()}>
+        <button type="button" className="btn-ghost" disabled={busy || bad || wrong} onClick={() => void go()}>
           {busy ? "正在导出…" : "导出…"}
         </button>
       </div>

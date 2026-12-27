@@ -8,7 +8,6 @@ export {
   IHostProcessService,
   HostProcessError,
   IHostFileSystem,
-  IHostTerminalService,
   IHostEnvironment,
   IHostPolicyProvider,
   HOST_POLICY_NAME,
@@ -18,16 +17,15 @@ export {
   resumeSessionById,
   getLiveSessionById,
   MAIN_AGENT_ID,
-  configureTrustedRipgrep,
   IAtomicTomlDocumentStore,
   ITelemetryService,
   noopTelemetryService,
+  walkDirectoryTree,
 } from "@moonshot-ai/agent-core-v2";
+export { configureTrustedRipgrep } from "@moonshot-ai/agent-core-v2/rg-locator";
 
 // 落盘加密（审计 S3 / ZP-9；第 1 步）：宿主以种子替换引擎的持久化存储与查询库（与引擎同一模块实例，按对象身份匹配）
 export { IFileSystemStorageService, StorageError, toStorageIoError } from "@moonshot-ai/agent-core-v2/storage";
-export { IQueryStore, QueryStoreRebuiltError } from "@moonshot-ai/agent-core-v2/query-store";
-// 内存查询库的过滤语义与 minidb 一致（直接复用其纯函数）
-export { match as minidbMatch, getPath as minidbGetPath } from "@moonshot-ai/minidb/query";
-// ZP-9a：事件日志 I/O 类型
-export type { JournalIo } from "@moonshot-ai/kap-server/journal";
+export { IQueryStore, QueryStoreRebuiltError, encodeGroupCursor, decodeGroupCursor } from "@moonshot-ai/agent-core-v2/query-store";
+// 内存查询库的过滤语义与引擎自带的查询库一致（ZP-9：直接复用其纯函数）
+export { match as queryMatch, getPath as queryGetPath } from "@moonshot-ai/agent-core-v2/query-match";

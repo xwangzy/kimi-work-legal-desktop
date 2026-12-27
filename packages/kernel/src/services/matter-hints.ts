@@ -40,18 +40,31 @@ export interface DateHint {
 
 export interface RegisteredDates {
   /** 已登记的期限（含办完的）：名称与日期。 */
-  deadlines: readonly { name: string; due: string | null }[];
+  deadlines: readonly { name: string; due: string | null; document_version_id?: string | null; after_days?: number | null }[];
   /** 已登记的送达日。 */
   served: readonly string[];
+  /** 已登记的送达：哪类文书、哪天收到、什么时候登记的。 */
+  services?: readonly { doc_type: string; served_on: string; at?: string }[];
+  /** 登记过、后来更正掉的收到日期：从头再来的任务照旧带着它，不再催着登记回去（V56 第六轮界面评审 Q3）。 */
+  former?: readonly { doc_type: string; served_on: string }[];
   /** 已登记的常设期限：哪一类、从哪天起算。 */
   standing?: readonly { rule_kind: string | null; start: string | null }[];
 }
+
+/** 判决、裁定、裁决这类“收到了要不要上诉、起诉”的；其余送达文书是“收到了要答辩”的。 */
+const DECISIONS: ReadonlySet<string> = new Set(["judgment", "ruling_appealable", "ruling_preservation", "labor_award", "arb_award", "enforcement_ruling", "third_party_ruling"]);
+/**
+ * 填过的收到日期后来改过再登记的（12-15 改成 12-17）：旧日期不再说“还没登记”，免得登记出两套互相矛盾的答辩期。
+ * 只认这三样都对得上的：同一类文书、登记在后、两个日期相差一个月以内；隔得远的可能是另一次送达（后来的上诉状），照样提醒。
+ */
+const corrected = (arg: string, date: string, enteredAt: string | undefined, services: RegisteredDates["services"]): boolean =>
+  (services ?? []).some((s) => s.doc_type !== "other" && DECISIONS.has(s.doc_type) === (arg === "served_on") && !!enteredAt && !!s.at && s.at >= enteredAt && Math.abs(Date.parse(s.served_on) - Date.parse(date)) <= 31 * 86_400_000);
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** 任务里填过、还没登记的日期。已过去的开庭、举证期限不再提。纯函数。 */
 export function unregisteredDates(
-  runs: readonly { matter_id: string; matter_title: string; title: string; args: Record<string, unknown> }[],
+  runs: readonly { matter_id: string; matter_title: string; title: string; args: Record<string, unknown>; at?: string }[],
   registered: (matterId: string) => RegisteredDates,
   today: string,
 ): DateHint[] {
@@ -65,7 +78,7 @@ export function unregisteredDates(
       if (spec.kind === "stated" && date < today) continue;
       const reg = registered(r.matter_id);
       // 同一天已有一项同类的算登记过；举证期限改过日子的照样提醒，律师自己看哪个对
-      const has = spec.kind === "served" ? reg.served.includes(date) : spec.kind === "standing" ? (reg.standing ?? []).some((d) => d.rule_kind === spec.rule_kind && d.start === date) : reg.deadlines.some((d) => d.due === date && d.name.includes(spec.name.slice(0, 2)));
+      const has = spec.kind === "served" ? reg.served.includes(date) || (reg.former ?? []).some((f) => f.served_on === date && DECISIONS.has(f.doc_type) === (arg === "served_on")) || corrected(arg, date, r.at, reg.services) : spec.kind === "standing" ? (reg.standing ?? []).some((d) => d.rule_kind === spec.rule_kind && d.start === date) : reg.deadlines.some((d) => d.due === date && d.name.includes(spec.name.slice(0, 2)));
       const key = `${r.matter_id}|${spec.name}|${date}`;
       if (!has && !out.has(key)) out.set(key, { key, matter_id: r.matter_id, matter_title: r.matter_title, name: spec.name, date, kind: spec.kind, ...(spec.rule_kind ? { rule_kind: spec.rule_kind } : {}), run_title: r.title });
     }
@@ -73,21 +86,35 @@ export function unregisteredDates(
 }
 
 /** 一件事项（或全部进行中事项）里，任务填过的日期。每件只看最近 60 个任务。 */
-export function runsWithDates(db: KernelDb, matterIds: readonly string[]): { matter_id: string; matter_title: string; title: string; args: Record<string, unknown> }[] {
+export function runsWithDates(db: KernelDb, matterIds: readonly string[]): { matter_id: string; matter_title: string; title: string; args: Record<string, unknown>; at?: string }[] {
   return matterIds.flatMap((mid) => {
-    const title = db.get<{ title: string }>(`SELECT title FROM matters WHERE matter_id = ?`, [mid])?.title ?? "";
-    return db
-      .all<{ s: string | null }>(`SELECT input_snapshot AS s FROM runs WHERE matter_id = ? ORDER BY created_at DESC LIMIT 60`, [mid])
-      .flatMap((r) => {
-        try {
-          const snap = JSON.parse(r.s ?? "{}") as { title?: unknown; skill_args?: unknown };
-          const a = snap.skill_args;
-          return a && typeof a === "object" && !Array.isArray(a) ? [{ matter_id: mid, matter_title: title, title: typeof snap.title === "string" && snap.title ? snap.title : "任务", args: a as Record<string, unknown> }] : [];
-        } catch {
-          return [];
-        }
-      });
+    const m = db.get<{ title: string; key_dates: string | null; created_at: string }>(`SELECT title, key_dates, created_at FROM matters WHERE matter_id = ?`, [mid]);
+    const title = m?.title ?? "";
+    return [...atCreate(mid, title, m?.key_dates ?? null, m?.created_at ?? ""), ...fromRuns(db, mid, title)];
   });
+}
+/** 新建事项时按类型填的起算日（matter-templates.ts 的 start_key）→ 与开始面板同一组字段。 */
+const KEY_DATE_ARGS: Readonly<Record<string, string>> = { 收到起诉状: "received_on", 收到仲裁申请书: "received_on", 收到一审判决: "served_on", 履行期间最后一日: "due_on", 权利被侵害之日: "left_on" };
+function atCreate(mid: string, title: string, keyDates: string | null, at: string): { matter_id: string; matter_title: string; title: string; args: Record<string, unknown>; at?: string }[] {
+  try {
+    const args = Object.fromEntries(Object.entries(JSON.parse(keyDates ?? "{}") as Record<string, unknown>).flatMap(([k, v]) => (KEY_DATE_ARGS[k] ? [[KEY_DATE_ARGS[k]!, v]] : [])));
+    return Object.keys(args).length > 0 ? [{ matter_id: mid, matter_title: title, title: "新建事项", args, at }] : [];
+  } catch {
+    return [];
+  }
+}
+function fromRuns(db: KernelDb, mid: string, title: string): { matter_id: string; matter_title: string; title: string; args: Record<string, unknown>; at?: string }[] {
+  return db
+    .all<{ s: string | null; at: string }>(`SELECT input_snapshot AS s, created_at AS at FROM runs WHERE matter_id = ? ORDER BY created_at DESC LIMIT 60`, [mid])
+    .flatMap((r) => {
+      try {
+        const snap = JSON.parse(r.s ?? "{}") as { title?: unknown; skill_args?: unknown };
+        const a = snap.skill_args;
+        return a && typeof a === "object" && !Array.isArray(a) ? [{ matter_id: mid, matter_title: title, title: typeof snap.title === "string" && snap.title ? snap.title : "任务", args: a as Record<string, unknown>, at: r.at }] : [];
+      } catch {
+        return [];
+      }
+    });
 }
 
 export interface StageHint {

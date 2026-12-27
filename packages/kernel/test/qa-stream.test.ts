@@ -4,7 +4,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { makeKernel } from "./helpers.ts";
-import { collectStreamText, QaChatService } from "../src/services/qa-chat.ts";
+import { collectStreamText, QaChatService, THINK_IN_CHINESE } from "../src/services/qa-chat.ts";
 
 const k = await makeKernel({}, "qa-stream-firm");
 after(() => k.kernel.close());
@@ -127,7 +127,7 @@ test("同一会话一次只答一问：回答生成中再问被拒，先问的�
     ask: async (input) => {
       calls++;
       if (calls === 2) await gate;
-      return `答：${input.messages.at(-1)!.content}`;
+      return `答：${input.messages.at(-1)!.content.replace(THINK_IN_CHINESE, "")}`;
     },
   });
   const first = await qa.send({ text: "第一个会话的开头" }, TID, UID);

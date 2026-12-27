@@ -1,21 +1,19 @@
 /**
- * OCR 引擎接口与实现（方案 §8.1：RapidOCR 转换的 PaddleOCR ONNX，全链 Apache-2.0；
- * 运行时 onnxruntime-node；Node 封装以 ppu-paddle-ocr 为起点——选型实证可用，见 README）。
+ * 扫描页与图片的识别（V57 重做；PP-OCRv6 small，Apache-2.0，经 onnxruntime-node 在本机跑，不联网）。
  *
- * - PpuOcrEngine：ppu-paddle-ocr + 显式本地模型路径（det/rec + ppocrv5_dict）。
- *   **离线红线**：构造只接受本机文件路径；ppu-paddle-ocr 默认会联网拉模型，本实现
- *   强制传入本地路径（ModelPathOptions），不做任何下载（注释锚定，改动须复核）。
- *   cls（方向分类）模型暂未接入：正立扫描件为主，ppu-paddle-ocr 无 cls 配置面；如需
- *   旋转页支持在 G1 评估（模型已随包分发 ch_ppocr_mobile_v2.0_cls_mobile.onnx）。
- * - MockOcrEngine：测试用（不依赖模型文件）。
+ * 一页的顺序：分开红墨与黑墨（ink.ts）→ 找字（text-detect.ts）→ 找表格线（ruled-table.ts）→ 逐框认（ctc-rec.ts）
+ * → 按格子与位置还原成文本（layout.ts）→ 标出认不准的字与校验不过的关键字段（ocr-checks.ts）。
+ * 量化依据：eval/ocr（56 页合成基准）与 43 页真实扫描件逐处看图裁定，见 research/2026-12-24-V57-专项能力升级/08。
  */
-import { PaddleOcrService } from "ppu-paddle-ocr";
+import { availableParallelism } from "node:os";
 import type { OcrModelPaths } from "./models.ts";
 import type { RgbaBitmap } from "./pdf-render.ts";
-import { rgbaToPng } from "./image-decode.ts";
 import { createCanvas, type Canvas } from "@napi-rs/canvas";
-import { CtcRecognizer, type RecChar } from "./ctc-rec.ts";
-import { layoutLines } from "./layout.ts";
+import { CtcRecognizer, type RecChar, type RecResult } from "./ctc-rec.ts";
+import { layoutPage, type LayoutLine } from "./layout.ts";
+import { TextDetector, type TextBox } from "./text-detect.ts";
+import { findTables, splitAtRules } from "./ruled-table.ts";
+import { despeckle, findSeals, separateInks, unrollSeal, type Seal } from "./ink.ts";
 import { uncertainInLine, keyFieldIssues, type UncertainSpan } from "./ocr-checks.ts";
 
 export interface OcrLine {
@@ -29,38 +27,6 @@ export interface OcrLine {
 /** 低于此值的框视为噪声丢弃（底纹、条码、花边读成的字约 0.2～0.45；与上游 drop_score 同口径，但只丢明显的噪声）。 */
 export const OCR_DROP_BELOW = 0.4;
 
-/**
- * 识别前把横排框上下裁到有墨迹的行（各留 15% 字高）。检测框按上下各外扩 40% 行高给出，宽松的竖直留白会让
- * PP-OCRv5 rec 把字距大的扫描字体里笔画简单的字判成空白（47 页基准：合同页“人、乙、方、工、日、月”整字消失）；
- * 裁到墨迹后同一行认对。只动竖直方向，左右不裁。
- */
-export const OCR_TRIM_TO_INK = process.env.KWL_OCR_TRIM !== "0";
-export const OCR_TRIM_MARGIN = Number(process.env.KWL_OCR_TRIM_MARGIN ?? 0.05);
-
-/** 墨迹行：该行比框内最亮行暗 40 以上的像素超过宽度的 1%（红色通道，与识别同口径：红章不算墨迹）。 */
-export function trimToInk(bitmap: RgbaBitmap, x: number, y: number, w: number, h: number): { y: number; h: number } {
-  const rows: number[] = [];
-  for (let r = 0; r < h; r++) {
-    let dark = 0;
-    const off = ((y + r) * bitmap.width + x) * 4;
-    for (let c = 0; c < w; c++) if (bitmap.data[off + c * 4]! < 140) dark++;
-    rows.push(dark);
-  }
-  const need = Math.max(1, w * 0.01);
-  let top = rows.findIndex((d) => d >= need);
-  let bottom = rows.length - 1 - [...rows].reverse().findIndex((d) => d >= need);
-  if (top < 0 || bottom <= top) return { y, h };
-  const ink = bottom - top + 1;
-  if (ink < h * 0.3) return { y, h }; // 墨迹太少（只有一道下划线之类）不裁
-  const m = Math.max(1, Math.round(ink * OCR_TRIM_MARGIN));
-  top = Math.max(0, top - m);
-  bottom = Math.min(h - 1, bottom + m);
-  return { y: y + top, h: bottom - top + 1 };
-}
-
-/** 文字框检测参数（第 79 批按真实基准调定，见 ctc-rec.ts 与验收报告）。 */
-export const OCR_DETECTION: { paddingVertical: number; paddingHorizontal: number } = { paddingVertical: 0.4, paddingHorizontal: 0.6 };
-
 export interface OcrPageResult {
   text: string;
   lines: OcrLine[];
@@ -68,6 +34,8 @@ export interface OcrPageResult {
   meanScore: number;
   /** 认不准的字与关键字段校验不过处（按本页文本的字符区间；第 79 批起，旧引擎与桩可无）。 */
   uncertain?: UncertainSpan[];
+  /** 横着的框占几成：整页横放时大多是竖长的框（V57）。 */
+  upright?: number;
 }
 
 export interface OcrEngine {
@@ -75,121 +43,180 @@ export interface OcrEngine {
   close?(): Promise<void> | void;
 }
 
-export { ocrModelsAvailable, type OcrModelPaths } from "./models.ts";
+export { ocrModelPathsIn, ocrModelsAvailable, type OcrModelPaths } from "./models.ts";
 
-export class PpuOcrEngine implements OcrEngine {
-  private service: PaddleOcrService | null = null;
-  private rec: CtcRecognizer | null = null;
-  private readonly paths: OcrModelPaths;
-  private readonly engine: "opencv" | "canvas-native";
+/** 检测与识别各开几个线程：再多只是互相等（18 核机器实测：开满比开 4 个还慢，CPU 多用三倍）。 */
+export const ocrThreads = (): number => Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)));
 
-  private readonly detection: { paddingVertical?: number; paddingHorizontal?: number; maxSideLength?: number };
-
-  constructor(paths: OcrModelPaths, opts: { engine?: "opencv" | "canvas-native"; detection?: { paddingVertical?: number; paddingHorizontal?: number; maxSideLength?: number } } = {}) {
-    this.paths = paths;
-    this.detection = { ...OCR_DETECTION, ...opts.detection };
-    // 处理引擎：默认 opencv（库推荐、复杂版面更稳）；canvas-native 可省 OpenCV WASM，
-    // 但实证（6 页扫描批）对基线与每页递增无显著改善——内存瓶颈在 pdfium 位图与 onnxruntime
-    // 会话（见 bench 与 README），故维持默认
-    this.engine = opts.engine ?? "opencv";
+const grayCanvas = (g: Uint8Array, w: number, h: number): Canvas => {
+  const c = createCanvas(w, h), x = c.getContext("2d"), im = x.createImageData(w, h);
+  for (let i = 0, p = 0; i < g.length; i++, p += 4) {
+    im.data[p] = im.data[p + 1] = im.data[p + 2] = g[i]!;
+    im.data[p + 3] = 255;
   }
+  x.putImageData(im, 0, 0);
+  return c;
+};
+/** a 有几成落在 b 里。 */
+const overlap = (a: TextBox, b: TextBox): number =>
+  (Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))) / (a.width * a.height || 1);
+/** 证书花边、回纹会读成一串同样的字（“2222222”）：字全一样，且多得离谱、或字距对不上、或竖着的，不是文字。 */
+const isBorder = (text: string, b: TextBox): boolean => {
+  const c = [...text.replace(/\s/g, "")];
+  if (c.length < 4 || new Set(c).size > 1) return false;
+  const [long, short] = b.width >= b.height ? [b.width, b.height] : [b.height, b.width];
+  return c.length >= 10 || b.height > b.width || long / short / c.length > 1.2;
+};
+const inside = (b: TextBox, x: number, y: number, r: number): boolean => Math.hypot(b.x + b.width / 2 - x, b.y + b.height / 2 - y) < r;
 
-  private async ensureService(): Promise<PaddleOcrService> {
-    if (this.service) return this.service;
-    // 显式本地模型路径（红线：OCR 不联网——不触发 ppu-paddle-ocr 的默认模型下载逻辑）。
-    // 第 79 批起 ppu 只做文字框检测；识别与解码见 ctc-rec.ts（全角空格类吞字的根因与处置）
-    const service = new PaddleOcrService({
-      model: {
-        detection: this.paths.det,
-        recognition: this.paths.rec,
-        charactersDictionary: this.paths.dict,
-      },
-      processing: { engine: this.engine },
-      detection: this.detection,
-      // 关掉 onnxruntime 的 CPU 内存池与内存模式（v9.3 性能项实测，20 页扫描件：峰值 1623 → 1247 MB，耗时 +7%）
-      session: { enableCpuMemArena: false, enableMemPattern: false },
-    });
-    await service.initialize();
-    this.service = service;
-    this.rec = new CtcRecognizer(this.paths.rec, this.paths.dict);
-    return service;
+/** 扫描页识别（V57）：分墨色 → 找字 → 找表格线 → 逐框认 → 按格子与位置还原。 */
+export class PageOcrEngine implements OcrEngine {
+  private readonly det: TextDetector;
+  private readonly rec: CtcRecognizer;
+
+  constructor(paths: OcrModelPaths, opts: { threads?: number; maxSide?: number; pixel?: number; block?: number; unclip?: number } = {}) {
+    const threads = opts.threads ?? ocrThreads();
+    this.det = new TextDetector(paths.det, { maxSide: opts.maxSide ?? 1280, pixel: opts.pixel ?? 0.2, block: opts.block ?? 0.45, unclip: opts.unclip ?? 1.4, threads });
+    this.rec = new CtcRecognizer(paths.rec, paths.dict, threads);
   }
 
   async recognize(bitmap: RgbaBitmap): Promise<OcrPageResult> {
-    const service = await this.ensureService();
-    const png = await rgbaToPng(bitmap);
-    const buf = png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength) as ArrayBuffer;
-    const { boxes } = await service.detect(buf);
-    const src = createCanvas(bitmap.width, bitmap.height);
-    const sctx = src.getContext("2d");
-    const img = sctx.createImageData(bitmap.width, bitmap.height);
-    img.data.set(bitmap.data);
-    sctx.putImageData(img, 0, 0);
-    const lines: OcrLine[] = [];
-    for (const raw of boxes) {
-      const b = raw as unknown as { x: number; y: number; width: number; height: number };
-      const x = Math.max(0, Math.floor(b.x)), y = Math.max(0, Math.floor(b.y));
-      const w = Math.min(bitmap.width - x, Math.ceil(b.width)), h = Math.min(bitmap.height - y, Math.ceil(b.height));
-      if (w < 2 || h < 2) continue;
-      let r;
-      const t = OCR_TRIM_TO_INK && h / w < 1.5 ? trimToInk(bitmap, x, y, w, h) : { y, h };
-      if (h / w >= 1.5) {
-        // 竖排（竖写表头、侧边章名）：逆时针转 90° 再认，与上游 rotateVerticalCrops 同口径
-        const rot: Canvas = createCanvas(h, w);
-        const rctx = rot.getContext("2d");
-        rctx.translate(0, w);
-        rctx.rotate(-Math.PI / 2);
-        rctx.drawImage(src, x, y, w, h, 0, 0, w, h);
-        r = await this.rec!.recognize(rot);
-      } else {
-        r = await this.rec!.recognize(src, x, y, w, h);
-        // 两种裁法各认一遍：检测框原样、上下裁到墨迹。漏字是这一模型在宽松裁切下的主要错误形态，
-        // 取字多的一版（置信度不明显更低时）；两版字数相同取置信度高的
-        if (t.h < h) {
-          const r2 = await this.rec!.recognize(src, x, t.y, w, t.h);
-          const n1 = [...r.text.replace(/\s/g, "")].length, n2 = [...r2.text.replace(/\s/g, "")].length;
-          if ((n2 > n1 && r2.score >= r.score - 0.05) || (n2 === n1 && r2.score > r.score)) r = r2;
-        }
+    const { width: w, height: h } = bitmap;
+    const inks = separateInks(bitmap);
+    inks.black = despeckle(inks.black, w, h);
+    const src = grayCanvas(inks.black, w, h);
+    const { boxes, skew } = await this.det.detect(src);
+    let gray = inks.black;
+    if (skew) {
+      const c = createCanvas(w, h), x = c.getContext("2d");
+      x.fillStyle = "#fff";
+      x.fillRect(0, 0, w, h);
+      x.rotate(-skew);
+      x.drawImage(src, 0, 0);
+      const d = x.getImageData(0, 0, w, h).data;
+      gray = new Uint8Array(w * h);
+      for (let i = 0; i < gray.length; i++) gray[i] = d[i * 4]!;
+    }
+    const tables = findTables(gray, w, h);
+    // 红墨：先认章，再认红字（红头、红色编号）
+    const seals: LayoutLine<OcrLine>[] = [];
+    const reds: OcrLine[] = [];
+    let both: Canvas | null = null;
+    if (inks.red) {
+      const found = findSeals(inks.red, w, h);
+      const red = grayCanvas(inks.red, w, h);
+      const d = await this.det.detect(red);
+      const texts: OcrLine[] = [];
+      for (const b of d.boxes) {
+        if (b.width < b.height * 2.5) continue;
+        const r = await this.rec.recognizeBox(red, b, d.skew);
+        if (r.score >= RED_KEEP && [...r.text.trim()].length >= 2) texts.push({ text: r.text, score: r.score, box: b, chars: r.chars });
       }
-      if (!r.text.trim() || r.score < OCR_DROP_BELOW) continue;
-      lines.push({ text: r.text, score: r.score, box: { x, y, width: w, height: h }, chars: r.chars });
+      const sealed = (t: OcrLine): boolean => found.some((s) => inside(t.box as TextBox, s.cx, s.cy, s.r));
+      for (const s of found) {
+        // 绕圈的单位名，加上章里横排的“合同专用章”等
+        const parts = [await this.sealName(inks.red, w, h, s), ...texts.filter((t) => inside(t.box as TextBox, s.cx, s.cy, s.r))].filter((x) => x !== null);
+        const chars = parts.flatMap((p, i) => [...(i > 0 ? [{ c: " ", p: 1 }] : []), ...(p.chars ?? []).filter((c) => !/[★☆*\s]/.test(c.c))]);
+        if (chars.length === 0) continue;
+        const line: OcrLine = { text: chars.map((c) => c.c).join(""), score: Math.min(...parts.map((p) => p.score)), box: { x: s.cx - s.r, y: s.cy - s.r, width: 2 * s.r, height: 2 * s.r }, chars };
+        seals.push({ text: `【印章：${line.text}】`, items: [line], offsets: [4], minScore: line.score, y: s.cy });
+      }
+      reds.push(...texts.filter((t) => !sealed(t)));
+      if (reds.length > 0) {
+        const g = new Uint8Array(w * h);
+        for (let i = 0; i < g.length; i++) g[i] = Math.min(inks.black[i]!, inks.red[i]!);
+        both = grayCanvas(g, w, h);
+      }
     }
-    const rows = layoutLines(lines);
-    const uncertain: UncertainSpan[] = [];
-    let at = 0;
-    for (const row of rows) {
-      row.items.forEach((it, k) => {
-        if (it.chars) uncertain.push(...uncertainInLine(it.chars, it.text, at + row.offsets[k]!));
-      });
-      at += row.text.length + 1;
+    const lines: OcrLine[] = [];
+    for (const b of boxes.flatMap((x) => splitAtRules(x, tables))) {
+      if (b.width < 3 || b.height < 3) continue;
+      // 一行里黑字接着红字（“No.”后面的红色编号）：两种墨一起认，红字那一条不再单列
+      const mixed = reds.filter((t) => overlap(t.box as TextBox, b) > 0.5);
+      const r = await this.rec.recognizeBox(mixed.length > 0 ? both! : src, b, skew);
+      if (!r.text.trim() || r.score < OCR_DROP_BELOW || isBorder(r.text, b)) continue;
+      for (const t of mixed) reds.splice(reds.indexOf(t), 1);
+      const chars = tidyFigures(r.chars);
+      lines.push({ text: chars.map((c) => c.c).join(""), score: r.score, box: b, chars });
     }
-    const text = rows.map((l) => l.text).join("\n");
-    for (const iss of keyFieldIssues(text)) uncertain.push({ start: iss.start, end: iss.end, text: iss.text, context: iss.text, minP: 1, key: true, issue: iss.issue });
-    uncertain.sort((a, b) => a.start - b.start);
-    const meanScore = lines.length > 0 ? lines.reduce((n, l) => n + l.score, 0) / lines.length : 0;
-    return { text, lines: rows.flatMap((r) => r.items), meanScore, uncertain };
+    lines.push(...reds);
+    return assemble([...layoutPage(lines, tables), ...seals].sort((a, b) => a.y - b.y));
+  }
+
+  /**
+   * 圆章上绕圈的单位名。先从正下方剪开认一遍；单位名长的会绕过正下方、章底还可能有一串编号，
+   * 所以再按字与字之间最宽的空当重新剪开认一遍，只留汉字与括号。
+   */
+  private async sealName(red: Uint8Array, w: number, h: number, s: Seal): Promise<RecResult | null> {
+    const read = async (from: number): Promise<{ r: RecResult; keep: { c: string; p: number; at: number }[] }> => {
+      const strip = unrollSeal(red, w, h, s, from);
+      const r = await this.rec.recognizeStrip(strip.gray, strip.width);
+      return { r, keep: r.chars.filter((c) => /[\p{Script=Han}()（）]/u.test(c.c) && c.p >= 0.35).map((c) => ({ c: c.c, p: c.p, at: c.at ?? 0 })) };
+    };
+    let { keep } = await read(0);
+    if (keep.length < 4) return null;
+    const gaps = keep.map((c, i) => ({ mid: i === 0 ? (keep.at(-1)!.at - 1 + c.at) / 2 : (keep[i - 1]!.at + c.at) / 2, size: i === 0 ? c.at + 1 - keep.at(-1)!.at : c.at - keep[i - 1]!.at }));
+    const cut = gaps.reduce((a, b) => (b.size > a.size ? b : a));
+    if (cut !== gaps[0]) ({ keep } = await read(cut.mid));
+    const score = keep.reduce((n, c) => n + c.p, 0) / Math.max(1, keep.length);
+    return keep.length >= 4 && score >= RED_KEEP ? { text: keep.map((c) => c.c).join("").replaceAll("(", "（").replaceAll(")", "）"), score, chars: keep } : null;
   }
 
   async close(): Promise<void> {
-    await this.rec?.close();
-    await this.service?.destroy();
-    this.service = null;
-    this.rec = null;
+    await this.det.close();
+    await this.rec.close();
   }
 }
 
-/** 测试用 Mock：返回构造时注入的固定结果（可按调用序轮换）。 */
-export class MockOcrEngine implements OcrEngine {
-  calls = 0;
-  private readonly results: OcrPageResult[];
-
-  constructor(results: OcrPageResult[]) {
-    this.results = results;
+const num = /\d{1,3}(?: ?[.,，] ?\d{3})+ ?[.,] ?\d{2}(?!\d)/g;
+/** 四段都不超过 255、没有多余的 0、中间全是句点：是网络地址，不是金额 */
+const ip = (s: string): boolean => /^\d+(?:\.\d+){3}$/.test(s) && s.split(".").every((x) => Number(x) <= 255 && String(Number(x)) === x);
+const day = /(?<!\d)(?:19|20)\d{2} ?[-~—–] ?\d{1,2} ?[-~—–] ?\d{1,2}(?!\d)/g;
+/**
+ * 金额、日期里的标点看写法就能定：三位一节、末尾两位小数的，节与节之间是逗号、最后是小数点；
+ * 四位年份后面用横线隔开的是短横。扫描糊了，逗号和句点分不清，“1.286,400.00”照这个规矩还原成 1,286,400.00。
+ * 只动标点和多出来的空格，数字一个不改；“405.000 元”这种两可的、“192.168.100.25”这种网络地址不动。
+ */
+export function tidyFigures(chars: RecChar[]): RecChar[] {
+  const text = chars.map((c) => c.c).join("");
+  // 字典里都是单个字，逐字与文本一一对应；有例外（组合字符）就不动
+  if (text.length !== chars.length) return chars;
+  const out: (RecChar | null)[] = [...chars];
+  const each = (re: RegExp, mark: (at: number, last: boolean) => string): void => {
+    for (const m of text.matchAll(re)) {
+      if (ip(m[0])) continue;
+      const at = [...m[0]].map((c, k) => (/\d/.test(c) ? -1 : k)).filter((k) => k >= 0);
+      const marks = at.filter((k) => m[0][k] !== " ");
+      for (const k of at) out[m.index + k] = m[0][k] === " " ? null : { ...chars[m.index + k]!, c: mark(k, k === marks.at(-1)) };
+    }
+  };
+  each(num, (_k, last) => (last ? "." : ","));
+  each(day, () => "-");
+  // “2‰”常被拆成“2%o”：百分号后面不会紧跟着一个 o 或单独的 0
+  for (const m of text.matchAll(/(?<=\d ?)[%％][oO0](?![\d.])/g)) {
+    out[m.index] = { ...chars[m.index]!, c: "‰" };
+    out[m.index + 1] = null;
   }
+  return out.filter((c) => c !== null);
+}
 
-  async recognize(_bitmap: RgbaBitmap): Promise<OcrPageResult> {
-    const r = this.results[Math.min(this.calls, this.results.length - 1)]!;
-    this.calls += 1;
-    return r;
+/** 红墨图里的字至少要有这么准才留：章的花纹、骑缝章的边容易读成几个假字。 */
+const RED_KEEP = 0.75;
+
+/** 各行拼成整页文本，并把认不准的字、对不上的关键字段标出来。 */
+function assemble(rows: LayoutLine<OcrLine>[]): OcrPageResult {
+  const uncertain: UncertainSpan[] = [];
+  let at = 0;
+  for (const row of rows) {
+    row.items.forEach((it, k) => {
+      if (it.chars) uncertain.push(...uncertainInLine(it.chars, it.text, at + row.offsets[k]!));
+    });
+    at += row.text.length + 1;
   }
+  const text = rows.map((l) => l.text).join("\n");
+  for (const iss of keyFieldIssues(text)) uncertain.push({ start: iss.start, end: iss.end, text: iss.text, context: iss.text, minP: 1, key: true, issue: iss.issue });
+  uncertain.sort((a, b) => a.start - b.start);
+  const lines = rows.flatMap((r) => r.items);
+  const flat = lines.filter((l) => { const b = l.box as TextBox; return b.width >= b.height; }).length;
+  return { text, lines, meanScore: lines.length > 0 ? lines.reduce((n, l) => n + l.score, 0) / lines.length : 0, uncertain, upright: lines.length > 0 ? flat / lines.length : 1 };
 }

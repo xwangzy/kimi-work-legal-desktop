@@ -4,12 +4,11 @@
  * 规则包驱动的条款级修订在 W12 接入后扩充（findings 结构不变）。
  * v5：工具调用为内核进程内直接调用（原 tool-gateway HTTP 通道）。
  */
-import { sha256Hex, newId } from "@zr-legal/domain";
+import { sha256Hex } from "@zr-legal/domain";
 import { createXlsx } from "@zr-legal/docx-engine";
 import type { KernelDb } from "../db.ts";
 import type { BlobStore } from "../blobs.ts";
 import { docxApplyRevisions, docxRenderReport } from "../tools/tools/docx.ts";
-import { parseDocument } from "../services/parser.ts";
 import { fileDay } from "./casefile.ts";
 
 export interface ToolIdentity {
@@ -84,7 +83,6 @@ export function buildS1Deliverables(
     primaryDoc: { document_version_id: string; filename: string; sha256: string };
     citations: { total: number; intercepted: number; verdicts: unknown[]; intercepted_items: InterceptedCitation[] };
     reviewText: string;
-    modelMeta: { request_id: string; route: string; cost_microcny: number | null };
   },
 ): BuiltArtifacts {
   const degraded: string[] = [];
@@ -146,9 +144,8 @@ export function buildS1Deliverables(
             : ["（本次未发现需列示的风险项）"],
       },
       {
-        heading: "四、模型分析摘要（模型路由留痕）",
+        heading: "四、模型分析摘要",
         paragraphs: [
-          `路由 ${args.modelMeta.route}，请求 ${args.modelMeta.request_id}，成本 ${((args.modelMeta.cost_microcny ?? 0) / 1e6).toFixed(4)} 元`,
           args.reviewText.slice(0, 1500),
         ],
       },

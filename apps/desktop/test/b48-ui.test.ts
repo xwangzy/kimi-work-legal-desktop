@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 
 const src = (p: string) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
 
@@ -70,7 +70,7 @@ test("品牌：侧栏与登录页用官方 Logomark（路径不带颜色，颜�
   assert.match(tokens, /--p-kimi-blue: #1783ff;/);
 });
 
-test("三页：成果按任务卡片、提交复核悬停出现；数据去向是去向图 + 客户授权设置（不打印）；期限按日程行", () => {
+test("三页：成果按任务卡片、送签发悬停出现；数据去向是去向图 + 客户授权设置（不打印）；期限按日程行", () => {
   const dl = src("pages/Deliverables.tsx");
   assert.match(dl, /className="dl-task"/);
   assert.match(dl, /placeholder="搜索文件或事项"/);
@@ -78,7 +78,7 @@ test("三页：成果按任务卡片、提交复核悬停出现；数据去向�
   const conn = src("pages/Connections.tsx");
   // 第 51 批：对照表改为“律所内 | 律所外”去向图（口径逐条保留，见 b49-ui）；客户授权设置移到页底、不打印、只用于预填
   assert.match(conn, /<section className="dfm" aria-label="一次 AI 请求经过哪里、各处留下什么">/);
-  assert.match(conn, /className="dfm-authz no-print"/);
+  assert.match(conn, /tab === "authorization" && <AuthorizationSettings \/>/);
   assert.match(conn, /api\.setAiAuthorization\(next\)/);
   // 口径保留：识别会遗漏、书面确认待签署、中软保存的用量字段
   assert.match(conn, /没有识别出的姓名会按原文发出/);
@@ -100,6 +100,6 @@ test("案卷文件夹同步后的旧版本：开始任务时缺省不选（只�
   ];
   assert.deepEqual(preselectDocs({ minMaterials: 1, scenario: "a1.agent_task", skill: null } as never, docs), ["dv_new", "dv_note"]);
   assert.deepEqual(preselectDocs({ minMaterials: 1, scenario: "a1.agent_task", skill: "contract-review" } as never, docs), ["dv_new"]);
-  assert.match(src("pages/Matter.tsx"), /!old\.has\(d\.document_version_id\)/);
+  assert.match(src("pages/Matter.tsx"), /!outdated\.has\(d\.document_version_id\)/, "没标用途的份数不算旧版本");
   assert.match(src("pages/Home.tsx"), /!old\.has\(d\.document_version_id\)/);
 });

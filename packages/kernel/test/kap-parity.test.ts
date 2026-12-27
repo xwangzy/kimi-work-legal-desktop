@@ -28,7 +28,7 @@ function stubClient() {
     trustedRgPath: null,
     manifests: () => [],
     legalMcpTools: [],
-    matterPolicy: () => ({ dataLevel: "L2", basisComplete: true, fetchAllowlist: [], allowedPreauthorizations: [], budget: { maxToolCalls: 10, maxSubagents: 0 }, maxMode: "default", purpose: "legal_analysis" }),
+    matterPolicy: () => ({ dataLevel: "L2", basisComplete: true, fetchAllowlist: [], allowedPreauthorizations: [], budget: { maxToolCalls: 10 }, maxMode: "default", purpose: "legal_analysis" }),
     ioMutex: new Semaphore(4),
     revokeToken: (jti) => revoked.push(jti),
   });

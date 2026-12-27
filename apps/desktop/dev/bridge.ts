@@ -14,6 +14,7 @@ import { bridgeToken } from "./bridge-token.ts";
 import { createRequire } from "node:module";
 
 const { reviewNoticeOf } = createRequire(import.meta.url)("../electron/review-notify.cjs") as { reviewNoticeOf: (m: unknown) => { body: string; kind: string; count: number; from_name: string | null; artifact_version_id: string | null } | null };
+const { forUi } = createRequire(import.meta.url)("../electron/kernel-events.cjs") as { forUi: (m: unknown) => Record<string, unknown> | null };
 
 // 起内核前按源文件重建方法模板包与工具清单锁（第 28 批；约 1 秒）：浏览器联调用的始终是当前源文件，不会带着旧包跑
 const contentRoot = fileURLToPath(new URL("../../../", import.meta.url));
@@ -32,6 +33,8 @@ if (!process.env.ZR_APP_VERSION) {
   }
 }
 const PORT = Number(process.env.ZR_DEV_BRIDGE_PORT ?? 7720);
+const DEV_WEB = `http://127.0.0.1:${Number(process.env.KWL_DEV_WEB_PORT ?? 5173)}`;
+process.env.KWL_OFFICE_EMBEDDER ??= DEV_WEB;
 let kernel = await createKernel();
 console.log(`[bridge] kernel up, localPort=${kernel.localPort}, workspace=${kernel.config.workspaceDir}`);
 // 开通或入组完成（第 13 批）：与安装包主进程一样按 activation.json 重建内核；重建期间的请求等它就绪
@@ -39,36 +42,10 @@ let ready: Promise<void> = Promise.resolve();
 const eventClients = new Set<import("node:http").ServerResponse>();
 const watchIdentity = (k: typeof kernel) =>
   k.onBroadcast((m) => {
-    if (m.type === "chat.delta" && typeof m.stream_id === "string" && typeof m.text === "string") {
-      // 第 71 批第三轮：另带会话编号（格式受限），新问答在生成中就能在侧栏选中
-      const conv = typeof m.conversation_id === "string" && /^[A-Za-z0-9_-]{4,80}$/.test(m.conversation_id) ? { conversation_id: m.conversation_id } : {};
-      const line = `${JSON.stringify({ type: "chat.delta", stream_id: m.stream_id, text: m.text, ...conv })}\n`;
-      for (const c of eventClients) c.write(line);
-      return;
-    }
-    // 回答进度（第 48 批）：与主进程同一形状，只带流编号、阶段与思考字数
-    if (m.type === "chat.progress" && typeof m.stream_id === "string" && (m.phase === "thinking" || m.phase === "writing") && Number.isSafeInteger(m.thought_chars) && (m.thought_chars as number) >= 0) {
-      const conv = typeof m.conversation_id === "string" && /^[A-Za-z0-9_-]{4,80}$/.test(m.conversation_id) ? { conversation_id: m.conversation_id } : {};
-      const line = `${JSON.stringify({ type: "chat.progress", stream_id: m.stream_id, phase: m.phase, thought_chars: m.thought_chars, ...conv })}\n`;
-      for (const c of eventClients) c.write(line);
-      return;
-    }
-    // 登录已失效（第 44 批）：与主进程同一形状，只带原因代码
-    if (m.type === "account.login_required" && typeof m.reason === "string" && /^[a-z_]{1,40}$/.test(m.reason)) {
-      const line = `${JSON.stringify({ type: "account.login_required", reason: m.reason })}\n`;
-      for (const c of eventClients) c.write(line);
-      return;
-    }
-    // 第 74 批 FX9（M6）：“等你复核 / 被退回”——与主进程同一形状（开发形态没有系统通知，界面据此刷新首页）
-    if (m.type === "review.notice") {
-      const rn = reviewNoticeOf(m);
-      if (rn) {
-        const line = `${JSON.stringify({ type: "review.notice", kind: rn.kind, count: rn.count, from_name: rn.from_name, artifact_version_id: rn.artifact_version_id })}\n`;
-        for (const c of eventClients) c.write(line);
-        console.log(`[bridge] review.notice（开发形态不发系统通知）：${rn.body}`);
-      }
-      return;
-    }
+    // 与主进程同一张转发表（electron/kernel-events.cjs）
+    const ui = forUi(m);
+    if (ui) for (const c of eventClients) c.write(`${JSON.stringify(ui)}\n`);
+    if (m.type === "review.notice" && ui) console.log(`[bridge] review.notice（开发形态不发系统通知）：${reviewNoticeOf(m)?.body}`);
     // 从备份恢复（第 14 批）：开发形态没有 DPAPI，直接以恢复的主密钥重建内核（只在待激活模式）
     if (m.type === "kernel.adopt_master_key" && k.config.onboarding && typeof m.key === "string") process.env.ZR_DB_KEY = m.key;
     // 第 68 批（D-294）：切换账号档案——交接只在内存里交给新内核（开发形态各档案共用 ZR_DB_KEY，不分密钥格）
@@ -143,6 +120,22 @@ const server = createServer((req, res) => {
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`[bridge] dev bridge listening on http://127.0.0.1:${PORT}/invoke`);
 });
+
+// 文书编辑器（V57）：桌面端走 kwl-office 协议，开发时另开一个本机端口，两边都转进内核的同一段处理。会话号是一次性随机串，没有它拿不到文书
+createServer((req, res) => {
+  void (async () => {
+    const u = new URL(req.url ?? "/", "http://127.0.0.1");
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    await ready;
+    const r = await kernel.editorRequest({ method: req.method ?? "GET", path: u.pathname, query: u.searchParams, body: chunks.length ? Buffer.concat(chunks) : undefined });
+    res.writeHead(r.status, r.headers);
+    res.end(r.body);
+  })().catch(() => {
+    if (!res.headersSent) res.writeHead(503);
+    res.end();
+  });
+}).listen(PORT + 1, "127.0.0.1");
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, () => {

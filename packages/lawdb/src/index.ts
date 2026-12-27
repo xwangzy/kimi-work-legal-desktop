@@ -224,6 +224,21 @@ export interface RenumberingRow {
 }
 
 /** 中文条号 → 整数（“九十一”“一百零五”“二十”；检索里认“民诉法解释第九十一条”用）。认不出的返回 null。 */
+/** 1234 → 一千二百三十四（条号用）。 */
+function cnOf(n: number): string {
+  const d = "零一二三四五六七八九";
+  const u = ["", "十", "百", "千"];
+  let out = "";
+  const str = String(n);
+  for (let i = 0; i < str.length; i++) {
+    const x = Number(str[i]);
+    const unit = u[str.length - 1 - i] ?? "";
+    if (x === 0) out += out.endsWith("零") || /^0*$/.test(str.slice(i)) ? "" : "零";
+    else out += `${d[x]}${unit}`;
+  }
+  return out.replace(/^一十/, "十");
+}
+
 function cnNumber(s: string): number | null {
   const d: Record<string, number> = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
   const u: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
@@ -239,9 +254,30 @@ function cnNumber(s: string): number | null {
   return total + cur || null;
 }
 
-/** 名称归一：去书名号《》与全部空白，全角英数字转半角（大小写不敏感）。 */
+/** 219、1 → 第二百一十九条之一；不带“之几”的就是第二百一十九条。 */
+export const articleLabel = (articleNo: number, suffix = 0): string => `第${cnOf(articleNo)}条${suffix > 0 ? `之${cnOf(suffix)}` : ""}`;
+/**
+ * “第二百一十九条之一”这类条文（刑法有 53 条，V57）：库里接在主条正文后面另起一行，以“第×条之×　”开头，取的时候切开。
+ * 表结构与签名口径都不变，装着旧版的电脑换上新法规库照样能用，只是把这几条和主条连着显示。
+ */
+function splitArticle(articleNo: number, stored: string): { suffix: number; text: string }[] {
+  const mark = `\n${articleLabel(articleNo)}之`;
+  if (!stored.includes(mark)) return [{ suffix: 0, text: stored }];
+  const [main, ...subs] = stored.split(mark);
+  return [{ suffix: 0, text: main! }, ...subs.map((x) => ({ suffix: cnNumber(x.slice(0, x.indexOf("　"))) ?? 0, text: x.slice(x.indexOf("　") + 1) }))];
+}
+/** 修正案删去的条（刑法第一百九十九条）：官方文本只剩这三个字，条号空着。 */
+export const DELETED = "（删去）";
+/** 每行一条：接在主条后面的“之一”“之二”拆成单独的行。 */
+const eachArticle = <T extends { article_no: number; text: string }>(rows: readonly T[]): (T & { suffix: number })[] => rows.flatMap((r) => splitArticle(r.article_no, r.text).map((x) => ({ ...r, ...x })));
+
+const bareLaw = (n: string): string => normalizeLawName(n).replace(/[《》〈〉]/g, "").replace(/中华人民共和国/g, "");
+/**
+ * 名称归一：去书名号《》〈〉与全部空白，全角英数字转半角（大小写不敏感）。
+ * 〈〉：书名号里再套书名号，规范写法是单书名号——库里存的是《》，不一起去掉，按规范写的全称一部也查不到（V56，D-628）。
+ */
 export function normalizeLawName(name: string): string {
-  let s = name.replace(/[《》\s]/g, "");
+  let s = name.replace(/[《》〈〉\s]/g, "");
   s = s.replace(/[Ａ-Ｚａ-ｚ０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
   return s.toLowerCase();
 }
@@ -252,6 +288,12 @@ export function versionAt<T extends { effective: string; superseded: string | nu
     if (r.effective <= asOf && (r.superseded === null || asOf < r.superseded)) return r;
   }
   return null;
+}
+
+/** 没给适用时点就按今天（本机日期）：已公布、还没施行的新版（商标法 2026 年修订，2027-01-01 施行）在施行前不当现行条文交出去，施行当天自动换过来（V57）。 */
+function today(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 export interface LawdbStatus {
@@ -398,6 +440,71 @@ export class Lawdb {
     return [...hits.values()];
   }
 
+  /** 收录的法名与简称（归一后，去掉“中华人民共和国”），长的在前。 */
+  private shortNames: string[] | null = null;
+  /**
+   * 条号前面那句话里，离条号最近的是哪一部法（第十一轮技术评审）：“依照民法典第一百五十七条和本解释第七条”的第七条是本解释的，
+   * “民法典第八十四条、公司法第二十一条”的第二十一条是公司法的，《关于适用〈民法典〉有关担保制度的解释》第十三条不是民法典的。
+   * 写着“本法”、或整句没有提到别的法的，返回 null（就是它自己）。
+   */
+  private governing(before: string): string | null {
+    this.shortNames ??= [...new Set((this.db.prepare(`SELECT law_name, aliases_json FROM laws`).all() as { law_name: string; aliases_json: string | null }[]).flatMap((l) => [l.law_name, ...(JSON.parse(l.aliases_json ?? "[]") as string[])]).map(bareLaw))].filter((x) => x.length >= 2).sort((a, b) => b.length - a.length);
+    const s = before.slice(Math.max(before.lastIndexOf("。"), before.lastIndexOf("；")) + 1);
+    let best: { end: number; law: string | null } = { end: -1, law: null };
+    const take = (end: number, law: string | null): void => {
+      if (end > best.end) best = { end, law };
+    };
+    // 书名号里的按整串算；里面套着的法名不单独算
+    let open = -1;
+    let depth = 0;
+    let bare = "";
+    for (const [i, c] of [...s].entries()) {
+      if (c === "《" && depth++ === 0) open = i;
+      bare += depth > 0 ? "　" : c;
+      if (c === "》" && depth > 0 && --depth === 0) take(i + 1, bareLaw([...s].slice(open + 1, i).join("")));
+    }
+    for (const m of bare.matchAll(/本(?:法|规定|解释|条例|办法|规则|细则)/g)) take(m.index + m[0].length, null);
+    for (const n of this.shortNames) {
+      const at = bare.lastIndexOf(n);
+      if (at >= 0) take(at + n.length, n);
+    }
+    // 没有收录的法：“专利法第六十五条”
+    const other = /([\u4e00-\u9fa5]{2,12}(?:法典?|条例|办法|规定|解释))$/.exec(bare);
+    if (other && bare.length > best.end) take(bare.length, bareLaw(other[1]!));
+    return best.law;
+  }
+
+  /**
+   * 引用了这一条的条文（V56，D-625）：规则常写在引用它的那一条里——“孕期、产期、哺乳期”在劳动合同法第四十二条，
+   * 而“应当续延至相应的情形消失时终止”在引用它的第四十五条，按关键词只查得到前一条。
+   * 本法之内认“（本法）第×条”，别的法认“《法名》第×条”；只取当时施行的，先本法、再短的在前。纯查询。
+   */
+  articlesCiting(lawName: string, articleNo: number, limit = 2, asOf?: string, suffix = 0): { law_name: string; article_no: number; suffix: number }[] {
+    const own = this.findLawVersions(lawName);
+    if (own.length === 0 || articleNo < 1) return [];
+    const ref = articleLabel(articleNo, suffix);
+    const names = [...new Set(own.flatMap((v) => [v.law_name, ...v.aliases]).map(bareLaw))].filter((x) => x.length >= 2);
+    const rows = this.db
+      .prepare(`SELECT a.article_no, a.text, v.effectiveness, v.effective, v.superseded, l.law_name FROM articles a JOIN law_versions v ON v.lsv_id = a.lsv_id JOIN laws l ON l.law_id = v.law_id WHERE a.text LIKE ?`)
+      .all(`%${ref}%`) as { article_no: number; text: string; effectiveness: string; effective: string; superseded: string | null; law_name: string }[];
+    return eachArticle(rows.filter((r) => versionAt([r], asOf ?? today()) !== null))
+      .filter((r) => {
+        const same = r.law_name === own[0]!.law_name;
+        if (same && r.article_no === articleNo && r.suffix === suffix) return false;
+        const t = r.text.replace(/\s+/g, "");
+        for (let i = t.indexOf(ref); i >= 0; i = t.indexOf(ref, i + 1)) {
+          // 写的是“第×条之一”，不是第×条
+          if (/^之[一二三四五六七八九十]/.test(t.slice(i + ref.length))) continue;
+          const g = this.governing(t.slice(0, i));
+          if (g === null ? same : names.includes(g) || (g.length >= 8 && names.some((n) => n.endsWith(g)))) return true;
+        }
+        return false;
+      })
+      .sort((a, b) => Number(b.law_name === own[0]!.law_name) - Number(a.law_name === own[0]!.law_name) || a.text.length - b.text.length)
+      .slice(0, limit)
+      .map((r) => ({ law_name: r.law_name, article_no: r.article_no, suffix: r.suffix }));
+  }
+
   /**
    * 按关键词检索已收录的条文（第 35 批真实走查 R3：law.search 只比对法名，“竞业限制”“解除劳动合同”“违法解除 赔偿金”一律返回空，
    * 助手据此认定“法规库未检出”，而劳动合同法第二十三、二十四、三十九、八十七条原文就在库里）。
@@ -406,7 +513,7 @@ export class Lawdb {
    * asOf（第 78 批盲评 T2：基准日 2022-03-15 的尽调要查当时有效、2023 年已废止的首发规则）：给了就只在该时点施行的版本里找
    * （施行 ≤ asOf < 失效，与 versionAt 同一口径），不给仍是现行版本。
    */
-  searchArticles(query: string, limit = 10, asOf?: string): { law_name: string; lsv_id: string; article_no: number; effectiveness: string; effective: string; snippet: string; score: number }[] {
+  searchArticles(query: string, limit = 10, asOf?: string): { law_name: string; lsv_id: string; article_no: number; suffix: number; effectiveness: string; effective: string; snippet: string; score: number }[] {
     const laws = this.db.prepare(`SELECT l.law_id, l.law_name, l.aliases_json FROM laws l`).all() as { law_id: string; law_name: string; aliases_json: string | null }[];
     const lawFilter = new Set<string>();
     // V32（第 57 批全量验收代理词一单：库里有民诉法解释第九十、九十一条，成果却写“法规库未收录”）：
@@ -417,13 +524,13 @@ export class Lawdb {
       .flatMap((l) => [l.law_name, ...(JSON.parse(l.aliases_json ?? "[]") as string[])].map((x) => ({ law_id: l.law_id, n: normalizeLawName(x).replace(/[〈〉]/g, "") })))
       .filter((x) => x.n.length >= 3)
       .sort((a, b) => b.n.length - a.n.length);
-    const direct: { law_id: string; article_no: number }[] = [];
+    const direct: { law_id: string; article_no: number; suffix: number }[] = [];
     const loose: string[] = [];
     let last: { n: string } | undefined;
     for (const tok of query.split(/[\s，,。；;:：“”"]+/).filter(Boolean)) {
       const t = normalizeLawName(tok).replace(/[〈〉]/g, "");
       // 紧跟在法名后面、只写了条号的词（“民诉法解释第九十条 第九十一条”）归那部法
-      const onlyRef = last && /^第[零〇一二两三四五六七八九十百千\d、，,和及至到～~\-第]+条$/.test(t);
+      const onlyRef = last && /^第[零〇一二两三四五六七八九十百千\d、，,和及至到～~\-第]+条(?:之[一二三四五六七八九十]+)?$/.test(t);
       const hit = onlyRef ? last : names.find((x) => t.startsWith(x.n) && (t.length === x.n.length || t[x.n.length] === "第"));
       if (!hit) {
         loose.push(tok);
@@ -433,10 +540,12 @@ export class Lawdb {
       last = hit;
       for (const x of names) if (x.n === hit.n) lawFilter.add(x.law_id);
       const rest = onlyRef ? t : t.slice(hit.n.length);
-      for (const m of rest.matchAll(/第([零〇一二两三四五六七八九十百千\d、，,和及至到～~\-第]+?)条/g)) {
-        for (const num of m[1]!.split(/[、，,和及至到～~\-第]+/).filter(Boolean)) {
+      for (const m of rest.matchAll(/第([零〇一二两三四五六七八九十百千\d、，,和及至到～~\-第]+?)条(?:之([一二三四五六七八九十]+))?/g)) {
+        const nums = m[1]!.split(/[、，,和及至到～~\-第]+/).filter(Boolean);
+        for (const [i, num] of nums.entries()) {
           const no = /^\d+$/.test(num) ? Number(num) : cnNumber(num);
-          if (no !== null && no >= 1) for (const x of names) if (x.n === hit.n && !direct.some((d) => d.law_id === x.law_id && d.article_no === no)) direct.push({ law_id: x.law_id, article_no: no });
+          const suffix = m[2] && i === nums.length - 1 ? (cnNumber(m[2]) ?? 0) : 0;
+          if (no !== null && no >= 1) for (const x of names) if (x.n === hit.n && !direct.some((d) => d.law_id === x.law_id && d.article_no === no && d.suffix === suffix)) direct.push({ law_id: x.law_id, article_no: no, suffix });
         }
       }
     }
@@ -452,14 +561,15 @@ export class Lawdb {
     const textTerms = terms;
     if (textTerms.length === 0 && direct.length === 0) return [];
     const rows = this.db
-      .prepare(`SELECT a.lsv_id, a.article_no, a.text, v.effectiveness, v.effective, v.superseded, l.law_id, l.law_name FROM articles a JOIN law_versions v ON v.lsv_id = a.lsv_id JOIN laws l ON l.law_id = v.law_id`)
-      .all() as { lsv_id: string; article_no: number; text: string; effectiveness: string; effective: string; superseded: string | null; law_id: string; law_name: string }[];
-    const inForce = (r: { effective: string; superseded: string | null; effectiveness: string }) =>
-      asOf ? r.effective <= asOf && (r.superseded === null || asOf < r.superseded) : !r.superseded && r.effectiveness === "valid";
-    const pinned = rows
-      .filter((r) => inForce(r) && direct.some((d) => d.law_id === r.law_id && d.article_no === r.article_no))
-      .sort((a, b) => direct.findIndex((d) => d.law_id === a.law_id && d.article_no === a.article_no) - direct.findIndex((d) => d.law_id === b.law_id && d.article_no === b.article_no))
-      .map((r) => ({ law_name: r.law_name, lsv_id: r.lsv_id, article_no: r.article_no, effectiveness: r.effectiveness, effective: r.effective, snippet: `${r.text.slice(0, 100)}${r.text.length > 100 ? "……" : ""}`, score: 99 }));
+      .prepare(`SELECT a.lsv_id, a.article_no, a.text, v.effectiveness, v.effective, v.superseded, l.law_id, l.law_name, l.level FROM articles a JOIN law_versions v ON v.lsv_id = a.lsv_id JOIN laws l ON l.law_id = v.law_id`)
+      .all() as { lsv_id: string; article_no: number; text: string; effectiveness: string; effective: string; superseded: string | null; law_id: string; law_name: string; level: string }[];
+    const at = asOf ?? today();
+    const live = eachArticle(rows.filter((r) => versionAt([r], at) !== null));
+    const named = (r: { law_id: string; article_no: number; suffix: number }) => direct.findIndex((d) => d.law_id === r.law_id && d.article_no === r.article_no && d.suffix === r.suffix);
+    const pinned = live
+      .filter((r) => named(r) >= 0)
+      .sort((a, b) => named(a) - named(b))
+      .map((r) => ({ law_name: r.law_name, lsv_id: r.lsv_id, article_no: r.article_no, suffix: r.suffix, effectiveness: r.effectiveness, effective: r.effective, snippet: `${r.text.slice(0, 100)}${r.text.length > 100 ? "……" : ""}`, score: 99 }));
     if (textTerms.length === 0) return pinned.slice(0, limit);
     // ③ 中间夹了字的同一说法（“举证责任”与条文里的“举证证明责任”）：前后两半在条文里依次出现、相隔不超过 3 个字，按命中计
     const gapped = (text: string, term: string): boolean => {
@@ -482,12 +592,16 @@ export class Lawdb {
     // 排序（V10 第 36 批：9 部法规收全文后约 2,200 条，“保证期间”“经济补偿”这类词命中几十条；原先只按命中词数排、同分按法名与条号，
     // 相关的条文被排到十条之后）：BM25 式打分——越少见的词权重越高（逆文档频率），同一词出现多次递减计分，长条文略降权；
     // 只按两字片段覆盖到的长词记半分；命中词数仍是第一排序键（多个词都命中的条文优先）。
-    const pool = rows.filter((r) => inForce(r) && (lawFilter.size === 0 || lawFilter.has(r.law_id)));
+    // 刑法条文里不写罪名（“职务侵占罪”），把两高规定的罪名接在正文后面一起找
+    const crimes = this.crimeNames();
+    const pool = live
+      .filter((r) => lawFilter.size === 0 || lawFilter.has(r.law_id))
+      .map((r) => ((c) => (c ? { ...r, text: `${r.text}\n${c.join("、")}` } : r))(crimes.get(`${r.lsv_id}#${r.article_no}#${r.suffix}`)));
     const avgLen = pool.reduce((n, r) => n + r.text.length, 0) / Math.max(1, pool.length);
     const df = new Map(textTerms.map((t) => [t, pool.filter((r) => r.text.includes(t)).length]));
     const idf = (t: string) => Math.log(1 + (pool.length - (df.get(t) ?? 0) + 0.5) / ((df.get(t) ?? 0) + 0.5));
     const tf = (text: string, t: string) => text.split(t).length - 1;
-    const out: { law_name: string; lsv_id: string; article_no: number; effectiveness: string; effective: string; snippet: string; score: number; rank: number }[] = [];
+    const out: { law_name: string; lsv_id: string; article_no: number; suffix: number; effectiveness: string; effective: string; snippet: string; score: number; rank: number }[] = [];
     for (const r of pool) {
       const matched = textTerms.filter((t) => covers(r.text, t));
       if (matched.length === 0) continue;
@@ -497,14 +611,16 @@ export class Lawdb {
         const k = 1.2 * (0.25 + 0.75 * (r.text.length / avgLen));
         rank += f > 0 ? idf(t) * ((f * 2.2) / (f + k)) : gapped(r.text, t) ? idf(t) * 0.9 : idf(t) * 0.5;
       }
+      // 同一条规则，规章照着法律又写一遍、字还短：让法律排前面（V57：1994 年的裁员规定把劳动合同法第四十二条挤了出去）
+      if (r.level === "部门规章") rank *= 0.6;
       const first = matched.map((t) => r.text.indexOf(t)).filter((i) => i >= 0).sort((a, b) => a - b)[0] ?? 0;
       const start = Math.max(0, first - 20);
-      out.push({ law_name: r.law_name, lsv_id: r.lsv_id, article_no: r.article_no, effectiveness: r.effectiveness, effective: r.effective, snippet: `${start > 0 ? "……" : ""}${r.text.slice(start, start + 100)}${start + 100 < r.text.length ? "……" : ""}`, score: matched.length, rank });
+      out.push({ law_name: r.law_name, lsv_id: r.lsv_id, article_no: r.article_no, suffix: r.suffix, effectiveness: r.effectiveness, effective: r.effective, snippet: `${start > 0 ? "……" : ""}${r.text.slice(start, start + 100)}${start + 100 < r.text.length ? "……" : ""}`, score: matched.length, rank });
     }
     const ranked = out
-      .sort((a, b) => b.score - a.score || b.rank - a.rank || a.law_name.localeCompare(b.law_name) || a.article_no - b.article_no)
+      .sort((a, b) => b.score - a.score || b.rank - a.rank || a.law_name.localeCompare(b.law_name) || a.article_no - b.article_no || a.suffix - b.suffix)
       .map(({ rank: _rank, ...x }) => x)
-      .filter((x) => !pinned.some((p) => p.lsv_id === x.lsv_id && p.article_no === x.article_no));
+      .filter((x) => !pinned.some((p) => p.lsv_id === x.lsv_id && p.article_no === x.article_no && p.suffix === x.suffix));
     return [...pinned, ...ranked].slice(0, limit);
   }
 
@@ -513,9 +629,24 @@ export class Lawdb {
    * （例：公司法时间效力规定第四条第一项关于第八十八条第一款溯及适用的规定，已被法释〔2024〕15 号批复限定）。
    * 真实走查 O16：库里只有前一个文件而没有后一个时，助手“核验通过”后会得出相反的结论。提示与条文一样进签名内容。
    */
-  articleNotes(lsvId: string, articleNo: number): string[] {
+  articleNotes(lsvId: string, articleNo: number, suffix = 0): string[] {
     const rows = this.db.prepare(`SELECT topic FROM article_topics WHERE lsv_id = ? AND article_no = ? AND topic LIKE '\\_\\_合读:%' ESCAPE '\\' ORDER BY topic`).all(lsvId, articleNo) as { topic: string }[];
-    return rows.map((r) => r.topic.slice("__合读:".length));
+    // 说的是“第×条之一”的提示以它开头，登记在主条上
+    const sub = `${articleLabel(articleNo)}之`;
+    return rows.map((r) => r.topic.slice("__合读:".length)).filter((x) => (suffix > 0 ? x.startsWith(articleLabel(articleNo, suffix)) : !x.startsWith(sub)));
+  }
+
+  /** 条文对应的罪名（V57）：随包数据以“__罪名:职务侵占罪”“__罪名:之一:危险驾驶罪”登记，键是 版本#条号#之几。 */
+  private crimes: Map<string, string[]> | null = null;
+  crimeNames(): Map<string, string[]> {
+    if (this.crimes) return this.crimes;
+    const out = new Map<string, string[]>();
+    for (const r of this.db.prepare(`SELECT lsv_id, topic, article_no FROM article_topics WHERE topic LIKE '\\_\\_罪名:%' ESCAPE '\\' ORDER BY topic`).all() as { lsv_id: string; topic: string; article_no: number }[]) {
+      const m = /^__罪名:(?:之([一二三四五六七八九十]+):)?(.+)$/.exec(r.topic)!;
+      const k = `${r.lsv_id}#${r.article_no}#${m[1] ? cnNumber(m[1]) : 0}`;
+      out.set(k, [...(out.get(k) ?? []), m[2]!]);
+    }
+    return (this.crimes = out);
   }
 
   /** 不分条的文件（批复、答复、通知）：随包数据以主题“__全文”登记在第 1 条上，第 1 条即全文（V16 第 41 批）。 */
@@ -551,9 +682,23 @@ export class Lawdb {
    * 任何把法条正文送入模型上下文的路径必须先 assertAction(source, 'model')。现有调用面：法律工具 law.get_article
    * （kernel tools/law.ts 的 lawGetArticle，返回正文前先后检查 quote 与 model）；新增路径时同样强制（Source Registry §2.2：不让模型补全未获授权的全文）。
    */
-  getArticle(lsvId: string, articleNo: number): string | null {
+  getArticle(lsvId: string, articleNo: number, suffix = 0): string | null {
+    return this.articleParts(lsvId, articleNo).find((x) => x.suffix === suffix)?.text ?? null;
+  }
+
+  /** 这一条和它的“之一”“之二”（没有的只有主条；没收这一条的为空）。 */
+  articleParts(lsvId: string, articleNo: number): { suffix: number; label: string; text: string }[] {
     const r = this.db.prepare(`SELECT text FROM articles WHERE lsv_id = ? AND article_no = ?`).get(lsvId, articleNo) as { text: string } | undefined;
-    return r?.text ?? null;
+    return r ? splitArticle(articleNo, r.text).map((x) => ({ ...x, label: articleLabel(articleNo, x.suffix) })) : [];
+  }
+
+  /** 某一天施行着的全部条文（V57，D-741）：给本机按问法找法条建索引用，只在内存里，不出内核。 */
+  articlesInForce(asOf: string): { lsv_id: string; law_name: string; article_no: number; suffix: number; effective: string; effectiveness: string; text: string; crimes: string }[] {
+    const rows = this.db
+      .prepare(`SELECT a.lsv_id, l.law_name, a.article_no, v.effective, v.superseded, v.effectiveness, a.text FROM articles a JOIN law_versions v ON v.lsv_id = a.lsv_id JOIN laws l ON l.law_id = v.law_id ORDER BY a.lsv_id, a.article_no`)
+      .all() as { lsv_id: string; law_name: string; article_no: number; effective: string; effectiveness: string; superseded: string | null; text: string }[];
+    const crimes = this.crimeNames();
+    return eachArticle(rows.filter((r) => versionAt([r], asOf) !== null)).map(({ superseded: _s, ...r }) => ({ ...r, crimes: (crimes.get(`${r.lsv_id}#${r.article_no}#${r.suffix}`) ?? []).join("、") }));
   }
 
   getSource(sourceLicenseId: string): SourceRegistryRow | null {

@@ -116,7 +116,7 @@ test("基础色板只放六位十六进制；深色块不改基础色板（深�
 });
 
 test("深色覆盖完整：浅色里每个颜色类语义令牌（除纸面类）在深色块都有改写，或经引用随之变化", () => {
-  const PAPER = /^--(bg-paper|bg-preview|text-on-paper|paper-|hl-)/;
+  const PAPER = /^--(bg-paper|text-on-paper|paper-|hl-)/;
   const colorish = (v: string): boolean => /^(#|rgba?\()/.test(v) || /^var\(--p-/.test(v);
   const missing: string[] = [];
   for (const [k, v] of light) {
@@ -131,7 +131,7 @@ test("深色覆盖完整：浅色里每个颜色类语义令牌（除纸面类�
   assert.deepEqual([...dark.keys()].filter((k) => PAPER.test(k)), []);
 });
 
-test("字号 7 级、圆角 6 级（Y4 V-1、V-3；2026-11 对齐 Kimi 首页主输入框加 24px；中文不用半像素）", () => {
+test("字号 7 级、圆角 8 级（V56：圆角与原厂 --radius-* 同一套，另有首页主输入框的 24px；中文不用半像素）", () => {
   const fs = [...light].filter(([k, v]) => k.startsWith("--fs-") && !v.startsWith("var(")).map(([, v]) => v);
   assert.deepEqual(fs, ["12px", "13px", "14px", "15px", "16px", "20px", "28px"]);
   // 按用途的字号令牌（v9.4 第 20 批，U1 §3.6）只能是这 7 级的别名，不加新档
@@ -139,7 +139,7 @@ test("字号 7 级、圆角 6 级（Y4 V-1、V-3；2026-11 对齐 Kimi 首页主
   assert.ok(purpose.length >= 8);
   for (const [k, v] of purpose) assert.match(v, /^var\(--fs-(xs|sm|base|md|lg|xl|2xl)\)$/, k);
   const r = [...light].filter(([k]) => /^--r-/.test(k)).map(([, v]) => v);
-  assert.deepEqual(r, ["4px", "8px", "12px", "16px", "24px", "999px"]);
+  assert.deepEqual(r, ["4px", "6px", "8px", "10px", "12px", "16px", "24px", "999px"]);
 });
 
 test("深色下弹层比卡片亮一级（S8B-09：同色时只剩 1px 暗边区分层次）", () => {
@@ -147,3 +147,14 @@ test("深色下弹层比卡片亮一级（S8B-09：同色时只剩 1px 暗边区
   assert.ok(l(resolve(themed, "--bg-elevated")) > l(resolve(themed, "--bg-surface")) * 1.05);
 });
 
+
+test("动效、细线、焦点环与原厂同一组数值（V56）：升级引擎时原厂改了这里会提醒", () => {
+  const vendor = readFileSync(fileURLToPath(new URL("../../../third_party/kimi-code/packages/app-ui/src/style.css", import.meta.url)), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const v = (name: string): string => new RegExp(`${name}:\\s*([^;]+);`).exec(vendor)![1]!.replace(/\s+/g, " ").trim();
+  const ours = (name: string): string => light.get(name)!.replace(/\s+/g, " ");
+  for (const [a, b] of [["--motion-fast", "--duration-fast"], ["--motion-base", "--duration-base"], ["--motion-slow", "--duration-slow"], ["--ease-standard", "--ease-out"], ["--ease-in-out", "--ease-in-out"], ["--hairline", "--p-hairline"], ["--r-xs", "--radius-xs"], ["--r-in", "--radius-sm"], ["--r-sm", "--radius-md"], ["--r-btn", "--radius-button"], ["--r-md", "--radius-lg"], ["--r-lg", "--radius-xl"], ["--bg-menu", "--color-menu-bg"], ["--menu-blur", "--p-menu-backdrop"], ["--shadow-lg", "--shadow-xl"], ["--shadow-md", "--shadow-md"], ["--shadow-sm", "--shadow-sm"], ["--shadow-xs", "--shadow-xs"]] as const) {
+    assert.equal(ours(a), v(b), `${a} ↔ 原厂 ${b}`);
+  }
+  assert.equal(resolve(light, "--accent"), v("--color-accent"));
+  assert.equal(resolve(light, "--accent-text"), "#0a5ad0");
+});

@@ -36,3 +36,6 @@ export const NARROW_QUERY = "(max-width: 900px)";
 
 /** 通用办公任务页（对话 + 右侧查看栏）在这个宽度以下自动收起侧栏（第 79 批评分：1024 宽时标题、文件名、缩略图都被截）。 */
 export const OFFICE_VIEWER_QUERY = "(max-width: 1180px)";
+
+/** 文书页在这个宽度以下，右栏（修改与意见、依据、版本）改成拉出来的抽屉，宽度留给正文。 */
+export const DOC_SIDE_QUERY = "(max-width: 1180px)";

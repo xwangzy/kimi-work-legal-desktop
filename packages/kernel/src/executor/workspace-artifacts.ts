@@ -11,7 +11,7 @@
  * 记 unreadable）；运行开始的快照对存量明文仍按明文算摘要（只用于比对：宿主在引擎打开时才迁移存量明文，迁移后内容未变的文件不得
  * 被当作本次运行的改动——复核 S3B-A05 / B-12）。单文件上限先按盘上长度预判，解封后再按明文长度判断。
  */
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@zr-legal/domain";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { isChunkedHeader, isSealed, type ZoneCodec } from "@zr-legal/at-rest";
@@ -31,8 +31,6 @@ export interface WorkspaceEntry {
 }
 
 export type WorkspaceSnapshot = Map<string, WorkspaceEntry>;
-
-const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 
 /** 读出工作区文件的明文（有编解码器时只认分块密文；legacyPlain：存量明文按原样返回，只用于快照比对）。 */
 function readPlain(path: string, codec: Pick<ZoneCodec, "open"> | null, legacyPlain = false): Buffer | null {
@@ -82,7 +80,7 @@ export function snapshotWorkspace(root: string, codec: Pick<ZoneCodec, "open"> |
       } catch {
         plain = null; // 解不开：快照记空摘要（终态若仍解不开即记 unreadable）
       }
-      snap.set(relative(root, f), { size: st.size, mtimeMs: st.mtimeMs, sha256: plain ? sha(plain) : "" });
+      snap.set(relative(root, f), { size: st.size, mtimeMs: st.mtimeMs, sha256: plain ? sha256Hex(plain) : "" });
     } catch {
       // 读取失败的文件不入快照（终态时若仍在，按新增处理）
     }
@@ -149,7 +147,7 @@ export function diffWorkspace(root: string, before: WorkspaceSnapshot, codec: Pi
       skipped.push({ path, reason: "too_large" });
       continue;
     }
-    const digest = sha(bytes);
+    const digest = sha256Hex(bytes);
     if (prev && prev.sha256 === digest) continue;
     if (artifacts.length >= WORKSPACE_ARTIFACT_LIMITS.maxFiles || total + bytes.length > WORKSPACE_ARTIFACT_LIMITS.maxTotalBytes) {
       skipped.push({ path, reason: "limit" });

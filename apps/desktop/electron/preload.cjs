@@ -41,11 +41,13 @@ contextBridge.exposeInMainWorld("zrKernel", {
   /** 没存的段数；主进程在关窗、退出、装更新前叫界面先存（见 unsaved-guard.cjs）。 */
   reportUnsaved: (n) => ipcRenderer.send("kwl:unsaved", Number.isInteger(n) ? n : 0),
   onSaveNow: (cb) => {
-    const listener = (_e, token) =>
+    const listener = (_e, token) => {
+      ipcRenderer.send("kwl:saving", token);
       void Promise.resolve()
         .then(cb)
         .then((left) => ipcRenderer.send("kwl:saved", token, left))
         .catch(() => {});
+    };
     ipcRenderer.on("kwl:save-now", listener);
     return () => ipcRenderer.removeListener("kwl:save-now", listener);
   },
@@ -59,7 +61,6 @@ contextBridge.exposeInMainWorld("zrKernel", {
   pickFolder: () => ipcRenderer.invoke("kwl:pick-folder"),
   saveText: (handle, text) => ipcRenderer.invoke("kwl:save-text", handle, text),
   /** 把 Word 成果导出成 PDF（第 29 批）：主进程选保存位置、打印、写文件；只回文件名与“打开”句柄。 */
-  exportPdf: (artifactVersionId) => ipcRenderer.invoke("kwl:export-pdf", artifactVersionId),
   /** 用系统默认程序打开刚保存的成果（v9.4 第 21 批）：只认保存成功后主进程发的一次性句柄。 */
   openSaved: (handle) => ipcRenderer.invoke("kwl:open-saved", handle),
   /**

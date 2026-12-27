@@ -79,7 +79,7 @@ describe("案卷文件夹：关联、同步、去重、版本、报告", () => {
     assert.ok(r.folder.linked_at && r.folder.synced_at);
     const reason = (rel: string) => r.skipped.find((s: any) => s.rel_path === rel)?.reason as string | undefined;
     assert.match(reason("快捷方式.txt") ?? "", /链接/);
-    assert.match(reason("旧版答辩状.doc") ?? "", /另存为/);
+    assert.match(reason("旧版答辩状.doc") ?? "", /没能转换|另存为/, "旧格式会自动转换；转不了的说明原因");
     assert.match(reason("现场照片.heic") ?? "", /读不了/);
     assert.match(reason("空白.txt") ?? "", /空文件/);
     assert.match(reason("a/b/c/d/e/f/g/h/i/") ?? "", /层级太深/);

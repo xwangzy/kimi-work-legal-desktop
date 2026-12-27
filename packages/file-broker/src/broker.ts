@@ -984,6 +984,10 @@ export class FileBroker {
       writeText: (p: string, d: string) => this.exclusive(() => this.writeText(p, d)),
       appendText: (p: string, d: string) => this.exclusive(() => this.appendText(p, d)),
       readBytes: (p: string, n?: number, o?: number) => this.readBytes(p, n, o),
+      readFileHead: async (p: string, maxBytes: number) => {
+        const stat = await this.stat(p);
+        return { stat, bytes: stat.isFile ? await this.readBytes(p, maxBytes) : new Uint8Array() };
+      },
       writeBytes: (p: string, d: Uint8Array) => this.exclusive(() => this.writeBytes(p, d)),
       readLines: (p: string) => this.readLines(p),
       createExclusive: (p: string, d: Uint8Array) => this.exclusive(() => this.createExclusive(p, d)),

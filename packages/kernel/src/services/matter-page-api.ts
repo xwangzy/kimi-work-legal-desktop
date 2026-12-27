@@ -3,20 +3,27 @@
  * 读要是事项成员，写要有写权限；签发人逐条确认要能签发。审计只记编号与摘要。
  */
 import { assertAi, type AiBlock } from "./ai-block.ts";
-import { createHash } from "node:crypto";
-import { createStyledDocx, renderDocxHtml } from "@zr-legal/docx-engine";
-import { DomainError, newId, validation } from "@zr-legal/domain";
+import { createStyledDocx } from "@zr-legal/docx-engine";
+import { procDeadline } from "./served-documents.ts";
+import { DomainError, newId, validation, sha256Hex } from "@zr-legal/domain";
 import type { Identity } from "../identity.ts";
-import { addRequest, commitDraft, load, setDraftRefs, settleOwn, artOf, type ArtRow } from "./doc-page.ts";
+import { addRequest, commitDraft, lineageVersions, load, setDraftRefs, settleOwn, artOf, type ArtRow } from "./doc-page.ts";
+import { deriveReviewFlow } from "./review-flow.ts";
 import { enqueueEdits, type EditRunDeps } from "./edit-run.ts";
 import { buildExternal, exportView, propertiesOf, recordExport, type ExportDeps } from "./external-export.ts";
+import { threadName, usedAi } from "./artifact-lineage.ts";
+import type { OfficeEngine } from "./office-engine.ts";
+import { pdfOf } from "./pdf-export.ts";
 import { dropParts, listParts, partsDocx, type DraftParts } from "./draft-parts.ts";
 import { registerRunDraft } from "./run-draft.ts";
-import { applyMarksToSections, askedOf, decideIssue, ownRecordsOfIssues, procDef, seedProcedural, setIssue, TRACKS, WAIVE_REASONS, type Track } from "./issues.ts";
+import { claimantSide, applyMarksToSections, askedOf, decideIssue, lawyerWordsOf, ownRecordsOfIssues, saidOnProc, procDef, seedProcedural, setIssue, TRACKS, waiveReasons, type Track } from "./issues.ts";
 import { issueSheet } from "./issue-sheet.ts";
-import { activeAuthorities, activeInstructions, CHOICE_LABEL, listIssues } from "./matter-record.ts";
+import { activeAuthorities, activeInstructions, CHOICE_LABEL, type IssueView, listIssues, oursProblems } from "./matter-record.ts";
 import { opponentView, seedOpponent, setOpponent, type OppDeps } from "./opponent-map.ts";
-import { confirmItem, findingsOf, markCheck, signoffView } from "./signoff.ts";
+import { confirmItem, confirmItems, findingsOf, markCheck, markChecks, signoffView, skipReview } from "./signoff.ts";
+import { movedFigures } from "./issue-figures.ts";
+import { servedFacts, staleDates } from "./served-dates.ts";
+import { activeLinks, saveLink } from "./passage-links.ts";
 import { writtenBack } from "./write-back.ts";
 import { ISSUE_CHOICES, writeRecord } from "./work-records.ts";
 
@@ -25,6 +32,8 @@ type Handler = (p: any, id: Identity) => unknown;
 export type MatterPageDeps = ExportDeps & EditRunDeps & OppDeps;
 
 export interface MatterPageApiDeps {
+  /** 排 PDF 用（V57） */
+  engine: OfficeEngine;
   depsOf: (id: Identity) => MatterPageDeps;
   requireArtifact: (id: string, who: Identity) => ArtRow;
   requireMatterAccess: (matterId: string, who: Identity) => unknown;
@@ -38,11 +47,18 @@ export interface MatterPageApiDeps {
   assertExportAllowed: (art: ArtRow) => void;
   saveTo: (path: string, bytes: Buffer) => { name: string };
   /** 期限总表里与程序性事项对得上的日期（本人待独立核对的不给） */
-  procDue: (matterId: string, who: Identity) => { proc_key: string | null; name: string; due: string | null }[];
+  procDue: (matterId: string, who: Identity) => { proc_key: string | null; rule_kind?: string | null; name: string; due: string | null }[];
+  /** 稿子里写到事项事实的几处与确认情况（与任务页、预览同一份） */
+  factMarks: (art: ArtRow) => unknown[];
+  /** 还没登记、按填过的收到日期已经算得出的 */
+  procEarly: (matterId: string, who: Identity) => { proc_key: string; name: string; due: string; served_on: string }[];
+  /** 写进事项记录、以后会发给 AI 的话里有没有另一位客户的名字（D-524）：不上云的不收，其余登记成代号 */
+  checkWords: (matterId: string, who: Identity, texts: readonly unknown[]) => void;
   audit: (id: Identity, action: string, objectId: string, detail?: string) => void;
+  /** 材料的原文（与预览同一份） */
+  materialText: (documentVersionId: string, who: Identity) => string;
 }
 
-const sha = (s: string | Buffer): string => createHash("sha256").update(s).digest("hex");
 const text = (v: unknown, n: number): string | null => (typeof v === "string" && v.trim() ? [...v.trim()].slice(0, n).join("") : null);
 
 export function createMatterPageApi(d: MatterPageApiDeps): Record<string, Handler> {
@@ -71,20 +87,53 @@ export function createMatterPageApi(d: MatterPageApiDeps): Record<string, Handle
     const issues = listIssues(deps, mid);
     const asked = askedOf(deps, mid);
     const ds = d.procDue(mid, id);
+    const early = issues.some((i) => i.type === "procedural") ? d.procEarly(mid, id) : [];
     const told = ownRecordsOfIssues(deps, mid, issues);
     const first = (re: RegExp): { name: string; due: string | null } | undefined => ds.find((x) => re.test(x.name));
-    const dueOf = (track: string | null, key: string | null): { name: string; due: string | null } | null => {
+    const dueOf = (track: string | null, key: string | null): { name: string; due: string | null; unregistered?: string } | null => {
       const def = procDef(track, key);
       if (!def) return null;
-      return ds.find((x) => x.proc_key === key) ?? (def.due === "hearing" ? first(/开庭/) : def.due === "doc" ? first(/举证/) : undefined) ?? null;
+      return procDeadline(ds, key) ?? (def.due === "hearing" ? first(/开庭/) : def.due === "doc" ? first(/举证/) : undefined) ?? ((e) => (e ? { name: e.name, due: e.due, unregistered: e.served_on } : null))(early.find((x) => x.proc_key === key));
     };
+    const bad = oursProblems(issues);
+    const moved = movedFigures(deps, mid, issues);
+    const served = issues.some((i) => i.type === "procedural" && i.reason) ? servedFacts(deps, mid).filter((f) => f.was.length > 0) : [];
+    // 他自己说过提不提的（V56 P18）
+    const words = issues.some((i) => i.type === "procedural" && i.choice === "undecided") ? lawyerWordsOf(deps, mid) : [];
+    const saidOf = (i: IssueView): { said?: { choice: string; quote: string } } => ((h) => (h ? { said: h } : {}))(i.type === "procedural" && i.choice === "undecided" ? saidOnProc(words, i.proc_key) : null);
+    const stale = (t: string | null): { stale_date?: string } => ((h) => (h ? { stale_date: h.title } : {}))(t && served.length > 0 ? staleDates([t], served)[0] : undefined);
     return {
-      issues: issues.map((i) => ({ ...i, choice_label: CHOICE_LABEL[i.choice] ?? null, choices: ISSUE_CHOICES[i.type].filter((c) => c !== "later" || i.type !== "procedural" || procDef(i.track, i.proc_key)?.later === true), ...(i.type === "procedural" ? { proc: procDef(i.track, i.proc_key), due: dueOf(i.track, i.proc_key) } : {}), ...(told.has(i.issue_id) ? { own_record: told.get(i.issue_id) } : {}) })),
+      issues: issues.map((i) => ({ ...i, ...(i.type === "procedural" ? { waive_reasons: waiveReasons(i.proc_key), ...stale(i.reason), ...saidOf(i) } : {}), ...(bad.has(i.issue_id) ? { problem: bad.get(i.issue_id) } : {}), ...(moved.has(i.issue_id) ? { moved: moved.get(i.issue_id) } : {}), choice_label: CHOICE_LABEL[i.choice] ?? null, choices: ISSUE_CHOICES[i.type].filter((c) => c !== "later" || i.type !== "procedural" || procDef(i.track, i.proc_key)?.later === true), ...(i.type === "procedural" ? { proc: procDef(i.track, i.proc_key), due: dueOf(i.track, i.proc_key) } : {}), ...(told.has(i.issue_id) ? { own_record: told.get(i.issue_id) } : {}) })),
       asked,
-      waive_reasons: WAIVE_REASONS,
       names: names(id, [...issues.flatMap((i) => [i.author, i.decided_by]), asked?.to, asked?.by]),
       me: id.userId,
     };
+  };
+  /** 这一版之前最近一次退回：谁、什么时候、为什么，标记退回的是哪几项；签发人对着看改没改（V56 产品评审 S10）。 */
+  const lastReturnOf = (deps: MatterPageDeps, a: ArtRow, id: Identity): Record<string, unknown> | null => {
+    const vs = lineageVersions(deps, a);
+    const at = vs.findIndex((v) => v.artifact_version_id === a.artifact_version_id);
+    for (let i = at - 1; i >= 0; i--) {
+      const v = vs[i]!;
+      const f = deriveReviewFlow(deps, { artifact_version_id: v.artifact_version_id, matter_id: a.matter_id, sha256: v.sha256 });
+      if (f.approved_by) return null;
+      // 个人事项不写复核事件，退回记在批准记录里
+      const own = f.returned_by ? null : deps.db.get<{ approver_id: string; created_at: string; checklist: string }>(`SELECT approver_id, created_at, checklist FROM approvals WHERE artifact_version_id = ? AND decision = 'rejected' ORDER BY rowid DESC LIMIT 1`, [v.artifact_version_id]);
+      const by = f.returned_by ?? own?.approver_id;
+      if (!by) continue;
+      const old = artOf(deps, v.artifact_version_id);
+      const items = old ? signoffView(deps, old, by).confirm.filter((c) => c.returned !== null).map((c) => ({ title: c.title, note: c.returned })) : [];
+      let note = f.return_note;
+      if (own) {
+        try {
+          note = (JSON.parse(own.checklist) as { return_note?: string }).return_note ?? null;
+        } catch {
+          note = null;
+        }
+      }
+      return { artifact_version_id: v.artifact_version_id, version: i + 1, by: by === id.userId ? "你" : (d.nameOf(by, id.tenantId) ?? "同事"), at: f.returned_at ?? own?.created_at ?? null, note, items: items.slice(0, 20) };
+    }
+    return null;
   };
   const signoffOut = (a: ArtRow, id: Identity): Record<string, unknown> => {
     const v = signoffView(d.depsOf(id), a, id.userId);
@@ -94,13 +143,13 @@ export function createMatterPageApi(d: MatterPageApiDeps): Record<string, Handle
     } catch {
       canWrite = false; // 只看的成员、已结案、被移出：界面据此收起写入口
     }
-    return { ...v, can_sign: d.canSign(a.matter_id, id), can_write: canWrite, status: a.status, filename: a.filename, names: names(id, [...v.checked.map((c) => c.done?.by), ...v.confirm.map((c) => c.by)]) };
+    return { ...v, last_return: lastReturnOf(d.depsOf(id), a, id), fact_marks: d.factMarks(a), can_sign: d.canSign(a.matter_id, id), can_write: canWrite, status: a.status, filename: a.filename, names: names(id, [...v.checked.map((c) => c.done?.by), ...v.confirm.map((c) => c.by)]) };
   };
 
   const recordOut = (mid: string, id: Identity): Record<string, unknown> => {
     const deps = d.depsOf(id);
     const who = <T extends { author: string }>(x: T): T & { author_name: string | null } => ({ ...x, author_name: d.nameOf(x.author, id.tenantId) });
-    return { instructions: activeInstructions(deps, mid).map(who), authorities: activeAuthorities(deps, mid).map(who) };
+    return { instructions: activeInstructions(deps, mid).map((x) => ({ ...who(x), only_task: x.only_run ? threadName(deps.db, x.only_run) : null })), authorities: activeAuthorities(deps, mid).map(who), links: activeLinks(deps, mid).map(who) };
   };
   const partsFor = (p: any, mid: string, id: Identity): DraftParts[] => {
     const { db } = d.depsOf(id);
@@ -148,10 +197,12 @@ export function createMatterPageApi(d: MatterPageApiDeps): Record<string, Handle
       const pick = <T extends { id: string }>(all: readonly T[], ids: readonly string[]): T[] => all.filter((x) => ids.includes(x.id));
       return {
         recorded: {
-          instructions: pick(activeInstructions(deps, mid), w.instructions).map((x) => ({ id: x.id, text: x.text })),
+          instructions: pick(activeInstructions(deps, mid), w.instructions).map((x) => ({ id: x.id, text: x.text, only_here: x.only_run !== null })),
           authorities: pick(activeAuthorities(deps, mid), w.authorities).map((x) => ({ id: x.id, name: x.name, quote: x.quote, source: x.source })),
           reasons: listIssues(deps, mid).filter((i) => w.reasons.includes(i.issue_id) && i.decision_reason).map((i) => ({ id: i.issue_id, no: i.order, text: i.text, reason: i.decision_reason })),
           facts: w.facts,
+          // 律师点了“以后也照这样”的，已经在本案指示里，不再列
+          once: (w.once ?? []).filter((t) => !activeInstructions(deps, mid).some((x) => x.text.includes(t))),
         },
       };
     },
@@ -162,7 +213,17 @@ export function createMatterPageApi(d: MatterPageApiDeps): Record<string, Handle
       const old = p?.id ? activeInstructions(deps, mid).find((x) => x.id === p.id) : undefined;
       const text = String(p?.text ?? old?.text ?? "").trim().slice(0, 1000);
       if (!text) throw validation("请写下指示");
-      deps.db.tx(() => writeRecord(deps, { matterId: mid, kind: "instruction.set", subjectId: old?.id ?? newId("workItem"), author: id.userId, body: { text, active: p?.active !== false } }));
+      if (p?.active !== false) d.checkWords(mid, id, [text]);
+      deps.db.tx(() => writeRecord(deps, { matterId: mid, kind: "instruction.set", subjectId: old?.id ?? newId("workItem"), author: id.userId, body: { text, active: p?.active !== false, only_run: p?.whole_case === true ? null : (old?.only_run ?? null) } }));
+      return recordOut(mid, id);
+    },
+    /** 把两段原文连起来 / 去掉一条 */
+    "matter.link": (p, id) => {
+      const mid = matter(p, id, true);
+      const deps = d.depsOf(id);
+      if (p?.active !== false) d.checkWords(mid, id, [p?.note]);
+      const link = saveLink(deps, mid, id.userId, p, (x) => d.materialText(x, id));
+      d.audit(id, p?.active === false ? "passage_link.removed" : "passage_link.saved", link, mid);
       return recordOut(mid, id);
     },
     "matter.authority": (p, id) => {
@@ -172,6 +233,7 @@ export function createMatterPageApi(d: MatterPageApiDeps): Record<string, Handle
       const old = p?.id ? activeAuthorities(deps, mid).find((x) => x.id === p.id) : undefined;
       const name = String(p?.name ?? old?.name ?? "").trim().slice(0, 300);
       if (!name) throw validation("请写明依据的名称与条号");
+      if (p?.active !== false) d.checkWords(mid, id, [name, p?.quote]);
       deps.db.tx(() => writeRecord(deps, { matterId: mid, kind: "authority.set", subjectId: old?.id ?? newId("workItem"), author: id.userId, body: { name, quote: p?.quote !== undefined ? String(p.quote).trim().slice(0, 4000) || null : (old?.quote ?? null), source: p?.source !== undefined ? String(p.source).trim().slice(0, 60) || null : (old?.source ?? null), active: p?.active !== false } }));
       return recordOut(mid, id);
     },
@@ -180,12 +242,13 @@ export function createMatterPageApi(d: MatterPageApiDeps): Record<string, Handle
       const mid = matter(p, id, true);
       const deps = d.depsOf(id);
       const track: Track = TRACKS.includes(p?.track) ? p.track : "litigation";
-      deps.db.tx(() => seedProcedural(deps, mid, id.userId, track));
+      deps.db.tx(() => seedProcedural(deps, mid, id.userId, track, claimantSide(deps.db.get<{ stance: string }>(`SELECT stance FROM matters WHERE matter_id = ?`, [mid])?.stance ?? "")));
       return issuesOut(mid, id);
     },
     "issues.set": (p, id) => {
       const mid = matter(p, id, true);
       const deps = d.depsOf(id);
+      d.checkWords(mid, id, [p?.text]);
       const iid = deps.db.tx(() => setIssue(deps, mid, id.userId, { issue_id: p?.issue_id ? String(p.issue_id) : null, type: String(p?.type ?? ""), text: String(p?.text ?? ""), choice: p?.choice ? String(p.choice) : null }));
       return { issue_id: iid, ...issuesOut(mid, id) };
     },
@@ -205,10 +268,11 @@ export function createMatterPageApi(d: MatterPageApiDeps): Record<string, Handle
       const ids = Array.isArray(p?.issue_ids) ? [...new Set((p.issue_ids as unknown[]).map(String))].slice(0, 100) : [String(p?.issue_id ?? "")];
       const choice = String(p?.choice ?? "");
       if (ids.length > 1 && !["deny", "unknown", "undecided"].includes(choice)) throw validation("承认、部分承认和不提要一项一项定");
+      d.checkWords(mid, id, [p?.scope, p?.reason]);
       deps.db.tx(() => {
         for (const i of ids) decideIssue(deps, mid, id.userId, { issue_id: i, choice, scope: p?.scope ?? null, reason: p?.reason ?? null, told_by: p?.told_by ?? null });
       });
-      d.audit(id, "issue.decide", mid, sha(JSON.stringify([ids, choice])));
+      d.audit(id, "issue.decide", mid, sha256Hex(JSON.stringify([ids, choice])));
       return issuesOut(mid, id);
     },
     "issues.ask": (p, id) => {
@@ -280,8 +344,10 @@ export function createMatterPageApi(d: MatterPageApiDeps): Record<string, Handle
       const deps = d.depsOf(id);
       const action = p?.action;
       if (!["false_positive", "explained", "clear"].includes(action)) throw validation("处置方式不对");
-      deps.db.tx(() => markCheck(deps, a, id.userId, { item: String(p?.item ?? ""), action, note: p?.note ?? null }));
-      d.audit(id, "check.mark", a.artifact_version_id, sha(String(p?.item ?? "") + action));
+      const many = Array.isArray(p?.items) ? (p.items as unknown[]).map(String).slice(0, 200) : null;
+      if (many && action !== "false_positive") throw validation("只有看过认为写得对的，才能几句一起处理");
+      deps.db.tx(() => (many ? markChecks(deps, a, id.userId, many) : markCheck(deps, a, id.userId, { item: String(p?.item ?? ""), action, note: p?.note ?? null })));
+      d.audit(id, "check.mark", a.artifact_version_id, sha256Hex((many?.join() ?? String(p?.item ?? "")) + action));
       return signoffOut(a, id);
     },
     /** “按已定的写出来”：已经定了、稿中还是占位的项，一次交给 AI 写。 */
@@ -335,8 +401,20 @@ export function createMatterPageApi(d: MatterPageApiDeps): Record<string, Handle
       const action = p?.action;
       if (!["confirm", "return", "clear", "recheck"].includes(action)) throw validation("动作不对");
       const deps = d.depsOf(id);
-      deps.db.tx(() => confirmItem(deps, a, id.userId, { item: String(p?.item ?? ""), state: String(p?.state ?? ""), action, note: p?.note ?? null }));
-      d.audit(id, `signoff.${action}`, a.artifact_version_id, sha(String(p?.item ?? "")));
+      const many = Array.isArray(p?.items) ? (p.items as any[]).map((x) => ({ item: String(x?.item ?? ""), state: String(x?.state ?? "") })).slice(0, 200) : null;
+      if (many && action !== "confirm") throw validation("只有确认可以几项一起点");
+      deps.db.tx(() => (many ? confirmItems(deps, a, id.userId, many) : confirmItem(deps, a, id.userId, { item: String(p?.item ?? ""), state: String(p?.state ?? ""), action, note: p?.note ?? null })));
+      d.audit(id, `signoff.${action}`, a.artifact_version_id, sha256Hex(many ? many.map((x) => x.item).join() : String(p?.item ?? "")));
+      return signoffOut(a, id);
+    },
+
+    /** 任务还没跑完，签发人决定不等独立复核。 */
+    "signoff.skip_review": (p, id) => {
+      const a = art(p, id, true);
+      d.requireIssuer(a.matter_id, id);
+      const deps = d.depsOf(id);
+      deps.db.tx(() => skipReview(deps, a, id.userId));
+      d.audit(id, "signoff.skip_review", a.artifact_version_id);
       return signoffOut(a, id);
     },
 
@@ -351,17 +429,19 @@ export function createMatterPageApi(d: MatterPageApiDeps): Record<string, Handle
       const a = art(p, id);
       d.assertExportAllowed(a);
       const r = buildExternal(d.depsOf(id), a, id.userId, { form: p?.form === "redline" ? "redline" : "clean", baseline: p?.baseline ? String(p.baseline) : null, visibleLabel: p?.visible_label !== false, partiesNote: partiesNote(p, a, id) });
-      return { filename: r.filename, unmarked: r.unmarked, stats: r.stats, html: renderDocxHtml(r.bytes).html, properties: propertiesOf(r.bytes), data_base64: r.bytes.toString("base64") };
+      return { filename: r.filename, unmarked: r.unmarked, stats: r.stats, properties: propertiesOf(r.bytes), data_base64: r.bytes.toString("base64") };
     },
-    "external.export": (p, id) => {
+    "external.export": async (p, id) => {
       const a = art(p, id, true);
       d.assertExportAllowed(a);
       const deps = d.depsOf(id);
       const form = p?.form === "redline" ? "redline" : "clean";
       const visibleLabel = p?.visible_label !== false;
       const note = partiesNote(p, a, id);
-      const r = buildExternal(deps, a, id.userId, { form, baseline: p?.baseline ? String(p.baseline) : null, visibleLabel, partiesNote: note });
-      const digest = sha(r.bytes);
+      const built = buildExternal(deps, a, id.userId, { form, baseline: p?.baseline ? String(p.baseline) : null, visibleLabel, partiesNote: note });
+      // PDF：由刚生成、已查过的那份对外版排出来（V57）
+      const r = p?.as === "pdf" ? { ...built, ...(await pdfOf(d.engine, built, usedAi(deps.db, a.artifact_version_id))) } : built;
+      const digest = sha256Hex(r.bytes);
       // 不带可见标识的：先把标识日志排进上报队列再写文件——中途断电宁可多一条日志，不能少一条
       if (!visibleLabel) deps.labelLog!({ sha256: digest, size: r.bytes.byteLength });
       const saved = p?.save_path ? d.saveTo(String(p.save_path), r.bytes) : null;

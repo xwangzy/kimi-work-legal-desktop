@@ -1,7 +1,7 @@
 /**
  * @zr-legal/at-rest —— 本机落盘加密（2026-10-13 审计 S3 / 隐私安全审查 P0-3 / 第 04 篇 ZP-9；设计见 docs/audit-2026-10-13/设计-工作区与会话落盘加密.md §3）。
  *
- * 目标：律师电脑被拷盘（不知道 Windows 登录密码）时，Agent 引擎会话、事件日志与工作区里读不出案卷内容；任何时刻盘上只有密文。
+ * 目标：律师电脑被拷盘（不知道 Windows 登录密码）时，Agent 引擎会话与工作区里读不出案卷内容；任何时刻盘上只有密文。
  *
  * 密钥：每台设备每个事项一把随机“事项工作区密钥” K_ws（内核生成，以本机设备公钥包裹存加密账本，不随同步外发）；
  *   K_zone = HKDF-SHA256(K_ws, salt="kwl-at-rest-v1", info="zone:" ‖ 用途)；宿主只拿到各用途的 K_zone（拿不到 K_ws 与事项密钥）；
@@ -32,9 +32,9 @@ const KIND_CHUNKED = 0x01;
 const KIND_LOG = 0x02;
 const SALT_OFFSET = 20;
 
-/** 用途：工作区、材料快照、引擎状态区（broker engine 区与存储服务共用）、引擎事件日志。 */
-export type ZonePurpose = "work" | "materials" | "engine_fs" | "engine_journal";
-export const ZONE_PURPOSES: readonly ZonePurpose[] = ["work", "materials", "engine_fs", "engine_journal"];
+/** 用途：工作区、材料快照、引擎状态区（broker engine 区与存储服务共用）。 */
+export type ZonePurpose = "work" | "materials" | "engine_fs";
+export const ZONE_PURPOSES: readonly ZonePurpose[] = ["work", "materials", "engine_fs"];
 
 export class AtRestError extends Error {
   readonly code: "not_sealed" | "unknown_gen" | "wrong_zone" | "corrupt" | "auth_failed";

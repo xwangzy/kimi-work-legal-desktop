@@ -5,5 +5,6 @@
     "packages/*/test/**/*.ts",
     "apps/desktop/dev/**/*.ts",
     "scripts/**/*.mjs"
-  ]
+  ],
+  "exclude": ["packages/kimi-ui"]
 }

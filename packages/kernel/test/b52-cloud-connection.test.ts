@@ -43,7 +43,7 @@ describe("失败说明映射（纯函数）", () => {
     assert.equal(cloudFailureText("cp_tls_pin_mismatch"), CLOUD_CERT_TEXT);
     assert.equal(cloudFailureText("upstream_pins_missing"), CLOUD_BUILD_TEXT);
     assert.equal(cloudFailureText("cp_unreachable"), null);
-    assert.match(CLOUD_CERT_TEXT, /^连接云端的证书校验未通过，已中断、未发出任何内容：请联系律所 IT 或管理员（设置 → 备份与安全 → 检测连接 可查看详情）$/);
+    assert.match(CLOUD_CERT_TEXT, /^连接云端的证书校验未通过，已中断、未发出任何内容：请联系律所 IT 或管理员（设置 → 帮助与诊断 → 检测连接 可查看详情）$/);
   });
 
   test("问答：证书类与连不上分开；额度、登录、模型不可用的原有说法不变", () => {

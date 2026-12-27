@@ -44,7 +44,7 @@ test("随包节假日表与内置表逐年一致；单独签名：被改即不�
   raw.close();
   const tampered = openLawdb(t, { expectedSignerPubPem: PUB });
   assert.deepEqual(tampered.holidays(), [], "被改的节假日表不用");
-  assert.equal(tampered.status().laws_count, 53, "法规内容照常验签加载（V55 批：随包种子 53 部）");
+  assert.equal(tampered.status().laws_count, 174, "法规内容照常验签加载（V57 批补收后：随包种子 174 部）");
   tampered.close();
   // 清单里去掉单独签名（旧构建）：同样不用
   const t2 = copyPair(BASE);
@@ -71,30 +71,30 @@ test("旧客户端看新包（复核 Q3-02）：节假日表不进法规内容�
 test("增量包合并后保留底包的节假日表与单独签名", () => {
   const w = openLawdb(copyPair(BASE), { expectedSignerPubPem: PUB, writable: true });
   w.applyIncremental(INCR, { expectedSignerPubPem: PUB });
-  assert.equal(w.holidays().length, 3);
+  assert.equal(w.holidays().length, CN_HOLIDAYS.length);
   w.close();
 });
 
 test("内核装入：法规库打开即用包里的表；包里多出的年份可用；不合格的年份不用", () => {
   const holder = new LawdbHolder(openLawdb(BASE, { expectedSignerPubPem: PUB }));
   assert.match(holidaySource().table, /随法规库包 g0\..+ 签名分发/);
-  assert.deepEqual(holidaySource().years_covered, [2024, 2025, 2026]);
+  assert.deepEqual(holidaySource().years_covered, [2024, 2025, 2026, 2027]);
   holder.current.close();
 
-  // 模拟内容更新补上 2027 年（示例数据，只用于测机制）：期限计算即按它顺延
-  const y2027 = { year: 2027, title: "示例：2027 年安排", doc_no: "示例", published: "2026-11-01", url: "https://example.invalid/2027", verified_on: "2026-11-02", verified_how: "测试", off: [{ name: "元旦", from: "2027-01-01", to: "2027-01-03" }], workdays: [] };
-  const bad = { ...y2027, year: 2028, off: [{ name: "x", from: "2030-01-01", to: "2030-01-02" }] };
-  const r = useSignedHolidays([...CN_HOLIDAYS, y2027, bad], "test-pkg");
-  assert.deepEqual(r, { used: [2024, 2025, 2026, 2027], rejected: 1 });
-  assert.equal(holidayYear(2027)?.title, "示例：2027 年安排");
-  assert.equal(holidayYear(2028), undefined, "不合格的年份不用");
-  const d = calcDeadline({ start: "2026-12-17", period: { unit: "day", n: 15 }, rule: "civil" });
-  assert.equal(d.deadline, "2027-01-04", "1 月 1 日至 3 日放假，届满日顺延到 1 月 4 日");
-  assert.equal(d.holiday_source.years_used.find((u) => u.year === 2027)?.status, "verified");
+  // 模拟内容更新补上 2028 年（示例数据，只用于测机制）：期限计算即按它顺延
+  const y2028 = { year: 2028, title: "示例：2028 年安排", doc_no: "示例", published: "2027-11-01", url: "https://example.invalid/2028", verified_on: "2027-11-02", verified_how: "测试", off: [{ name: "元旦", from: "2028-01-01", to: "2028-01-03" }], workdays: [] };
+  const bad = { ...y2028, year: 2029, off: [{ name: "x", from: "2031-01-01", to: "2031-01-02" }] };
+  const r = useSignedHolidays([...CN_HOLIDAYS, y2028, bad], "test-pkg");
+  assert.deepEqual(r, { used: [2024, 2025, 2026, 2027, 2028], rejected: 1 });
+  assert.equal(holidayYear(2028)?.title, "示例：2028 年安排");
+  assert.equal(holidayYear(2029), undefined, "不合格的年份不用");
+  const d = calcDeadline({ start: "2027-12-17", period: { unit: "day", n: 15 }, rule: "civil" });
+  assert.equal(d.deadline, "2028-01-04", "1 月 1 日至 3 日放假，届满日顺延到 1 月 4 日");
+  assert.equal(d.holiday_source.years_used.find((u) => u.year === 2028)?.status, "verified");
   assert.match(d.holiday_source.table, /test-pkg/);
-  // 清空后回到内置表：2027 年未收录，给警告
+  // 清空后回到内置表：2028 年未收录，给警告
   useSignedHolidays([], "");
-  const e = calcDeadline({ start: "2026-12-17", period: { unit: "day", n: 15 }, rule: "civil" });
-  assert.equal(e.holiday_source.years_used.find((u) => u.year === 2027)?.status, "not_collected");
+  const e = calcDeadline({ start: "2027-12-17", period: { unit: "day", n: 15 }, rule: "civil" });
+  assert.equal(e.holiday_source.years_used.find((u) => u.year === 2028)?.status, "not_collected");
   assert.ok(e.warnings.length > 0);
 });

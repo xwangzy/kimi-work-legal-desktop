@@ -19,19 +19,19 @@
 @keyframes kwl-halo { 0% { transform: scale(1); opacity: 0.45; } 70%, 100% { transform: scale(2.6); opacity: 0; } }
 
 /* ── 按钮内的小圆环：短等待（保存、下载、签发、开始） ── */
-.kwl-spin { display: inline-block; flex: none; width: 12px; height: 12px; border-radius: var(--r-full); border: 2px solid currentColor; border-right-color: transparent; vertical-align: -1px; animation: kwl-rotate 0.7s linear infinite; }
+.kwl-spin { display: inline-block; flex: none; width: 14px; height: 14px; border-radius: var(--r-full); border: 2px solid var(--spin-track); border-top-color: currentColor; vertical-align: -2px; animation: kwl-rotate 0.7s linear infinite; }
 @keyframes kwl-rotate { to { transform: rotate(360deg); } }
 .btn-busy { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 
 /* ── 骨架：短等待的取数占位（延迟出现，形状接近真实列表） ── */
 .kwl-skel { display: flex; flex-direction: column; gap: var(--sp-3); visibility: hidden; animation: kwl-show 0s linear 160ms forwards; }
-.kwl-skel-card { border: 1px solid var(--border-subtle); border-radius: var(--radius-card); background: var(--bg-surface); padding: var(--sp-2) 0; }
+.kwl-skel-card { border: var(--hairline) solid var(--border-subtle); border-radius: var(--radius-card); background: var(--bg-surface); padding: var(--sp-2) 0; }
 .kwl-skel-row { display: flex; align-items: center; gap: var(--sp-3); height: 44px; padding: 0 var(--sp-4); }
-.kwl-skel-box, .kwl-skel-line { flex: none; border-radius: var(--r-xs); background: linear-gradient(90deg, var(--bg-muted) 0%, var(--bg-active) 40%, var(--bg-muted) 80%); background-size: 240% 100%; animation: kwl-shimmer 1.4s ease-in-out infinite; }
+.kwl-skel-box, .kwl-skel-line { flex: none; border-radius: var(--r-in); background: var(--bg-muted); animation: kwl-shimmer 1.2s var(--ease-in-out) infinite; }
 .kwl-skel-box { width: 24px; height: 24px; border-radius: var(--r-sm); }
 .kwl-skel-line { height: 10px; }
 .kwl-skel-head { width: 180px; height: 12px; margin: var(--sp-2) 0; }
-@keyframes kwl-shimmer { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+@keyframes kwl-shimmer { 0%, 100% { opacity: 0.5; } 50% { opacity: 1; } }
 @keyframes kwl-show { to { visibility: visible; } }
 
 /* ── 等待块：中长等待（AI 处理、读材料、生成文书、导入文件夹） ── */
@@ -51,20 +51,34 @@
 .kwl-mark-loader .logo-mark-dot { transform-box: fill-box; transform-origin: 40% 60%; animation: kwl-breathe 1.8s ease-in-out infinite; }
 .kwl-mark-halo { position: absolute; left: 31px; top: 8px; width: 6px; height: 6px; border-radius: var(--r-full); background: var(--brand-mark-dot); animation: kwl-halo 1.8s var(--ease-out-soft) infinite; }
 
+/* ── 思考与处理中（V56 D-540）：画面与动效是原厂组件的，这里只管与前后文字的间距 ── */
+.kwl-working-hint { margin: var(--sp-1) 0 0; font-size: var(--fs-caption); line-height: 1.5; color: var(--text-secondary); }
+.msg-assistant > .kwl-thinking { margin-bottom: var(--sp-3); }
+.msg-assistant > * + .kwl-working { margin-top: var(--sp-3); }
+
 /* ── 进入动画：新出现的步骤、卡片轻轻浮起（不改布局，只动位移与透明度） ── */
-.kwl-enter { animation: kwl-rise var(--motion-slow) var(--ease-out-soft) both; }
-@keyframes kwl-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes kwl-rise { from { opacity: 0; transform: translateY(8px) scale(0.995); } to { opacity: 1; transform: none; } }
+
+/* ── 菜单、浮层、弹窗的进出（与原厂 ui-menu-pop、Dialog 同一组数值） ──
+   用 scale / translate 单独的属性，不碰元素自己的 transform（向上弹出的列表靠 transform 定位）。
+   离开：React 会立刻把节点拿掉，lib/leave.ts 留一份不能点、读屏不读的影子淡出 */
+@keyframes kwl-pop { from { opacity: 0; scale: 0.97; translate: 0 -2px; } to { opacity: 1; scale: 1; translate: 0 0; } }
+@keyframes kwl-pop-out { from { opacity: 1; scale: 1; translate: 0 0; } to { opacity: 0; scale: 0.97; translate: 0 -2px; } }
+@keyframes kwl-veil { from { opacity: 0; } to { opacity: 1; } }
+@keyframes kwl-veil-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes kwl-drawer { from { translate: 24px 0; opacity: 0; } to { translate: 0 0; opacity: 1; } }
+.kwl-leaving { pointer-events: none; animation: kwl-pop-out var(--motion-fast) var(--ease-standard) forwards; }
+.kwl-leaving.modal-mask { animation-name: kwl-veil-out; }
+.kwl-leaving.modal-mask > * { animation: kwl-pop-out var(--motion-fast) var(--ease-standard) forwards; }
 
 @media (prefers-reduced-motion: reduce) {
-  .kwl-pulse, .kwl-pulse::after, .kwl-spin, .kwl-skel-box, .kwl-skel-line, .kwl-enter, .kwl-mark-loader .logo-mark-dot, .kwl-mark-halo { animation: none; }
+  .kwl-pulse, .kwl-pulse::after, .kwl-spin, .kwl-skel-box, .kwl-skel-line, .kwl-mark-loader .logo-mark-dot, .kwl-mark-halo { animation: none; }
   .kwl-pulse::after, .kwl-mark-halo { display: none; }
   .kwl-skel { visibility: visible; }
   /* 小圆环静止时仍要看得出“在进行”：保留缺口的静态圆环 */
 }
 
 /* ── 第 51 批 · 各页接入 ── */
-/* 问答：等回答时的蓝点放在状态行最左（替代原来的三点跳动；.chat-wait-head 已是 flex 居中） */
-.chat-wait-head .kwl-pulse { margin: 0 2px; }
 /* 问答：打开旧对话时的占位——一问一答两组气泡形状（问题靠右、回答靠左），不闪“新对话”欢迎页 */
 .chat-skel { padding: var(--sp-2) 0; }
 .chat-skel .kwl-skel-line { height: 12px; width: 64%; }
@@ -78,3 +92,35 @@ button[aria-busy="true"] .btn-busy { white-space: nowrap; }
 .home-center .kwl-wait, .mf .kwl-wait { margin-top: var(--sp-2); }
 /* 签发页首屏骨架：右栏骨架不要卡片外框，贴近真实“签发前检查”的列表 */
 .review-checks .kwl-skel-card { border: none; background: transparent; }
+
+/* ── 提示气泡（lib/tips.ts，原厂 ui-tip-surface 同一种） ── */
+.kwl-tip { position: fixed; top: 0; left: 0; z-index: 90; max-width: 280px; padding: 4px 8px; border-radius: var(--r-in); background: var(--btn-primary); color: var(--btn-primary-text); font-size: var(--fs-xs); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-line; pointer-events: none; visibility: hidden; transition: visibility 0s linear var(--motion-fast); }
+.kwl-tip.on { visibility: visible; transition: none; animation: kwl-veil var(--motion-fast) var(--ease-standard); }
+
+/* ── 日历（components/CalendarPop.tsx） ── */
+.cal-pop { position: fixed; z-index: 70; width: 264px; padding: 10px 12px 8px; border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-md); background: var(--bg-elevated); box-shadow: var(--shadow-menu); animation: kwl-pop var(--motion-base) var(--ease-standard); color: var(--text-primary); }
+.cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.cal-head b { font-size: var(--fs-base); font-weight: var(--fw-medium); font-variant-numeric: tabular-nums; }
+.cal-prev { display: inline-flex; transform: rotate(180deg); }
+.cal-week { display: grid; grid-template-columns: repeat(7, 1fr); justify-items: center; }
+.cal-week > [role="columnheader"] { font-size: var(--fs-xs); line-height: 28px; color: var(--text-secondary); }
+.cal-day { width: 32px; height: 32px; margin: 1px 0; padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; font-size: var(--fs-caption); font-variant-numeric: tabular-nums; transition: background-color var(--motion-base) var(--ease-standard); }
+.cal-day.cal-off { color: var(--text-secondary); }
+.cal-day:hover:not(:disabled) { background: var(--bg-hover); }
+.cal-day.cal-today { color: var(--accent-text); font-weight: var(--fw-strong); }
+.cal-day.cal-on, .cal-day.cal-on:hover { background: var(--btn-primary); color: var(--btn-primary-text); font-weight: var(--fw-medium); }
+.cal-day:focus-visible { outline: 2px solid transparent; box-shadow: var(--ring); }
+.cal-foot { display: flex; justify-content: center; padding-top: 4px; }
+
+/* 跳到正文：键盘走到才出现 */
+.skip-link { position: fixed; left: 12px; top: 8px; z-index: 80; padding: 6px 12px; border: 0; border-radius: var(--r-btn); background: var(--btn-primary); color: var(--btn-primary-text); font-size: var(--fs-caption); clip-path: inset(50%); pointer-events: none; }
+.skip-link:focus-visible { clip-path: none; pointer-events: auto; outline: 2px solid transparent; box-shadow: var(--ring); }
+
+/* 底部一句话（components/Toast.tsx）：刚做了什么 + 撤销或去处 */
+.toast { position: fixed; z-index: 70; left: 50%; bottom: var(--sp-5); transform: translateX(-50%); display: flex; align-items: center; gap: var(--sp-3); max-width: min(560px, 90vw); padding: 10px var(--sp-4); border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-md); background: var(--bg-surface); box-shadow: var(--shadow-md); }
+/* 底部有输入框或操作栏的页面：浮在它们上方，不盖住（V57 界面评审） */
+body:has(.cw-foot, .seen-foot-stick) .toast { bottom: 76px; }
+body:has(.has-ask) .toast { bottom: calc(var(--ask-dock-h) + var(--sp-3)); }
+body:has(.followup-wrap) .toast { bottom: 156px; }
+.toast > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toast .btn-link { flex: none; }

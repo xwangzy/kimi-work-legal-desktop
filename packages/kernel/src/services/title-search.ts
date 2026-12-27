@@ -18,6 +18,8 @@ export interface TitleCandidate {
   extra?: string;
   at: string | null;
   ref: Record<string, unknown>;
+  /** 附带的（任务答复、复核意见）：排在同类的正式文书后面 */
+  side?: boolean;
 }
 
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, "");
@@ -48,7 +50,7 @@ export function scoreTitle(query: string, c: Pick<TitleCandidate, "title" | "sub
 
 export function rankTitles<T extends TitleCandidate>(query: string, items: readonly T[], limitPerKind = 6): Record<TitleKind, T[]> {
   const scored = items.map((it) => ({ it, s: scoreTitle(query, it) })).filter((x) => x.s > 0);
-  scored.sort((a, b) => b.s - a.s || String(b.it.at ?? "").localeCompare(String(a.it.at ?? "")));
+  scored.sort((a, b) => Number(!!a.it.side) - Number(!!b.it.side) || b.s - a.s || String(b.it.at ?? "").localeCompare(String(a.it.at ?? "")));
   const out: Record<TitleKind, T[]> = { matter: [], run: [], deliverable: [], material: [] };
   for (const x of scored) if (out[x.it.kind].length < limitPerKind) out[x.it.kind].push(x.it);
   return out;

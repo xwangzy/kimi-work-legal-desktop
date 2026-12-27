@@ -37,6 +37,13 @@ export interface ToolDecision {
   argsHash: string;
 }
 
+/**
+ * 只回答的一轮里照样能用的计算工具：给了标题才写成 Excel，而问答档里标题一律不认（kernel sheetTitle），所以只算、不落文件
+ * （V56 第七轮界面评审 R7：一口气算四个口径的工具被拒，回答里写着“只读策略拒绝了计算台账生成”）。
+ */
+const COMPUTES_IN_CHAT: ReadonlySet<string> = new Set(["calc.ledger"]);
+export const computesInChat = (t: { server: string | null; name: string }): boolean => t.server === "legal" && COMPUTES_IN_CHAT.has(t.name);
+
 const MATTER_BOUND_RESOURCES = new Set(["matter_materials", "matter_documents", "matter_work"]);
 
 export function authorizeToolCall(registry: ManifestRegistry, ctx: ToolCallContext, args?: unknown): ToolDecision {
@@ -62,7 +69,7 @@ export function authorizeToolCall(registry: ManifestRegistry, ctx: ToolCallConte
     case "read":
       return ctx.mode === "manual" ? ask("manual_mode") : approve("read_within_matter");
     case "write_draft":
-      if (ctx.mode === "chat") return deny("chat_read_only", manifest);
+      if (ctx.mode === "chat") return computesInChat(manifest) ? approve("compute_only") : deny("chat_read_only", manifest);
       return ctx.mode === "manual" ? ask("manual_mode") : approve("draft_within_workspace");
     case "exec":
       if (ctx.mode === "chat") return deny("chat_read_only", manifest);

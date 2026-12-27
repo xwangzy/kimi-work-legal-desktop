@@ -29,11 +29,6 @@ export function runIsLocal(db: KernelDb, runId: string, selfDevice: string): boo
   return !runForeign(db, runId, selfDevice);
 }
 
-/** 发起这个任务的电脑（经同步收到的任务记着来源电脑；本机的返回本机编号）。 */
-export function runOriginDevice(db: KernelDb, runId: string, selfDevice: string): string {
-  return db.get<{ origin_device: string }>(`SELECT origin_device FROM sync_row_origin WHERE table_name = 'runs' AND row_pk = ?`, [runId])?.origin_device ?? selfDevice;
-}
-
 /**
  * 同事电脑上调用执行类入口时给律师的说法：说清是谁的任务、到哪台电脑上操作；这里照常显示进度与结果。
  * mine：同一位律师在自己的另一台电脑上发起的。

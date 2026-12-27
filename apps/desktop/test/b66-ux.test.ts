@@ -62,7 +62,7 @@ test("模型选项：不可用的照样列出并带原因；缺省标注；显�
   assert.equal(c[2]!.reasonText, "当前套餐不含这个模型");
   assert.equal(modelLabelOf(v), "K3 高速");
   assert.equal(modelLabelOf({ ...(v as object), selected: "gone" } as never), "K3");
-  assert.match(src("components/Composer.tsx"), /<ModelPicker title="任务模型"/);
+  assert.match(src("components/Composer.tsx"), /composerModels\(props\.models, props\.modelProblem\)/);
   assert.match(src("pages/Home.tsx"), /model: taskModels\.selected/, "首页发起任务带上所选模型");
   assert.match(src("components/ScenarioStart.tsx"), /\.\.\.\(model \? \{ model \} : \{\}\)/, "开始面板发起任务带上所选模型");
   assert.match(src("components/ModelPicker.tsx"), /v\.source !== "cloud"\) void load\(true\)/, "登录前读到的内置兜底会立即要求刷新");
@@ -71,17 +71,17 @@ test("模型选项：不可用的照样列出并带原因；缺省标注；显�
 test("设置页统一版心：所有页签同一宽度、主区预留滚动条位置", () => {
   const css = src("styles-settings.css");
   assert.match(css, /\.main \{ scrollbar-gutter: stable; \}/);
-  assert.match(css, /\.set-page\.set-usage, \.set-page\.set-visibility, \.set-page\.set-admin \{ max-width: 920px; width: 100%; \}/);
+  assert.match(css, /\.set-page\.set-usage, \.set-page\.set-visibility, \.set-page\.set-authorization, \.set-page\.set-support, \.set-page\.set-admin \{ max-width: 920px; width: 100%; \}/);
 });
 
-test("首页：无固定页脚；@材料弹层直接上传（统一组件）；外层拖放遇到已处理的事件不再导入一次；默认停在上次用过的事项", () => {
+test("首页：无固定页脚；@材料弹层直接上传（统一组件）；外层拖放遇到已处理的事件不再导入一次；不替律师带上一个事项", () => {
   const home = src("pages/Home.tsx");
   assert.doesNotMatch(home, /全部场景试用中/);
-  assert.match(home, /lastMatterOf\(open\)/);
+  assert.doesNotMatch(home, /lastMatterOf|open\[0\]/);
   const c = src("components/Composer.tsx");
   assert.match(c, /<MaterialPicker/);
-  assert.match(c, /if \(e\.defaultPrevented \|\| !e\.dataTransfer\.files\.length\) return;/);
-  assert.match(c, /用这些文件新建事项/);
+  // V56：整窗拖放由原厂输入框接；页面别处已经接住的不再收一次（KU-22）
+  assert.match(readFileSync(new URL("../../../packages/kimi-ui/vendor/kimi-ui.js", import.meta.url), "utf8"), /e\.defaultPrevented \|\| dropSurfaceHidden\(\)/);
 });
 
 test("开始面板：段序随业务形态（第 67 批取代第 66 批两栏）；起草类“要定的事”排在当事人之前；底部“先填写”可点并聚焦", () => {
@@ -90,4 +90,13 @@ test("开始面板：段序随业务形态（第 67 批取代第 66 批两栏）
   assert.doesNotMatch(s, /<aside className="ss-aside"/);
   assert.match(s, /const sectionKeys = sectionOrder\(form\)\.filter\(\(k\) => k !== "parties" \|\| hasParties\);/);
   assert.match(s, /onClick=\{\(\) => focusMissing\(\)\}/);
+});
+
+test("事项页底部输入框：不在输入时收成一行，有字、聚焦、有说明时展开（V56 UI 评审）", async () => {
+  const { askCompact } = await import("../src/lib/matter-ask.ts");
+  const base = { focused: false, text: "", open: false, live: false, err: false, blocked: false, drawer: false };
+  assert.equal(askCompact(base), true);
+  for (const k of ["focused", "open", "err", "blocked", "drawer"] as const) assert.equal(askCompact({ ...base, [k]: true }), false, k);
+  assert.equal(askCompact({ ...base, live: true }), true, "任务进行中也收成一行（V56 P14）");
+  assert.equal(askCompact({ ...base, text: "接着改第二段" }), false);
 });

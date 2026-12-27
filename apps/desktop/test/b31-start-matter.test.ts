@@ -4,27 +4,21 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { docArgsFor, lineMismatchText, matterLine, NEXT_STEPS, pickMatterForCard, primaryOutputOf, SCENARIOS, sideOptionFor } from "../src/lib/scenarios.ts";
+import { docArgsFor, lineMismatchText, matterLine, NEXT_STEPS, primaryOutputOf, SCENARIOS, sideOptionFor } from "../src/lib/scenarios.ts";
 
 const card = (id: string) => SCENARIOS.find((c) => c.id === id)!;
 const sample = { matter_id: "m_sample", stance: "原告", created_at: "2026-10-29T09:15:00Z" };
 const other = { matter_id: "m_other", stance: "其他", created_at: "2026-10-01T08:00:00Z" };
 const labor = { matter_id: "m_labor", stance: "申请人（劳动者）", created_at: "2026-10-01T08:00:00Z" };
 
-test("当前事项看不出业务线时照用当前事项，不被最近的诉讼事项（示例事项）抢走", () => {
-  assert.equal(pickMatterForCard(card("labor-arb-application"), [sample, other], "m_other"), "m_other");
-  assert.equal(pickMatterForCard(card("contract-review"), [sample, other], "m_other"), "m_other");
-  // 它本来也不提醒“不一致”，两处口径一致
+test("看不出业务线的事项不提醒“不一致”", () => {
   assert.equal(lineMismatchText(card("labor-arb-application"), other), null);
-  // 当前事项业务线不一致时仍按 Z3 #1 挑一致的（不变）
-  assert.equal(pickMatterForCard(card("contract-review"), [sample, other], "m_sample"), "m_other");
 });
 
 test("立场带括注按括注前的词判断业务线", () => {
   assert.equal(matterLine(labor), "litigation");
   assert.equal(matterLine({ stance: "原告（反诉被告）" }), "litigation");
   assert.equal(matterLine({ stance: "承租方(餐饮)" }), "transactional");
-  assert.equal(pickMatterForCard(card("labor-arb-application"), [sample, labor], "m_labor"), "m_labor");
 });
 
 // ─── 场景卡的实际主交付物（卡上 primary，没写取方法 outputs 第一项）必须是这张卡“你得到什么”里的一项 ───
@@ -160,4 +154,9 @@ test("完成卡只列每个同名文件的最新一版（第 31 批真实走查�
   assert.equal(r.older, 2);
   assert.deepEqual(currentFiles([]).current, []);
   assert.equal(currentFiles([]).older, 0);
+});
+
+test("用人单位立场的事项做劳动仲裁答辩书，不提示走错业务线（V56 UI 评审）", () => {
+  assert.equal(lineMismatchText({ line: "litigation", title: "劳动仲裁答辩书" }, { stance: "用人单位" }), null);
+  assert.ok(lineMismatchText({ line: "litigation", title: "起草起诉状" }, { stance: "买方" }));
 });

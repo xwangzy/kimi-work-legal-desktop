@@ -3,7 +3,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { matterFactHints, HINTS_BY_SKILL, RULES_SKILLS } from "../src/lib/matter-hints.ts";
 import { triageSuggestion, triageText } from "../src/lib/material-triage.ts";
 import { factSourceText } from "../src/lib/facts.ts";
@@ -24,7 +25,7 @@ test("事项模板：推荐的方法都是现有的卡；阶段是阶段条里�
     assert.ok(t.todos.length >= 2 && t.todos.every((x) => [...x.title].length <= 40), `${t.id} 待办`);
   }
   // 期限只用核过原文的条文
-  for (const t of MATTER_TEMPLATES.filter((x) => x.start_fact)) assert.match(t.start_fact!.basis, /《(民事诉讼法|劳动争议调解仲裁法)》第[一二三四五六七八九十百]+条/, t.id);
+  for (const t of MATTER_TEMPLATES.filter((x) => x.start_fact)) assert.match(t.start_fact!.basis, /《(民事诉讼法|劳动争议调解仲裁法|行政诉讼法)》第[一二三四五六七八九十百]+条/, t.id);
 });
 
 test("审查要点：界面与内核用同一组方法；开始面板可本次不用（review_rules:false 传给内核）", () => {
@@ -80,7 +81,7 @@ test("引文页码：事实出处带页码（按页解析的材料）；Word 不
 test("设置：修订署名随文书版式保存；写作偏好只写格式与文风，提示会发给 AI", () => {
   const ds = src("components/DocStyle.tsx");
   assert.match(ds, /redline_author: draft\.redline_author \?\? ""/);
-  assert.match(ds, /placeholder="律师审定（Kimi Work 辅助起草）"/);
+  assert.match(ds, /placeholder=\{v\?\.firm_name \?\? "例如律所名称"\}/, "对外的署名缺省是律所名称，没有就得填");
   const wp = src("components/WritingPrefs.tsx");
   assert.match(wp, /只写格式与文风，不写案情；会随任务说明一起发给 AI/);
   assert.match(src("pages/Connections.tsx"), /<DocStyle \/>\n\s*<WritingPrefs \/>/);

@@ -10,7 +10,7 @@
  * 凭据是控制面签发的**只限通知服务**的短期凭据（受众 notify），由内核随请求交来，闸门核对形态与载荷里的受众后附上；
  * 不跟随跳转；响应 ≤ 1 MiB；闸门不解析、不记录密文。
  */
-import { transportFailureReason, type TransportCheck } from "./tls-policy.ts";
+import { connectFailed, transportFailureReason, type TransportCheck } from "./tls-policy.ts";
 
 export interface NotifyTarget {
   dev: string;
@@ -90,16 +90,6 @@ export function notifyRelayAllowed(r: unknown): string | null {
     default:
       return "notify_request_invalid";
   }
-}
-
-function connectFailed(e: unknown): boolean {
-  const seen = new Set<unknown>();
-  for (let c: unknown = e; c && typeof c === "object" && !seen.has(c); c = (c as { cause?: unknown }).cause) {
-    seen.add(c);
-    const code = (c as { code?: unknown }).code;
-    if (code === "ECONNREFUSED" || code === "ENOTFOUND" || code === "EAI_AGAIN" || code === "EHOSTUNREACH" || code === "ENETUNREACH") return true;
-  }
-  return false;
 }
 
 export async function relayNotify(

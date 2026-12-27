@@ -9,7 +9,9 @@ import { importText, liveTaskIdentity, makeKernel, type TestKernel } from "./hel
 import { mintTaskToken } from "../src/identity.ts";
 import { answerDocx, newMatter, putArtifact, until } from "./v55-helpers.ts";
 import { ModelBroker } from "@zr-legal/model-broker";
-import { recordReviewerRequests } from "../src/services/reviewer-requests.ts";
+import { listRequests } from "../src/services/doc-page.ts";
+import { handlingSection } from "../src/services/reply-handling.ts";
+import { settledReviewItems, recordReviewerRequests } from "../src/services/reviewer-requests.ts";
 
 let k: TestKernel;
 before(async () => {
@@ -32,7 +34,9 @@ async function agentFor(matterId: string, label: string) {
     assert.equal(r.result?.isError, false, `${name}: ${JSON.stringify(r)}`);
     return r.result.structuredContent;
   };
-  return { live, raw, call };
+  /** 这次任务到此为止：没做完的时候稿子只能看（D-1239） */
+  const end = () => k.kernel.db.run(`UPDATE runs SET status = 'succeeded' WHERE run_id = ?`, [live.rid]);
+  return { live, raw, call, end };
 }
 
 const COMPLAINT = [
@@ -103,6 +107,14 @@ test("逐项定：部分承认须写范围、不提须写理由、承认不能�
   await assert.rejects(k.inv("issues.remove", { matter_id: M, issue_id: p("limitation").issue_id }), /不能删/);
 });
 
+test("起诉状里说到对方诉前提过的异议：写好的话照留，不因“律师还没定”抹成占位；答辩状照旧留空（V57 真实起诉状）", { timeout: 60_000 }, async () => {
+  const say = "被告收货后从未提出质量异议，不能据此拒付货款。";
+  const r = await agent.call("docx.render_report", { title: "民事起诉状", sections: [{ heading: "事实与理由", paragraphs: [`〖回应 2、3〗${say}`] }] });
+  assert.equal(r.issue_marks ?? null, null);
+  const text = (await k.inv("drafts.open", { artifact_version_id: r.artifact_version_id })).blocks.map((b: any) => b.text).join("\n");
+  assert.ok(text.includes(say) && !text.includes("回应方式待定") && !text.includes("〖"), text);
+});
+
 test("起草：没定的项不管助手写了什么都换成占位；占位不能被助手改掉；定了以后照写", { timeout: 60_000 }, async () => {
   const sections = [
     { heading: "一、关于交付", paragraphs: ["〖回应 1〗被告确认原告交付了设备一百台。", "〖回应 2〗被告已签收全部设备。"] },
@@ -167,6 +179,7 @@ test("对方文书逐段对照：首部自动标无需回应、引文对上的�
 
 test("签发：两区没处理完签不了；内容变了确认失效；签完才能导出对外版", { timeout: 90_000 }, async () => {
   // 改成与承认范围一致
+  agent.end();
   let p = await k.inv("drafts.open", { artifact_version_id: A });
   const blk = p.blocks.find((b: any) => b.text.includes("800000"));
   await k.inv("drafts.edit", { artifact_version_id: A, rev: p.rev, ops: [{ op: "replace", block: blk.key, text: "被告认可尚欠货款500000元，其余部分不予认可。" }] });
@@ -181,10 +194,17 @@ test("签发：两区没处理完签不了；内容变了确认失效；签完�
   // 独立复核的意见：事实类必须逐条处置
   const run = { run_id: agent.live.rid, matter_id: M, created_by: agent.live.uid };
   k.kernel.db.run(`UPDATE artifact_versions SET run_id = ? WHERE artifact_version_id = ?`, [run.run_id, A]);
+  k.kernel.db.run(`UPDATE runs SET status = 'succeeded' WHERE run_id = ?`, [run.run_id]); // 任务没跑完时签发要等复核
   const seq = k.kernel.db.get<any>(`SELECT COALESCE(MAX(seq),0) AS n FROM run_events WHERE run_id = ?`, [run.run_id]).n;
   k.kernel.db.run(`INSERT INTO run_events (run_id, seq, type, payload) VALUES (?,?,?,?)`, [run.run_id, seq + 1, "review.completed", JSON.stringify({ items: [{ no: 1, level: "must", where: "民事答辩状 “原告未举证证明实际损失”", problem: "与材料记载不一致", fix: "核对" }, { no: 2, level: "tip", where: "全文", problem: "语气偏重", fix: "" }] })]);
+  // 助手逐条怎么处理的，跟在建议类意见后面；写给助手看的改法就不再列（V57）
+  const noteId = putArtifact(k, M, Buffer.from(`# 独立复核意见\n\n## 回看\n\n1. 这里的编号不算\n${handlingSection(["2. **部分已改**：第二段改短，其余保留，因为是律师定的写法。"])}`, "utf8"), { tenant: agent.live.tid, user: agent.live.uid, kind: "a1_review_note", filename: "独立复核意见-民事答辩状.md", lineage: "note" });
+  k.kernel.db.run(`UPDATE artifact_versions SET run_id = ? WHERE artifact_version_id = ?`, [run.run_id, noteId]);
   const n = k.kernel.db.tx(() => recordReviewerRequests((k.kernel as any).workDeps(agent.live.tid), run));
   assert.equal(n, 2);
+  const said = listRequests((k.kernel as any).workDeps(agent.live.tid), k.kernel.db.get<any>(`SELECT * FROM artifact_versions WHERE artifact_version_id = ?`, [A])).filter((r) => r.source === "reviewer").map((r) => r.text);
+  assert.ok(said.some((t) => /^语气偏重\n助手说：部分已改：第二段改短/.test(t)), JSON.stringify(said));
+  assert.ok(said.some((t) => /与材料记载不一致\n建议：核对/.test(t)), JSON.stringify(said));
   assert.equal(k.kernel.db.tx(() => recordReviewerRequests((k.kernel as any).workDeps(agent.live.tid), run)), 0, "重复调用不重写");
 
   s = await k.inv("signoff.view", { artifact_version_id: A });
@@ -194,8 +214,20 @@ test("签发：两区没处理完签不了；内容变了确认失效；签完�
   const rq = s.checked.find((c: any) => c.kind === "reviewer");
   assert.match(rq.title, /不一致/);
   assert.ok(rq.block, "按引文落到了段落上");
+  // 任务页列着的复核意见：在签发页处置过的那几条跟着收起（V57 界面评审）
+  const settled = () => settledReviewItems((k.kernel as any).workDeps(agent.live.tid), run);
+  assert.deepEqual(settled(), []);
   await k.inv("requests.set_status", { artifact_version_id: A, request_id: rq.request_id, status: "done", note: "已核对送货单" });
+  assert.deepEqual(settled(), [1]);
   const v = await k.inv("issues.list", { matter_id: M });
+  // 只点了“提”、没写理由的：助手写的那句标成助手的理由，不当成他说的（V56 第七轮界面评审 R5）
+  const jur = v.issues.find((x: any) => x.type === "procedural" && x.proc_key === "jurisdiction");
+  await k.inv("issues.decide", { matter_id: M, issue_id: jur.issue_id, choice: "raise" });
+  const only = (await k.inv("signoff.view", { artifact_version_id: A })).confirm.find((c: any) => c.item === `proc:${jur.issue_id}`);
+  assert.equal(only.reason, null, JSON.stringify(only));
+  assert.equal(only.ai_reason, "合同约定由原告住所地法院管辖");
+  // “不提”的理由对着这一件事给
+  assert.ok(jur.waive_reasons.includes("管辖没有问题") && !jur.waive_reasons.includes("时效未届满"), JSON.stringify(jur.waive_reasons));
   for (const i of v.issues.filter((x: any) => x.type === "procedural")) await k.inv("issues.decide", { matter_id: M, issue_id: i.issue_id, choice: "waive", reason: "与本案无关" });
   const art = k.kernel.db.get<any>(`SELECT * FROM artifact_versions WHERE artifact_version_id = ?`, [A]);
   if (art.status !== "pending_review") await k.inv("review.submit", { artifact_version_id: A });
@@ -236,8 +268,6 @@ test("对外版：干净稿没有批注、修订和内部标记，带标识；�
   assert.doesNotMatch(t, /内部稿|AI 辅助|〔/);
   assert.match(t, /500000/);
   assert.ok(readAigc(Buffer.from(pre.data_base64, "base64")), "带隐式标识");
-  // 预览给界面看的正文与文档属性，出自同一份字节
-  assert.match(pre.html, /500000/);
   assert.match(pre.properties.find((x: any) => x.name === "生成内容标识")?.value ?? "", /^由 AI 辅助生成/, JSON.stringify(pre.properties));
   const r = await k.inv("external.export", { artifact_version_id: A, form: "clean" });
   assert.match(r.sha256, /^[0-9a-f]{64}$/);
@@ -294,6 +324,7 @@ test("按已定的写出来：把律师确认过的论点、事实与依据交�
   k.kernel.db.run(`INSERT INTO argument_outlines (outline_id, tenant_id, matter_id, run_id, seq, doc_kind, title, items, status, decisions) VALUES ('ol_decided', ?, ?, ?, 1, '答辩状', '提纲', ?, 'confirmed', ?)`, [
     k.kernel.identity.tenantId, mid, ag.live.rid, JSON.stringify([item("a1", "退回的十台应当扣减"), item("a2", "律师去掉的论点")]), JSON.stringify([{ arg_id: "a1", keep: true }, { arg_id: "a2", keep: false }]),
   ]);
+  ag.end();
   const issue = (await k.inv("issues.list", { matter_id: mid })).issues.find((i: any) => i.type === "opponent");
   await assert.rejects(k.inv("drafts.write_decided", { artifact_version_id: made.artifact_version_id }), /没有已定/);
   await k.inv("issues.decide", { matter_id: mid, issue_id: issue.issue_id, choice: "deny" });
@@ -338,6 +369,7 @@ test("按已定的写出来：一段占位几项——分次加的段按写的�
   const q = "被告尚欠原告货款800000元至今未付";
   await ag.call("issues.submit", { doc_kind: "民事答辩状", opponent: ["尚欠货款", "迟延付款", "已经交货"].map((claim) => ({ claim, document_version_id: doc, quote: q, advice: "deny" })) });
   const made = await ag.call("docx.render_report", { title: "民事答辩状", sections: [{ heading: "一、关于事实", paragraphs: ["〖回应 1〗。〖回应 2〗。〖回应 3〗。"] }, { heading: "二、关于请求", paragraphs: ["〖回应 1〗。"] }] });
+  ag.end();
   const opp = (await k.inv("issues.list", { matter_id: mid })).issues.filter((i: any) => i.type === "opponent");
   for (const i of opp) await k.inv("issues.decide", { matter_id: mid, issue_id: i.issue_id, choice: "deny" });
   const asked: string[] = [];
@@ -375,6 +407,7 @@ test("按已定的写出来：挨着的几段都只是认可，合成一段；�
   const q = "被告尚欠原告货款800000元至今未付";
   await ag.call("issues.submit", { doc_kind: "民事答辩状", opponent: ["签订合同", "交付设备", "已经付款", "质量不符", "收到函件"].map((claim) => ({ claim, document_version_id: doc, quote: q, advice: "deny" })) });
   const made = await ag.call("docx.render_report", { title: "民事答辩状", sections: [{ heading: "一、关于事实", paragraphs: [1, 2, 3, 4, 5].map((i) => `〖回应 ${i}〗。`) }] });
+  ag.end();
   const opp = (await k.inv("issues.list", { matter_id: mid })).issues.filter((i: any) => i.type === "opponent");
   for (const i of opp) await k.inv("issues.decide", { matter_id: mid, issue_id: i.issue_id, choice: i.order === 4 ? "deny" : "admit" });
   const asked: string[] = [];
@@ -412,6 +445,7 @@ test("写出来的一段与原有的一段讲同一件事：两段一起点上�
   await ag.call("issues.submit", { doc_kind: "民事答辩状", opponent: [{ claim: "本案诉讼费用应由被告承担", document_version_id: doc, quote: "被告尚欠原告货款800000元至今未付", advice: "deny" }] });
   const old = "本案诉讼费用应依《诉讼费用交纳办法》第二十九条由败诉方负担。原告第一至三项诉讼请求均缺乏依据，其要求答辩人承担本案诉讼费用亦不能成立。";
   const made = await ag.call("docx.render_report", { title: "民事答辩状", sections: [{ heading: "五、关于第四项诉讼请求", paragraphs: ["〖回应 1〗。", old] }] });
+  ag.end();
   const issue = (await k.inv("issues.list", { matter_id: mid })).issues.find((i: any) => i.type === "opponent");
   await k.inv("issues.decide", { matter_id: mid, issue_id: issue.issue_id, choice: "deny", reason: "按败诉方负担处理" });
   const orig = ModelBroker.prototype.chat;
@@ -483,6 +517,7 @@ test("争点页：我方材料有同一天的记录，不再建议答不知情�
       { claim: "2026年9月3日在医院就诊", document_version_id: src, quote: "9月3日在医院就诊", advice: "unknown" },
     ],
   });
+  ag.end();
   const opp = (await k.inv("issues.list", { matter_id: mid })).issues.filter((i: any) => i.type === "opponent");
   assert.equal(opp[0].advice, null);
   assert.match(opp[0].own_record.quote, /录屏下删除网盘文件/);
@@ -493,4 +528,23 @@ test("争点页：我方材料有同一天的记录，不再建议答不知情�
   const u = (await k.inv("signoff.view", { artifact_version_id: a })).confirm.find((c: any) => c.kind === "unknown");
   assert.match(u.title, /其中 1 项我方材料有记录/);
   assert.match(u.quotes[0].text, /《07-人事部情况说明\.txt》写着/);
+});
+
+test("V56 K 组评分：材料里有庭审笔录、辩论已经结束的，争点页不再列管辖、反诉、鉴定这些来不及提的事项", { timeout: 60_000 }, async () => {
+  const { hearingReached } = await import("../src/services/issues.ts");
+  const end = "审：双方最后陈述。\n原代：坚持诉讼请求。\n审：双方在2026年12月30日前提交书面代理意见。休庭。";
+  assert.equal(hearingReached([{ filename: "06-庭审笔录.docx", text: `庭审笔录\n${end}` }], "litigation"), "closed");
+  assert.equal(hearingReached([{ filename: "第一次庭审笔录.docx", text: "庭审笔录\n审：今天就管辖和举证情况进行询问，下次开庭另行通知。" }], "litigation"), "opened");
+  assert.equal(hearingReached([{ filename: "仲裁庭审笔录.docx", text: `某市劳动人事争议仲裁委员会\n${end}` }], "litigation"), "none", "仲裁开过庭，诉讼还没开");
+  assert.equal(hearingReached([{ filename: "仲裁庭审笔录.docx", text: `某市劳动人事争议仲裁委员会\n${end}` }], "labor"), "closed");
+  assert.equal(hearingReached([{ filename: "询问笔录.docx", text: end }, { filename: "庭审笔录（参考模板）.docx", text: end }], "litigation"), "none");
+
+  const mid = await newMatter(k, { client_name: "青禾设备有限公司", counterparty: "云岚贸易有限公司" });
+  await importText(k.inv, mid, "起诉状.txt", COMPLAINT);
+  await importText(k.inv, mid, "庭审笔录.txt", `庭审笔录\n时间：2026年12月16日\n${end}`);
+  const a = await agentFor(mid, "after-hearing");
+  const r = await a.call("issues.submit", { doc_kind: "代理词", opponent: [{ claim: "被告尚欠货款800000元" }] });
+  const procs = (await k.inv("issues.list", { matter_id: mid })).issues.filter((i: any) => i.type === "procedural");
+  assert.deepEqual(procs.map((p: any) => p.proc_key), ["preservation"]);
+  assert.ok(r.notes.some((n: string) => n.includes("辩论已经结束")), JSON.stringify(r.notes));
 });

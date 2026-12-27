@@ -2,7 +2,7 @@
  * 分析台的纯函数（V55 06 §6，04 §3.4）：读到哪里了、事实的状态怎么说、按争点与按焦点分组、质证还差几项、要件状态的说明。
  * AI 列的只是起点：每一处都标出来，律师改过即去掉；没有任何“全部按 AI 的”的路径。
  */
-import type { AnalysisView, CrossKey, DeskIssue, ElementRow, ElementState, EvidenceRow, FactAttr, FactStance, Party, RiskLevel } from "../api-analysis.ts";
+import type { AnalysisView, CrossKey, DeskIssue, ElementRow, ElementState, EvidenceRow, FactAttr, FactStance, Party, ProofSource, RiskLevel } from "../api-analysis.ts";
 import type { MatterTab } from "./matter-tab.ts";
 
 export type DeskTab = "facts" | "issues" | "evidence" | "elements" | "risk";
@@ -15,14 +15,18 @@ type Tone = "green" | "orange" | "red" | "gray";
 
 // ── 读材料 ──
 /** 读到哪里了。一共几份只数能读出文字的；没有文字的另说。 */
-export function readLine(v: Pick<AnalysisView, "evidence" | "reading" | "no_text">): string {
+export function readLine(v: Pick<AnalysisView, "evidence" | "reading" | "no_text" | "internal">): string {
+  const t = readCount(v);
+  return v.internal && v.evidence.length > 0 && v.reading.length === 0 ? `${t}，另 ${v.internal} 份标了内部，不算` : t;
+}
+function readCount(v: Pick<AnalysisView, "evidence" | "reading" | "no_text">): string {
   const no = new Set(v.no_text);
   const all = v.evidence.filter((e) => !no.has(e.document_version_id));
   const done = all.filter((e) => e.digest).length;
   if (v.evidence.length === 0) return "还没有材料";
   if (v.reading.length > 0) return `正在读 ${v.reading.length} 份，已读 ${done} / ${all.length}`;
   if (all.length === 0) return "材料里还没有可读的文字";
-  if (done === 0) return `${all.length} 份材料，AI 还没开始读`;
+  if (done === 0) return `${all.length} 份材料，还没逐份摘要点`;
   return done === all.length ? `${all.length} 份材料都读过了` : `${all.length} 份材料，读过 ${done} 份`;
 }
 /** 失败的那几份，材料已经移走的不列。 */
@@ -31,7 +35,7 @@ export const failedRows = (v: Pick<AnalysisView, "evidence" | "failed">): { id: 
 export const READ_HINT = "每份材料让 AI 读一遍，摘出带原文的要点，有日期的放进事实；用的是本月额度，记在这个事项上。";
 export function readAheadHint(c: AnalysisView["case"]): string {
   if (c.sensitive) return c.read_ahead ? "这是敏感事项，你已为它单独打开：新加的材料会自动让 AI 读。" : "敏感事项不会自动读。要读，点“读”，或在这里为本事项单独打开。";
-  if (c.read_ahead_by === "default") return c.firm_default ? "律所设为自动先读；在这里可以为本事项关掉。" : "新加的材料自动让 AI 先读一遍。缺省关着。";
+  if (c.read_ahead_by === "default") return c.firm_default ? "律所设为自动先读；在这里可以为本事项关掉。" : "新加的材料自动让 AI 先读一遍。默认关闭。";
   return c.read_ahead ? "新加的材料会自动让 AI 先读一遍；已有的不会补读。" : "本事项不自动读，要读时点“读”。";
 }
 
@@ -77,6 +81,11 @@ export function factsByIssue<T extends FactLike>(facts: readonly T[], attrs: Rea
 // ── 争点与焦点 ──
 const RANK: Readonly<Record<string, number>> = { court: 0, opponent: 1, ours: 2, procedural: 3 };
 export const sortIssues = <T extends Pick<DeskIssue, "type" | "order">>(xs: readonly T[]): T[] => [...xs].sort((a, b) => RANK[a.type]! - RANK[b.type]! || a.order - b.order);
+/** 折起来那一行里的一个争点：编号后面带上说的是什么，光写“对方 1、对方 2”等于没写。 */
+export const issueBrief = (i: Pick<DeskIssue, "type" | "order" | "text">, max = 14): string => {
+  const t = [...i.text.replace(/\s+/g, "")];
+  return `${issueTag(i)}“${t.length > max ? `${t.slice(0, max).join("")}…` : t.join("")}”`;
+};
 export const issueTag = (i: Pick<DeskIssue, "type" | "order">): string => `${i.type === "ours" ? "我方" : i.type === "court" ? "焦点" : "对方"} ${i.order}`;
 export interface FocusGroup<T> {
   focus: T | null;
@@ -109,6 +118,14 @@ export function crossLine(e: Pick<EvidenceRow, "party" | "listed" | "cross">): {
   const no = CROSS_KEYS.filter((k) => e.cross[k].choice === "dispute").map((k) => CROSS_LABEL[k]);
   return { text: no.length > 0 ? `质证已写全：不认可${no.join("、")}` : "质证已写全：四项都认可", open: false };
 }
+/** “按建议归边”那一行：只说归我方、归对方、标内部的份数；法院来的不在这里标。 */
+export function sideGuess(rows: readonly Pick<EvidenceRow, "document_version_id" | "filename" | "party" | "guess">[]): { ids: { id: string; role: "ours" | "theirs" | "internal"; filename: string; why: string }[]; text: string } | null {
+  const ids = rows.flatMap((e) => (e.party === "unset" && e.guess && e.guess.role !== "reference" ? [{ id: e.document_version_id, role: e.guess.role, filename: e.filename, why: e.guess.why }] : []));
+  if (ids.length === 0) return null;
+  const n = (r: string): number => ids.filter((x) => x.role === r).length;
+  const parts = [n("ours") ? `${n("ours")} 份像我方的` : "", n("theirs") ? `${n("theirs")} 份像对方的` : "", n("internal") ? `${n("internal")} 份像内部材料` : ""].filter(Boolean);
+  return { ids, text: parts.join("，") };
+}
 export type EvidenceFilter = "all" | "ours" | "theirs" | "unset";
 export const inFilter = (e: Pick<EvidenceRow, "party">, f: EvidenceFilter): boolean => f === "all" || e.party === f || (f === "unset" && e.party === "court");
 
@@ -129,6 +146,8 @@ export function elementCount(xs: readonly Pick<ElementRow, "burden" | "state">[]
   const gap = mine.filter((e) => e.state === "none" || e.state === "weak").length;
   return `${xs.length} 条要件，我方要证明的 ${mine.length} 条${mine.length > 0 ? (gap > 0 ? `，其中 ${gap} 条没有证据或偏弱` : "，都有证据或不用证明") : ""}`;
 }
+/** 证据写到哪：律师写的位置优先，其次按引文算出来的页码；Word 没有页码就只写文件名。 */
+export const placeOf = (s: Pick<ProofSource, "filename" | "page" | "at">): string => `${s.filename}${s.at ? `，${s.at}` : s.page ? `，第 ${s.page} 页` : ""}`;
 /** 清单由谁审定：没有人审定就照实说。 */
 export const packNote = (c: Pick<AnalysisView["case"], "case_type_label" | "pack_reviewed_by">): string =>
   `${c.case_type_label ?? "这一类案件"}的要件清单只作起点：${c.pack_reviewed_by ? `内容由${c.pack_reviewed_by}审定` : "内容还没有律师审定"}，条文与举证责任请自己核对；有约定或特别规定的，照本案改。`;
@@ -136,3 +155,16 @@ export const packNote = (c: Pick<AnalysisView["case"], "case_type_label" | "pack
 // ── 风险 ──
 export const RISK_TONE: Readonly<Record<RiskLevel, Tone>> = { favorable: "green", uncertain: "gray", unfavorable: "orange" };
 export const RISK_LEVELS: readonly RiskLevel[] = ["favorable", "uncertain", "unfavorable"];
+
+/** 案件类型没定时要件这页的一句话（P2-9：要件全空、页面不引导）：猜得出就说像哪一类、从哪看出来的。 */
+export function caseTypeHint(c: { guess: string | null; guess_from?: "name" | "material" }, types: Readonly<Record<string, string>>): string {
+  if (!c.guess || !types[c.guess]) return "要件清单按案件类型列：先在上面选案件类型，有清单的类型可以一下列出来。";
+  return `要件清单按案件类型列，现在还没定。${c.guess_from === "material" ? "看材料开头写的案由" : "看事项和材料的名称"}，像是${types[c.guess]}：`;
+}
+
+export type Track = "litigation" | "arbitration" | "labor";
+export const TRACK_NAMES: Readonly<Record<Track, string>> = { litigation: "诉讼", arbitration: "商事仲裁", labor: "劳动仲裁" };
+const IN_COURT = new Set(["first_instance", "second_instance", "retrial", "enforcement"]);
+/** 这件事走哪种程序：劳动争议没到法院的先走劳动仲裁，阶段记着仲裁的按商事仲裁，其余按诉讼。 */
+export const trackOf = (caseType: string | null, stage: string | null | undefined): Track =>
+  caseType === "labor" && !IN_COURT.has(stage ?? "") ? "labor" : stage === "arbitration" ? "arbitration" : "litigation";

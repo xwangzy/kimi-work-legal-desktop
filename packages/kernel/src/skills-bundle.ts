@@ -33,6 +33,26 @@ export interface SkillInfo {
   next?: string[];
   origin?: string;
   license?: string;
+  /** V56 D-492 一句话入口：入口（编号沿用界面场景卡）、会用到的数据源、通路。只在 skills_signature 核验通过时保留。 */
+  intents?: SkillIntent[];
+  data_sources?: SkillSource[];
+  channel?: string;
+}
+
+export interface SkillIntent {
+  id: string;
+  title: string;
+  covers: string;
+  /** 企业法务线事项对应的另一张场景卡。 */
+  inhouse?: string;
+  /** 选这个入口得到的文件（outputs 的子集）；方法只有一个入口时省略。 */
+  gives?: string[];
+  say: string[];
+}
+export interface SkillSource {
+  id: "lawdb" | "company" | "case" | "law" | "citation";
+  when: "always" | "counterparty_org" | "optional";
+  purpose?: "due_diligence" | "legal_research" | "litigation" | "contract_review";
 }
 
 export interface SkillsManifest {
@@ -43,6 +63,8 @@ export interface SkillsManifest {
   content_sha256: string;
   signature: string;
   signer_key_id: string;
+  /** 方法元数据的签名（V56 起）；旧包没有。 */
+  skills_signature?: string;
 }
 
 export type SkillsBundleStatus =
@@ -82,32 +104,35 @@ export type SkillsSourceCheck =
  * signerPub 为单把公钥，或内容签名公钥表（按清单的 signer_key_id 选取）。
  */
 export function verifySkillsSource(manifestFile: string | null, signerPub: string | ReadonlyMap<string, string>): SkillsSourceCheck {
-  if (!manifestFile || !existsSync(manifestFile)) return { ok: false, reason: "未找到方法模板包" };
+  if (!manifestFile || !existsSync(manifestFile)) return { ok: false, reason: "未找到技能包" };
   let m: SkillsManifest;
   try {
     m = JSON.parse(readFileSync(manifestFile, "utf8")) as SkillsManifest;
   } catch {
-    return { ok: false, reason: "方法模板包清单无法解析" };
+    return { ok: false, reason: "技能包清单无法解析" };
   }
-  if (m.kind !== "kwl-skills" || m.schema !== 1 || !Array.isArray(m.files) || typeof m.signature !== "string") return { ok: false, reason: "方法模板包清单格式不符" };
+  if (m.kind !== "kwl-skills" || m.schema !== 1 || !Array.isArray(m.files) || typeof m.signature !== "string") return { ok: false, reason: "技能包清单格式不符" };
   const canonical = [...m.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).map((f) => `${f.sha256}  ${f.path}`).join("\n");
   const contentSha = sha256B64(new TextEncoder().encode(canonical));
-  if (contentSha !== m.content_sha256) return { ok: false, reason: "方法模板包内容摘要不符" };
+  if (contentSha !== m.content_sha256) return { ok: false, reason: "技能包内容摘要不符" };
   const pub = typeof signerPub === "string" ? signerPub : signerPub.get(String(m.signer_key_id)) ?? "";
-  if (!pub || !verifyBytes(pub, new TextEncoder().encode(contentSha), m.signature)) return { ok: false, reason: "方法模板包签名无效" };
+  if (!pub || !verifyBytes(pub, new TextEncoder().encode(contentSha), m.signature)) return { ok: false, reason: "技能包签名无效" };
+  // 入口与数据源会影响“会查哪些库”，文件摘要不覆盖它们：没有有效的元数据签名就不用这几项（方法照常可用，一句话入口退回本机关键词）
+  const metaOk = typeof m.skills_signature === "string" && Array.isArray(m.skills) && verifyBytes(pub, new TextEncoder().encode(`kwl-skills-meta:${contentSha}:${sha256B64(new TextEncoder().encode(JSON.stringify(m.skills)))}`), m.skills_signature);
+  if (!metaOk && Array.isArray(m.skills)) m.skills = m.skills.map(({ intents: _i, data_sources: _d, channel: _c, ...rest }) => rest);
   const srcRoot = join(dirname(manifestFile), "trusted");
-  if (!existsSync(srcRoot)) return { ok: false, reason: "方法模板包缺少内容目录" };
+  if (!existsSync(srcRoot)) return { ok: false, reason: "技能包缺少内容目录" };
   const declared = new Map(m.files.map((f) => [f.path, f.sha256]));
   for (const f of m.files) {
     const n = normalize(f.path);
-    if (isAbsolute(n) || n.startsWith("..") || n.split(sep).includes("..")) return { ok: false, reason: `方法模板包路径越界：${f.path}` };
+    if (isAbsolute(n) || n.startsWith("..") || n.split(sep).includes("..")) return { ok: false, reason: `技能包路径越界：${f.path}` };
   }
   const present = listFiles(srcRoot).map((p) => relative(srcRoot, p).split(sep).join("/"));
-  for (const p of present) if (!declared.has(p)) return { ok: false, reason: `方法模板包含清单外的文件：${p}` };
+  for (const p of present) if (!declared.has(p)) return { ok: false, reason: `技能包含清单外的文件：${p}` };
   for (const [p, h] of declared) {
     const abs = join(srcRoot, ...p.split("/"));
-    if (!existsSync(abs)) return { ok: false, reason: `方法模板包缺少文件：${p}` };
-    if (sha256B64(new Uint8Array(readFileSync(abs))) !== h) return { ok: false, reason: `方法模板文件被改动：${p}` };
+    if (!existsSync(abs)) return { ok: false, reason: `技能包缺少文件：${p}` };
+    if (sha256B64(new Uint8Array(readFileSync(abs))) !== h) return { ok: false, reason: `技能文件被改动：${p}` };
   }
   return { ok: true, manifest: m, contentSha256: contentSha, srcRoot, declared };
 }
@@ -133,7 +158,7 @@ export function materializeSkillsBundle(manifestFile: string | null, signerPub: 
       renameSync(tmp, dest);
     } catch (e) {
       removeTree(tmp);
-      return { ok: false, reason: `方法模板包物化失败：${(e as Error).message}` };
+      return { ok: false, reason: `技能包物化失败：${(e as Error).message}` };
     }
   } else {
     // 复用前再核对一遍（目录在律师电脑上，可能被改动）
@@ -154,58 +179,26 @@ export function materializeSkillsBundle(manifestFile: string | null, signerPub: 
 }
 
 /**
- * 方法模板的“质量自检”清单（复核页“你来核对”，v9.2 §4.4 / Y4 §5 D-3）：取签名可信区里该模板 SKILL.md 中标题含“质量自检”的一节的勾选项。
- * 只读验签后物化的可信区；模板编号须为登记的字符集，读不到或没有该节返回空。
+ * 签发前请律师看的几条（方法文件头 kwl.checks；V56 产品评审第 7 条）：写给律师、系统替不了的判断，三到五条。
+ * 正文里的“质量自检”是写给模型的，不再拿来给律师看。只读验签后物化的可信区；编号须为登记的字符集，读不到返回空。
  */
-/** 自检条目里的工具名与内部取值换成律师话（第 28 批：复核页“你来核对”直接给律师看，工作准则第 10 条不写工具名）。纯函数。 */
-const LAWYER_WORDS: readonly [RegExp, string][] = [
-  [/ ?`?calc\.deadline`? ?/g, "期限计算工具"],
-  [/ ?`?calc\.interest`? ?/g, "利息计算工具"],
-  [/ ?`?calc\.court_fee`? ?/g, "诉讼费计算工具"],
-  [/ ?`?calc\.labor`? ?/g, "劳动补偿计算工具"],
-  [/ ?`?calc\.ledger`? ?/g, "欠款台账计算工具"],
-  [/ ?`?calc\.litigation_budget`? ?/g, "诉讼成本测算工具"],
-  [/ ?`?evidence\.rules_check`? ?/g, "证据形式规则核对"],
-  [/ ?`?citations\.verify`? ?/g, "引用核验"],
-  [/ ?`?materials\.list`? ?/g, "材料目录"],
-  [/ ?`?docx\.compare`? ?/g, "两稿比对"],
-  [/ ?`?facts\.list`? ?/g, "事实时间线"],
-  [/ ?\bintercepted\s*\/\s*unverified_offline\b ?/g, "核对未通过或离线未核实"],
-  [/ ?\bstats\b ?/g, "比对统计"],
-];
-export function lawyerWords(line: string): string {
-  return LAWYER_WORDS.reduce((t, [re, w]) => t.replace(re, w), line);
-}
-
-export function skillQualityChecklist(dir: string, skillId: string): string[] {
+export function skillSignChecks(dir: string, skillId: string): string[] {
   if (!/^[a-z0-9-]{1,64}$/.test(skillId)) return [];
-  let text = "";
   try {
-    text = readFileSync(join(dir, "skills", skillId, "SKILL.md"), "utf8");
+    const text = readFileSync(join(dir, "skills", skillId, "SKILL.md"), "utf8");
+    const line = /^ {2}checks: \[(.*)\]\r?$/m.exec(text)?.[1] ?? "";
+    return line.split(",").map((x) => x.trim()).filter(Boolean).slice(0, 6);
   } catch {
     return [];
   }
-  const out: string[] = [];
-  let inSection = false;
-  for (const line of text.split(/\r?\n/)) {
-    if (/^##\s/.test(line)) {
-      if (inSection) break;
-      inSection = line.includes("质量自检");
-      continue;
-    }
-    const m = inSection ? /^\s*-\s*\[[ xX]\]\s*(.+)$/.exec(line) : null;
-    if (m) out.push(lawyerWords(m[1]!.trim()).slice(0, 200));
-    if (out.length >= 20) break;
-  }
-  return out;
 }
 
 
 /** 任务开始时方法模板的标题、版本与模板包摘要（余项续复核 RC-A-09、RC-B-14）：写进任务快照，事后看得到“当时按哪一版做的”。纯函数。 */
-export function skillSnapshot(bundle: SkillsBundleStatus | undefined, skill: string, primaryOverride?: string): { skill_title?: string; skill_version?: string; skills_sha256?: string; skill_requires_outline?: true; skill_primary_output?: string; skill_writes?: true; skill_needs?: string[] } {
+export function skillSnapshot(bundle: SkillsBundleStatus | undefined, skill: string, primaryOverride?: string): { skill_title?: string; skill_version?: string; skills_sha256?: string; skill_requires_outline?: true; skill_primary_output?: string; skill_writes?: true; skill_needs?: string[]; skill_sources?: SkillSource[] } {
   if (!bundle || !bundle.ok) return {};
   const x = bundle.skills.find((s) => s.id === skill);
   // 场景卡指定的主交付物（第 29 批）：须是方法前言 outputs 里的一项（调用方已校验），否则用方法缺省的第一项
   const primary = (primaryOverride && x?.outputs?.includes(primaryOverride) ? primaryOverride : typeof x?.primary_output === "string" ? x.primary_output : "").slice(0, 80);
-  return { ...(x ? { skill_title: x.title, skill_version: x.version } : {}), ...(x?.requires_outline ? { skill_requires_outline: true as const } : {}), ...(primary ? { skill_primary_output: primary } : {}), ...(x?.writes?.length ? { skill_writes: true as const } : {}), ...(x?.needs?.length ? { skill_needs: x.needs } : {}), skills_sha256: bundle.contentSha256 };
+  return { ...(x ? { skill_title: x.title, skill_version: x.version } : {}), ...(x?.requires_outline ? { skill_requires_outline: true as const } : {}), ...(primary ? { skill_primary_output: primary } : {}), ...(x?.writes?.length ? { skill_writes: true as const } : {}), ...(x?.needs?.length ? { skill_needs: x.needs } : {}), ...(x?.data_sources?.length ? { skill_sources: x.data_sources } : {}), skills_sha256: bundle.contentSha256 };
 }

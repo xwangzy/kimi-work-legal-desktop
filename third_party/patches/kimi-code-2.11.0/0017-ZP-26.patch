@@ -1,0 +1,68 @@
+ZP-26 不提供下载安装型能力
+
+diff --git a/packages/agent-core-v2/src/app/capability/capabilityService.ts b/packages/agent-core-v2/src/app/capability/capabilityService.ts
+index 20b795a5b301a8e99acaa3fa0ddc2dc229ff153a..b0a1e665f63c4310cb95d88d70c696824cd211b2 100644
+--- a/packages/agent-core-v2/src/app/capability/capabilityService.ts
++++ b/packages/agent-core-v2/src/app/capability/capabilityService.ts
+@@ -1,25 +1,17 @@
+-import { homedir } from 'node:os';
+ import { Disposable } from '#/_base/di/lifecycle';
+ import { Emitter, type Event } from '#/_base/event';
+ import { ILogService } from '#/_base/log/log';
+ import { Error2, isError2 } from '#/errors';
+-import { IBootstrapService } from '#/app/bootstrap/bootstrap';
+ import { ManagedPolicyErrors } from '#/app/managedPolicy/errors';
+ import {
+   blockedErrorMessage,
+   IManagedPolicyService,
+   isPluginAllowedByPolicy,
+ } from '#/app/managedPolicy/managedPolicy';
+-import { IPluginService } from '#/features/plugin/app/plugin';
+-import { IPluginMarketplaceService } from '#/features/plugin/app/marketplaceService';
+ import { normalizePluginId } from '#/features/plugin/app/types';
+-import { IRegionService } from '#/app/region/region';
+-import { IHostProcessService } from '#/os/interface/hostProcess';
+ 
+ import { ICapabilityService } from './capability';
+ import { CapabilityErrors } from './errors';
+-import { createKimiCuEntry } from './entries/kimiCu';
+-import { createKimiWebbridgeEntry } from './entries/kimiWebbridge';
+ import type {
+   CapabilityEntry,
+   CapabilityId,
+@@ -53,34 +45,12 @@ export class CapabilityService extends Disposable implements ICapabilityService
+   }
+ 
+   constructor(
+-    @IBootstrapService bootstrap: IBootstrapService,
+-    @IPluginService plugins: IPluginService,
+-    @IPluginMarketplaceService marketplace: IPluginMarketplaceService,
+-    @IHostProcessService hostProcess: IHostProcessService,
+     @ILogService private readonly log: ILogService,
+-    @IRegionService regions: IRegionService,
+     @IManagedPolicyService private readonly managedPolicy?: IManagedPolicyService,
+     entriesOverride?: readonly CapabilityEntry[],
+   ) {
+     super();
+-    if (entriesOverride !== undefined) {
+-      this.entries = new Map(entriesOverride.map((entry) => [entry.id, entry]));
+-    } else {
+-      const ctx = {
+-        platform: process.platform,
+-        arch: process.arch,
+-        kimiHomeDir: bootstrap.homeDir,
+-        userHomeDir: homedir(),
+-        plugins,
+-        marketplace,
+-        hostProcess,
+-        resolveRegion: () => regions.getRegionAsync(),
+-      };
+-      this.entries = new Map<CapabilityId, CapabilityEntry>([
+-        ['kimi-cu', createKimiCuEntry(ctx)],
+-        ['kimi-webbridge', createKimiWebbridgeEntry(ctx)],
+-      ]);
+-    }
++    this.entries = new Map((entriesOverride ?? []).map((entry) => [entry.id, entry]));
+   }
+ 
+   describeCapabilities(): readonly CapabilityDescriptor[] {

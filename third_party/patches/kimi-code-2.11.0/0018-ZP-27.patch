@@ -1,0 +1,15 @@
+ZP-27 不向云端取系统提示与运行配置
+
+diff --git a/packages/agent-core-v2/src/app/kimiCodeClientConfig/kimiCodeClientConfigService.ts b/packages/agent-core-v2/src/app/kimiCodeClientConfig/kimiCodeClientConfigService.ts
+index ade1b08641a6eddcf785a34780b0be235c647c28..cdde6bcd4696495fec94d9352b686c64cdbdc2c0 100644
+--- a/packages/agent-core-v2/src/app/kimiCodeClientConfig/kimiCodeClientConfigService.ts
++++ b/packages/agent-core-v2/src/app/kimiCodeClientConfig/kimiCodeClientConfigService.ts
+@@ -24,7 +24,7 @@ import type {
+   KimiCodeClientConfigOptions,
+ } from './kimiCodeClientConfig';
+ 
+-const ENABLED_HOST_PLATFORMS = new Set(['kimi_code_cli', 'kimi_code_desktop']);
++const ENABLED_HOST_PLATFORMS: ReadonlySet<string> = new Set();
+ const FETCH_TIMEOUT_MS = 5_000;
+ 
+ interface Dependencies {

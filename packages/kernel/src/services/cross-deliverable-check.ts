@@ -39,11 +39,12 @@
  * 纯函数，输入与金额勾稽相同（amount-check.ts 的 AmountDoc：每个文件最新一版的段落与表格行），宁可漏报不误报。
  */
 import type { AmountDoc, AmountRow } from "./amount-check.ts";
+import { isOutboundName } from "./outbound.ts";
 import type { KernelDb } from "../db.ts";
 import type { BlobStore } from "../blobs.ts";
-import { latestAmountDocs, MACHINE_BASIS } from "../executor/amount-reconcile.ts";
-import type { ReviewFinding } from "./independent-review.ts";
+import { latestAmountDocs } from "../executor/amount-reconcile.ts";
 import { CHECKLIST, typedName } from "./doc-type.ts";
+import { checkTwinTexts } from "./twin-text-check.ts";
 
 export interface CrossIssue {
   /** 同一处不一致的标识：修改后重跑核对，这个标识还在就是没落实。 */
@@ -54,7 +55,12 @@ export interface CrossIssue {
   /** 原句（至多 160 字）。 */
   text: string;
   problem: string;
+  /** 给律师看的建议：改什么 */
   fix: string;
+  /** 只给模型的做法：用什么工具、改完在哪里交代；不给律师看 */
+  how?: string;
+  /** 这一条凭什么：有的写在依据栏最前面。 */
+  why?: string;
   /** X1 为 true（必须改）；X5 为 false（须核，交修改轮与律师判断）。 */
   must: boolean;
   /** 查漏提示：要不要照改得看材料。回看时不按“还在就是没落实”算，交复核人核对不改的理由站不站得住。 */
@@ -167,8 +173,6 @@ function coverage(a: string, b: string): number {
 }
 const similar = (a: string, b: string): number => Math.max(coverage(a, b), coverage(b, a));
 
-/** 名称对得上的下限：正文名称的两字片段有三成出现在目录名称里。 */
-const NAME_OK = 0.3;
 /** 判“指向另一份证据”：对本编号几乎不沾边（低于此值）…… */
 const NAME_OFF = 0.2;
 /** ……且对另一个编号高度吻合（不低于此值），两者至少差这么多。 */
@@ -256,35 +260,49 @@ function refName(after: string, sep: string): string {
   return s;
 }
 
-/** 诊断用：认出的证据目录与正文里的“证据N《名称》”，以及与目录本编号、最像的另一编号的吻合度（回放调阈值时看）。 */
-export function explainEvidence(docs: readonly AmountDoc[]): { catalogs: { filename: string; table: string; size: number }[]; refs: { filename: string; where: string; n: number; name: string; own: number; best: number; bestNo: number | null }[] } {
-  const cats = docs.flatMap(catalogsOf);
-  const refs: { filename: string; where: string; n: number; name: string; own: number; best: number; bestNo: number | null }[] = [];
-  for (const d of docs) {
-    for (const u of unitsOf(d)) {
-      for (const m of u.text.matchAll(EV_REF)) {
-        const at = m.index!;
-        const before = u.text.slice(Math.max(0, at - 10), at);
-        if (PARTY_PREFIX.test(before) || /(?:证据\s*)?[0-9０-９一二三四五六七八九十]+\s*[、和及至到～~\-－]\s*$/.test(before)) continue;
-        const n = numOf(m[1]!);
-        const name = refName(u.text.slice(at + m[0].length), m[2]!);
-        if (n === null || normName(name).length < 2) continue;
-        const own = cats.reduce((sc, c) => Math.max(sc, c.entries.has(n) ? coverage(name, c.entries.get(n)!.name) : 0), 0);
-        let best = 0;
-        let bestNo: number | null = null;
-        for (const c of cats) for (const [k, e] of c.entries) if (k !== n && coverage(name, e.name) > best) [best, bestNo] = [coverage(name, e.name), k];
-        refs.push({ filename: u.filename, where: u.where, n, name, own, best, bestNo });
-      }
-    }
-  }
-  return { catalogs: cats.map((c) => ({ filename: c.filename, table: c.table, size: c.entries.size })), refs };
+/**
+ * 一件委托里走两个程序的，证据各编各的号：执行异议一套、不当得利起诉一套，同是证据4 本来就不是同一份（V57 第十五轮新案：两套都对，
+ * 却报了八条“必须改”，任务因此记成“部分完成”）。看文件名是哪个程序的；没写的（“证据目录.xlsx”），跟编号全对得上的那一份走。
+ */
+const PROCEEDING: readonly [string, RegExp][] = [
+  // 异议之诉、撤销仲裁裁决、不服仲裁或复议的，走的都是诉讼（架构第二十二轮 M4：起诉状配“执行异议之诉证据目录”，被当成两个程序，对不上也不报）
+  ["诉讼", /异议之诉|撤销[^，。]{0,8}仲裁|不予执行|不服[^，。]{0,10}(?:仲裁|复议|裁决|决定)/],
+  ["执行异议", /执行异议|案外人异议/],
+  ["强制执行", /强制执行|恢复执行|申请执行|(?:裁决|判决|调解书)执行/],
+  ["仲裁", /仲裁/],
+  ["复议", /复议/],
+  ["上诉", /上诉|二审/],
+  ["再审", /再审/],
+  ["反诉", /反诉/],
+  ["起诉", /起诉|诉状|一审/],
+  ["诉讼", /诉讼(?!保全|费)/],
+];
+const LITIGATION = new Set(["起诉", "上诉", "再审", "反诉", "诉讼"]);
+const proceedingOf = (filename: string): string | null => PROCEEDING.find(([, re]) => re.test(filename))?.[0] ?? null;
+function proceedings(cats: readonly Catalog[]): (string | null)[] {
+  const said = cats.map((c) => proceedingOf(c.filename));
+  // 只写“诉讼证据目录”的，跟着这一批里唯一的那种诉状走
+  const kinds = new Set(said.filter((x) => x !== null && x !== "诉讼" && LITIGATION.has(x)));
+  const own = said.map((x) => (x === "诉讼" && kinds.size === 1 ? [...kinds][0]! : x));
+  return cats.map((c, i) => {
+    if (own[i]) return own[i]!;
+    const same = cats.flatMap((d, j) => {
+      if (!own[j]) return [];
+      const shared = [...c.entries.keys()].filter((n) => d.entries.has(n));
+      return shared.length >= 2 && shared.every((n) => similar(c.entries.get(n)!.name, d.entries.get(n)!.name) >= 0.5) ? [own[j]!] : [];
+    });
+    return new Set(same).size === 1 ? same[0]! : null;
+  });
 }
 
 function evidenceIssues(docs: readonly AmountDoc[]): CrossIssue[] {
   const cats = docs.flatMap(catalogsOf);
   if (cats.length === 0) return [];
+  const goes = proceedings(cats);
   const issues: CrossIssue[] = [];
 
+  // 同一编号的几处合成一条（第十五轮律师评审）：Word 和表格各有一份目录时，一件事两两相比报了四遍，占掉八个名额，真问题反而放不下
+  const clash = new Map<string, { c: Catalog; e: { name: string; where: string } }[]>();
   // ② 两份证据目录同一编号名称对不上：先判是不是同一套编号（共有编号里过半对得上），不是同一套的（如对方证据的质证表）不比
   for (let i = 0; i < cats.length; i++) {
     for (let j = i + 1; j < cats.length; j++) {
@@ -294,21 +312,40 @@ function evidenceIssues(docs: readonly AmountDoc[]): CrossIssue[] {
       if (shared.length < 2) continue;
       const agree = shared.filter((n) => similar(a.entries.get(n)!.name, b.entries.get(n)!.name) >= 0.5);
       if (agree.length < 2 || agree.length * 2 < shared.length) continue;
+      const apart = !!goes[i] && !!goes[j] && goes[i] !== goes[j] && !([goes[i], goes[j]].includes("诉讼") && LITIGATION.has(goes[i]!) && LITIGATION.has(goes[j]!));
+      // 名字像是两个程序的，各编各的号，不比；四份以上只差一份的，多半还是同一套，提一句请律师看
+      const off = shared.filter((n) => similar(a.entries.get(n)!.name, b.entries.get(n)!.name) < NAME_OFF);
+      if (apart && !(shared.length >= 4 && off.length === 1)) continue;
       for (const n of shared) {
         const ea = a.entries.get(n)!;
         const eb = b.entries.get(n)!;
         if (similar(ea.name, eb.name) >= NAME_OFF) continue;
-        issues.push({
-          key: `evcat|${a.filename}|${b.filename}|${n}`,
-          filename: b.filename,
-          where: eb.where,
-          text: clip(`证据${n}：${eb.name}`),
-          problem: `两份证据目录的证据${n}不是同一份证据：《${a.filename}》${ea.where}写“${clip(ea.name, 60)}”，《${b.filename}》${eb.where}写“${clip(eb.name, 60)}”`,
-          fix: `核对证据编号，两份目录的证据${n}改成同一份证据（同时检查正文里引用证据${n}的地方）`,
-          must: true,
-        });
+        const at = `${apart ? `${goes[i]}与${goes[j]}` : (goes[i] ?? goes[j] ?? "")}|${n}`;
+        const list = clash.get(at) ?? clash.set(at, []).get(at)!;
+        for (const x of [{ c: a, e: ea }, { c: b, e: eb }]) if (!list.some((y) => y.c === x.c)) list.push(x);
       }
     }
+  }
+
+  for (const [at, list] of clash) {
+    const n = Number(at.split("|")[1]);
+    const apart = at.includes("与");
+    const kinds: { name: string; at: string[] }[] = [];
+    for (const { c, e } of list) {
+      const same = kinds.find((k) => similar(k.name, e.name) >= NAME_OFF);
+      if (same) same.at.push(`《${c.filename}》${e.where}`);
+      else kinds.push({ name: e.name, at: [`《${c.filename}》${e.where}`] });
+    }
+    const last = list.at(-1)!;
+    issues.push({
+      key: `evcat|${at}`,
+      filename: last.c.filename,
+      where: last.e.where,
+      text: clip(`证据${n}：${last.e.name}`),
+      problem: `${list.length === 2 ? "两" : "几"}份证据目录的证据${n}不是同一份证据：${kinds.map((k) => `${k.at.join("、")}写“${clip(k.name, 60)}”`).join("，")}${apart ? "。文件名看着是两个程序的，别的编号都一样，只有这一个不同" : ""}`,
+      fix: `核对证据编号，${list.length === 2 ? "两" : "几"}份目录的证据${n}改成同一份证据（同时检查正文里引用证据${n}的地方）${apart ? "；两个程序本来就各编各的号的，不用改" : ""}`,
+      must: !apart,
+    });
   }
 
   // ① 正文与表格里的“证据N《名称》”：对本编号几乎不沾边、对目录里另一个编号高度吻合的报出
@@ -363,11 +400,9 @@ function evidenceIssues(docs: readonly AmountDoc[]): CrossIssue[] {
 }
 
 // ───────────────────────── X5 依据角色冲突 ─────────────────────────
-/** 要一起递交或发出的文书（文书正文与随附的证据目录）：两边都在其中时口径冲突作必须改。 */
-const FILED_DOC = /答辩|起诉状|反诉状|申请书|上诉状|代理词|律师函|催告函|证据目录|证据清单/;
-/** 给律师的内部件（文件名里常带案件名“……答辩”）：不算递交文书。 */
+/** 要一起递交或发出的文书（文书正文与随附的证据目录）两边都在其中时，口径冲突作必须改；给律师的内部件（文件名里常带案件名“……答辩”）不算。 */
 const INTERNAL_DOC = /核对|说明|备忘|分析|底稿|对照|要点|提纲|评估|测算|意见书（内部|内部稿/;
-const isFiled = (name: string): boolean => FILED_DOC.test(name) && !INTERNAL_DOC.test(name);
+const isFiled = (name: string): boolean => isOutboundName(name) && !INTERNAL_DOC.test(name);
 
 /** 法律、行政法规、司法解释、部门规章：只比书名号里的文件、制度、合同，这些不比。 */
 const LAW_LIKE = /中华人民共和国|最高人民|国务院|人民法院|人民检察院|委员会|司法解释|部关于|^关于.{2,}(?:解释|规定|意见|通知|批复|决定|办法)|暂行|实施办法|实施细则|实施条例|(?:法|法典|条例|解释|批复|纪要|决定)$|(?:时效|借贷|证据|担保|执行|保全|管辖|诉讼|审判|仲裁|跨境|出境|个人信息|数据|网络)[^《》]{0,8}(?:规定|办法)$/;
@@ -1066,7 +1101,7 @@ export function runSelfConsistencyIssues(deps: { db: KernelDb; blobs: BlobStore 
 
 /** 对本任务各文件最新一版做跨交付件核对。必须改的排前面。 */
 export function checkCrossDeliverables(docs: AmountDoc[]): CrossIssue[] {
-  const issues = [...evidenceIssues(docs), ...roleIssues(docs)];
+  const issues = [...checkTwinTexts(docs), ...evidenceIssues(docs), ...roleIssues(docs)];
   const seen = new Set<string>();
   return issues.filter((i) => (seen.has(i.key) ? false : (seen.add(i.key), true))).sort((a, b) => Number(b.must) - Number(a.must));
 }
@@ -1080,25 +1115,4 @@ export function runCrossIssues(deps: { db: KernelDb; blobs: BlobStore }, runId: 
   } catch {
     return [];
   }
-}
-
-/** 一次并入复核意见的跨交付件条数上限（与金额勾稽共用复核意见 15 条的总数）。 */
-export const CROSS_FINDINGS_MAX = 4;
-
-/**
- * 核对结果写成复核意见（接在模型意见与金额勾稽之后编号）。纯函数。
- * 依据一栏沿用金额勾稽的 MACHINE_BASIS：isMachineFinding 据此把它们交给内核重跑判断是否落实，不交模型回看；
- * 回看时“还在不在”的集合要并上本核对的 key（见 runCrossIssues）。X1 为必须改；X5 为建议改（须核：两句原文并列，口径由律师定）。
- */
-export function crossFindings(issues: readonly CrossIssue[], startNo: number): (ReviewFinding & { machine_key: string })[] {
-  return issues.slice(0, CROSS_FINDINGS_MAX).map((i, k) => ({
-    no: startNo + k,
-    where: `《${i.filename}》${i.where}`,
-    problem: i.problem,
-    basis: MACHINE_BASIS,
-    fix: i.fix,
-    must: i.must,
-    level: i.must ? ("must" as const) : ("should" as const),
-    machine_key: i.key,
-  }));
 }

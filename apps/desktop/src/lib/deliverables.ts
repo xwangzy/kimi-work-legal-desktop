@@ -19,28 +19,33 @@ export function groupDeliverables<T extends { matter_id: string; matter_title: s
 
 export interface TaskGroupRow {
   run_id?: string | null;
+  /** 追问接着的最初那次任务；自己就是最初那次的等于 run_id */
+  run_thread?: string | null;
   run_scenario?: string | null;
   run_skill?: string | null;
   run_created_at?: string | null;
   /** 这次任务的主交付物文件名（内核从任务快照取 skill_primary_output；第 51 批）。 */
   run_primary?: string | null;
+  /** 同一张卡片做过几回时，这一回写的是哪一件（“2026年10月花材款”） */
+  run_about?: string | null;
   created_at: string;
 }
 
 /**
  * 一个事项里的交付件再按“一次任务”分组（Astra M-3）：同一任务生成的修订稿、意见书、清单成组列出；组按其中最新一份的先后排列，
+ * 追问和它接着的那次是一件事，列在一组（run_id 取其中最新一次）：同一封函追问三轮原先分成三组，要逐组看才知道哪份最新（V57 第九轮界面评审）。
  * 组名由调用方给（场景卡名称 + 开始时刻）。没有所属任务的（工作台直接生成、示例事项、手工登记）归入一组 run_id = null。纯函数。
  */
-export function groupByTask<T extends TaskGroupRow>(rows: T[]): { run_id: string | null; scenario: string | null; skill: string | null; started_at: string | null; primary_output: string | null; rows: T[] }[] {
-  const out: { run_id: string | null; scenario: string | null; skill: string | null; started_at: string | null; primary_output: string | null; rows: T[] }[] = [];
+export function groupByTask<T extends TaskGroupRow>(rows: T[]): { run_id: string | null; scenario: string | null; skill: string | null; started_at: string | null; primary_output: string | null; about: string | null; rows: T[] }[] {
+  const out: { run_id: string | null; scenario: string | null; skill: string | null; started_at: string | null; primary_output: string | null; about: string | null; rows: T[] }[] = [];
   const at = new Map<string, number>();
   for (const r of rows) {
-    const k = r.run_id ?? "";
+    const k = r.run_thread ?? r.run_id ?? "";
     let i = at.get(k);
     if (i === undefined) {
       i = out.length;
       at.set(k, i);
-      out.push({ run_id: r.run_id ?? null, scenario: r.run_scenario ?? null, skill: r.run_skill ?? null, started_at: r.run_created_at ?? null, primary_output: r.run_primary ?? null, rows: [] });
+      out.push({ run_id: r.run_id ?? null, scenario: r.run_scenario ?? null, skill: r.run_skill ?? null, started_at: r.run_created_at ?? null, primary_output: r.run_primary ?? null, about: r.run_about || null, rows: [] });
     }
     out[i]!.rows.push(r);
   }
@@ -48,10 +53,12 @@ export function groupByTask<T extends TaskGroupRow>(rows: T[]): { run_id: string
 }
 
 /** 任务组的名称：场景卡名称（审合同、整理案卷……）+ 开始时刻；没有所属任务的（工作台直接生成的修订稿、示例、手工登记）归“其他”。 */
-export function taskGroupLabel(g: { run_id: string | null; scenario: string | null; skill: string | null; started_at: string | null }, fmt: (iso: string) => string): string {
+export function taskGroupLabel(g: { run_id: string | null; scenario: string | null; skill: string | null; started_at: string | null; primary_output?: string | null; /** 没套技能的任务用交出的第一份文书命名，不写“自由描述” */ first_doc?: string | null }, fmt: (iso: string) => string): string {
   if (!g.run_id) return "其他（工作台生成、示例或手工登记）";
   const card = scenarioOfRun({ scenario: g.scenario, input_snapshot: { skill: g.skill } });
-  const name = card?.title ?? (g.scenario ? SCENARIO_LABELS[g.scenario] : undefined) ?? "任务";
+  // 按这次实际交出的主文书命名（V56 产品评审 P2-10：答辩书归在“劳动仲裁申请书”下，因为取的是卡片名）
+  const doc = (g.primary_output ?? "").replace(/\.(docx|xlsx|pdf|md|pptx)$/i, "").replace(/[{}]/g, "").trim();
+  const name = (doc && !/^[a-z0-9_.-]+$/i.test(doc) ? doc : null) ?? card?.title ?? (g.first_doc || undefined) ?? (g.scenario ? SCENARIO_LABELS[g.scenario] : undefined) ?? "任务";
   return g.started_at ? `${name} · ${fmt(g.started_at)}` : name;
 }
 
@@ -86,6 +93,8 @@ export interface VersionedRow {
   kind_version?: number | string;
   /** 内核按“同一份文件”（lineage）给的是否最新版。 */
   is_latest?: boolean;
+  /** 助手还在写：可能再出一版 */
+  writing?: boolean;
   created_at?: string;
 }
 
@@ -111,6 +120,7 @@ export function fileNameKey(filename: string): string {
 export function fileTypeLabel(filename: string): string {
   if (/\.docx?$/i.test(filename)) return "Word";
   if (/\.xlsx?$/i.test(filename)) return "Excel";
+  if (/\.pptx?$/i.test(filename)) return "PPT";
   if (/\.pdf$/i.test(filename)) return "PDF";
   if (/\.csv$/i.test(filename)) return "表格";
   return "文本";
@@ -181,6 +191,15 @@ export function splitTaskFiles<T extends VersionedRow>(rows: readonly T[], opts:
   return { files, process, earlier };
 }
 
+/**
+ * 只答了一句、没有出文件的任务不进成果页（V56 第七轮界面评审 R8：问三次就多三组“过程文件 1 份”，夹在两版答辩状中间）。
+ * 答复在事项的“记录”和那次任务的页面里看。
+ */
+export function withoutAnswers<T extends { run_id?: string | null; kind: string }>(rows: readonly T[]): T[] {
+  const made = new Set(rows.filter((r) => !PROCESS_KINDS.has(r.kind)).map((r) => r.run_id ?? ""));
+  return rows.filter((r) => made.has(r.run_id ?? ""));
+}
+
 /** 一组成果里有几份文件（交付文件，不算旧版与过程文件；已被后面任务取代的不重复计）。 */
 export function fileCount<T extends VersionedRow & { status?: string }>(files: readonly FileEntry<T>[], status?: string): number {
   return files.filter((e) => !e.replaced && (!status || e.latest.status === status)).length;
@@ -235,7 +254,7 @@ export type DeliverableFilter = "draft" | "pending_review" | "rejected" | "appro
 
 /** 流程条的各段（顺序即复核流程；退回只在有退回的文件时出现）。 */
 export const REVIEW_STAGES: readonly { key: Exclude<DeliverableFilter, "all">; label: string; note: string }[] = [
-  { key: "draft", label: "草稿", note: "AI 生成，还没复核" },
+  { key: "draft", label: "草稿", note: "还没送签发" },
   { key: "pending_review", label: "等签发", note: "已提交，等签发人看" },
   { key: "approved", label: "已签发", note: "可以对外" },
   { key: "rejected", label: "已退回", note: "要修改后再提交" },
@@ -264,12 +283,12 @@ export function visibleStages(n: { rejected: number }): typeof REVIEW_STAGES {
 
 /**
  * 页首一句话（第 49 批）：先说“等你处理的是什么”，再说规则；没有成果时说成果从哪来。
- * 例：“2 份等你复核签发，4 份草稿还没复核” / “6 份草稿还没复核” / “都已签发，共 5 份”。
+ * 例：“2 份等你签发，4 份草稿” / “6 份草稿” / “都已签发，共 5 份”。
  */
 export function deliverablesSummary(n: { pending_review: number; draft: number; rejected: number; approved: number }): string {
   const parts: string[] = [];
-  if (n.pending_review > 0) parts.push(`${n.pending_review} 份等你复核签发`);
-  if (n.draft > 0) parts.push(`${n.draft} 份草稿还没复核`);
+  if (n.pending_review > 0) parts.push(`${n.pending_review} 份等你签发`);
+  if (n.draft > 0) parts.push(`${n.draft} 份草稿`);
   if (n.rejected > 0) parts.push(`${n.rejected} 份被退回待修改`);
   if (parts.length > 0) return parts.join("，");
   if (n.approved > 0) return `都已签发，共 ${n.approved} 份`;
@@ -398,15 +417,17 @@ export function subjectRedundant(subject: string, matterTitle: string): boolean 
 /**
  * 对象开头和事项名重复的当事人简称去掉（“锐川诉禾丰验收款-截至2026-11-30”之于事项“锐川诉禾丰设备买卖合同纠纷（起诉状）”
  * → “验收款-截至2026-11-30”）：开头连续 3 个字以上出现在事项名里、去掉后还剩 2 个字以上且以汉字开头才去
- * （“设备买卖合同RC-XS-2025-118”不去：剩下的只是编号，丢了“设备买卖合同”反而看不懂）；整个对象都在事项名里的不动。纯函数。
+ * （“设备买卖合同RC-XS-2025-118”不去：剩下的只是编号，丢了“设备买卖合同”反而看不懂）；整个对象都在事项名里的不动。
+ * 重复的那一段里要有“诉、与、和”才是当事人简称：“服务器及存储设备采购合同”之于“服务器采购合同审查”不去（V57 界面评审 13）。纯函数。
  */
 export function trimMatterPrefix(subject: string, matterTitle: string): string {
   if (!subject || !matterTitle || matterTitle.includes(subject)) return subject;
   let k = 0;
   for (let i = 3; i <= subject.length - 2; i++) if (HAS_CJK.test(subject[i - 1]!) && matterTitle.includes(subject.slice(0, i))) k = i;
   if (k < 3) return subject;
+  if (!/[诉与和及]/.test(subject.slice(0, k))) return subject;
   const rest = subject.slice(k).replace(/^[\s\-—–·_]+/, "");
-  return rest.length >= 2 && HAS_CJK.test(rest[0]!) ? rest : subject;
+  return rest.length >= 2 && HAS_CJK.test(rest[0]!) && !/^[及与和之的]/.test(rest) ? rest : subject;
 }
 
 /**
@@ -437,36 +458,28 @@ export function taskTitles(displays: readonly string[], matterTitle = ""): { nam
   return { names, shared };
 }
 
-/** 预览头里的“N 处待填”：文书里还留着几处“【待填】”占位（签发前要补上）。 */
-export function pendingFillCount(text: string): number {
-  return (text.match(/【\s*待填/g) ?? []).length;
-}
-
 /** 列表与预览里的时间：fmtWhen 当天超过一小时只给“00:58”，读起来像时长；补成“今天 00:58”（第 67 批）。 */
 export function whenText(fmtted: string): string {
   return /^\d{1,2}:\d{2}$/.test(fmtted) ? `今天 ${fmtted}` : fmtted;
 }
 
 /**
- * 同一事项里同一种任务跑了几次（第 67 批第三轮，独立评审 #2）：最新一次照常列出，更早的几次收在它下面一行“更早 N 次运行”。
- * tasks 按新到旧传入（成果页的分组顺序）；nameOf 给任务名（不含时间，空串表示不归并，如“其他”组）；titlesOf 给这次运行各份文件的短名。
- * renewed：更早几次里的每一份，最新一次都出了同名的文书（可以写“已有新版”）；有一份没再出就是 false，不替律师下这个结论。纯函数。
+ * 更早几次里、写的每一份都已经有更新版本的，收在最新一次下面一行“更早 N 次运行 · 已有新版”。
+ * 有没有更新的版本由内核说（同一份文件的后一版，见 artifact-lineage.ts）：另起一件写的同名文书不算新版——三封“律师函”催三笔钱，
+ * 谁也不替代谁，收起来会让律师以为前一封作废了（V57 第七轮界面评审必改 2；原先按“同一种任务、文件名一样”收）。
+ * tasks 按新到旧传入；nameOf 给任务名（空串表示不归并，如“其他”组）；renewed 说这一次的每一份是不是都有了新版。纯函数。
  */
-export function foldEarlierRuns<T>(tasks: readonly T[], nameOf: (t: T) => string, titlesOf: (t: T) => readonly string[]): { task: T; earlier: T[]; renewed: boolean }[] {
-  const out: { task: T; earlier: T[]; renewed: boolean }[] = [];
+export function foldEarlierRuns<T>(tasks: readonly T[], nameOf: (t: T) => string, renewed: (t: T) => boolean): { task: T; earlier: T[] }[] {
+  const out: { task: T; earlier: T[] }[] = [];
   const at = new Map<string, number>();
   for (const t of tasks) {
     const k = nameOf(t);
     const i = k ? at.get(k) : undefined;
-    if (i === undefined) {
+    if (i !== undefined && renewed(t)) out[i]!.earlier.push(t);
+    else {
       if (k) at.set(k, out.length);
-      out.push({ task: t, earlier: [], renewed: false });
-    } else out[i]!.earlier.push(t);
-  }
-  for (const g of out) {
-    if (g.earlier.length === 0) continue;
-    const now = new Set(titlesOf(g.task));
-    g.renewed = now.size > 0 && g.earlier.every((e) => titlesOf(e).every((x) => now.has(x)));
+      out.push({ task: t, earlier: [] });
+    }
   }
   return out;
 }

@@ -46,6 +46,12 @@ export const IdPrefix = {
   reviewRules: "rrs",
   // v9.4 第 24 批：本所范本库的一份范本（C1 #23）
   firmTemplate: "ftp",
+  // V56：定时再做的任务
+  recurring: "rec",
+  // V56：上一件还在做时写下的下一句话
+  askedNext: "nxt",
+  // V57：本地知识库的一条
+  knowledgeNote: "kbn",
 } as const;
 
 export type IdPrefixKey = keyof typeof IdPrefix;

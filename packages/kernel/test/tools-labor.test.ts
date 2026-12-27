@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LEGAL_MCP_TOOLS } from "@zr-legal/domain";
 import { calcLabor, monthsOfWage, servicePeriod, calcAnnualLeave, isPartialMonth } from "../src/tools/tools/labor.ts";
+import { calcLeaveDays, calcPartMonth } from "../src/tools/tools/labor-days.ts";
 import { calcInterest, LPR_1Y, LPR_CHECKED_THROUGH } from "../src/tools/tools/calc.ts";
 import { findTool, legalToolLockProblems, validateParams } from "../src/tools/registry.ts";
 
@@ -118,3 +119,34 @@ test("月中入职、月中离职：没做满的月份不当整月除；都没�
   assert.equal(calcAnnualLeave({ kind: "annual_leave", start_date: "2026-04-13", end_date: "2026-10-10", wage_table: table, unused_days: 2 }).daily_wage_yuan, 662.44);
 });
 const round = (n: number): number => Math.round(n * 100) / 100;
+
+test("应休天数：在职期间累计满 10 年的那一年按 10 天、写出分段折算的另一个数；入职当年、离职当年折算；多休的不倒扣（V57）", () => {
+  const r = calcLeaveDays({ kind: "leave_days", start_date: "2024-03-04", end_date: "2026-10-20", prior_service_months: 96, leave_taken: [{ year: 2025, days: 3 }] });
+  assert.deepEqual(r.milestones.map((m) => m.date), ["2026-03-04"]);
+  assert.deepEqual(r.years.map((y) => [y.year, y.full_days, y.entitled_days, y.unused_days, y.split_days]), [[2024, 5, 4, 4, undefined], [2025, 5, 5, 2, undefined], [2026, 10, 8, 8, 7]]);
+  assert.match(r.steps.join("\n"), /2026-01-01 至 2026-10-20 共 293 天 ÷ 365 × 10 天 = 8\.03/);
+  assert.match(r.warnings.join("\n"), /换档，全年应休从 5 天变成 10 天[\s\S]*分段折算是 7 天/);
+  // 在职的当年不折算；没给入职前年限的提醒去查；累计不满一年的没有
+  const now = calcLeaveDays({ kind: "leave_days", start_date: "2025-07-01", end_date: "2026-12-24", still_employed: true });
+  assert.deepEqual(now.years.map((y) => [y.year, y.entitled_days]), [[2025, 0], [2026, 2]], "2026-07-01 才满一年：剩余 184 天 ÷ 365 × 5 = 2.52");
+  assert.match(now.warnings.join("\n"), /没有给入职前累计工作的月数/);
+  const over = calcLeaveDays({ kind: "leave_days", start_date: "2020-01-01", end_date: "2026-03-31", prior_service_months: 0, leave_taken: [{ year: 2026, days: 4 }] });
+  assert.equal(over.years.at(-1)!.unused_days, 0);
+  assert.match(over.warnings.join("\n"), /多休的不能倒扣/);
+  assert.throws(() => calcLeaveDays({ kind: "leave_days", start_date: "2026-02-30", end_date: "2026-03-31" }), /YYYY-MM-DD/);
+});
+
+test("不满整月的计薪日：法定节假日落在周末的不另加；两种算法都写出来（V57）", () => {
+  const r = calcPartMonth({ kind: "part_month", start_date: "2026-10-01", end_date: "2026-10-20", avg_monthly_wage_yuan: 12_000 });
+  assert.equal(r.paid_days, 14);
+  assert.equal(r.compensation_yuan, 7_724.14);
+  assert.equal(r.other_method_yuan, 7_586.21);
+  assert.equal(calcPartMonth({ kind: "part_month", start_date: "2026-10-01", end_date: "2026-10-20", avg_monthly_wage_yuan: 12_000, unpaid_days: 3 }).compensation_yuan, 6_068.97);
+  assert.throws(() => calcPartMonth({ kind: "part_month", start_date: "2026-09-28", end_date: "2026-10-20", avg_monthly_wage_yuan: 12_000 }), /同一个月/);
+});
+
+test("未休年休假工资最后取整一次，与加班费同一算法：12,000 ÷ 21.75 × 6 × 2 = 6,620.69（V57）", () => {
+  const r = calcAnnualLeave({ kind: "annual_leave", start_date: "2024-03-04", end_date: "2026-10-20", avg_monthly_wage_yuan: 12_000, unused_days: 6 });
+  assert.equal(r.compensation_yuan, 6_620.69);
+  assert.match(r.steps.join("\n"), /12000 ÷ 21\.75 × 6 天/);
+});

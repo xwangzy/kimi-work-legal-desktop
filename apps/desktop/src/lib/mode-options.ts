@@ -10,15 +10,19 @@ export interface ModeOption {
   mode: RunMode;
   planFirst: boolean;
   label: string;
+  /** 输入框按钮上的短名 */
+  short: string;
   hint: string;
+  /** 原厂图标集里的名字 */
+  icon: string;
 }
 export function modeOptions(allowed: readonly RunMode[]): ModeOption[] {
   const all: ModeOption[] = [
-    { key: "plan", mode: "default", planFirst: true, label: "先给我看计划（推荐）", hint: "先列出要做的步骤，你确认后再开始；要联网或用到当事人信息时先问你" },
-    { key: "direct", mode: "default", planFirst: false, label: "直接做", hint: MODE_HINTS.default },
-    { key: "manual", mode: "manual", planFirst: true, label: MODE_LABELS.manual, hint: MODE_HINTS.manual },
-    { key: "auto", mode: "auto", planFirst: false, label: MODE_LABELS.auto, hint: MODE_HINTS.auto },
-    { key: "chat", mode: "chat", planFirst: false, label: MODE_LABELS.chat, hint: MODE_HINTS.chat },
+    { key: "plan", mode: "default", planFirst: true, label: "先给我看计划（推荐）", short: "先看计划", icon: "check-list", hint: "先列出要做的步骤，你确认后再开始；要联网或用到当事人信息时先问你" },
+    { key: "direct", mode: "default", planFirst: false, label: "直接做", short: "直接做", icon: "bolt", hint: MODE_HINTS.default },
+    { key: "manual", mode: "manual", planFirst: true, label: MODE_LABELS.manual, short: MODE_LABELS.manual, icon: "hand", hint: MODE_HINTS.manual },
+    { key: "auto", mode: "auto", planFirst: false, label: MODE_LABELS.auto, short: MODE_LABELS.auto, icon: "sparkles", hint: MODE_HINTS.auto },
+    { key: "chat", mode: "chat", planFirst: false, label: MODE_LABELS.chat, short: MODE_LABELS.chat, icon: "message", hint: MODE_HINTS.chat },
   ];
   return all.filter((o) => allowed.includes(o.mode));
 }
@@ -32,6 +36,10 @@ export function modeSheetText(v: { mode: RunMode; planFirst: boolean }): string 
   const o = modeOptions(["chat", "manual", "default", "auto"]).find((x) => isOn(x, v));
   const hint = (o?.hint ?? "").split(/[；;。]/)[0]?.trim();
   return hint ? `${modeChipLabel(v)}：${hint}` : modeChipLabel(v);
+}
+/** 当前选择落在哪一档。 */
+export function modeKey(v: { mode: RunMode; planFirst: boolean }): ModeOption["key"] {
+  return v.mode === "default" ? (v.planFirst ? "plan" : "direct") : v.mode;
 }
 export const isOn = (o: ModeOption, v: { mode: RunMode; planFirst: boolean }) => o.mode === v.mode && (o.mode !== "default" || o.planFirst === v.planFirst);
 

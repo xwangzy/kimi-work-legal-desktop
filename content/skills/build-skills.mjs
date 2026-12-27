@@ -5,7 +5,8 @@
  * 产物：content/skills/dist/trusted/{AGENTS.md, skills/<id>/...} + dist/skills.manifest.json
  *   （逐文件 sha256；content_sha256 = 规范化文件清单的 sha256；Ed25519 签名，复用法规库同一把内容签名密钥）。
  * 构建检查：name 与目录名一致且为小写连字符；description 不超过 250 字（Kimi Code 列表截断长度）；
- *   kwl.tools_required 必须是对 Agent 开放的法律工具（LEGAL_MCP_TOOLS）——声明了 Agent 调不到的工具即构建失败。
+ *   kwl.tools_required 必须是对 Agent 开放的法律工具（LEGAL_MCP_TOOLS）——声明了 Agent 调不到的工具即构建失败；
+ *   正文里写死的法条逐处对照法规库现行条文（check-law-refs.mjs，V57 D-701）。
  * 用法：npm run build:skills
  */
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -15,6 +16,7 @@ import { releaseContentSigningKey } from "../../scripts/lib/dev-content-keys.mjs
 import { sha256B64, signBytes } from "@zr-legal/keys";
 import { signerKeyId } from "@zr-legal/lawdb";
 import { LEGAL_MCP_TOOLS } from "@zr-legal/domain";
+import { checkLawRefs } from "./check-law-refs.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");
@@ -29,7 +31,43 @@ const PROFILES = ["draft", "revise", "map", "research"];
 const NEEDS = ["materials", "facts", "opponent_claims", "risk_cards"];
 const WRITES = ["instructions", "authorities", "reasons", "facts"];
 
-/** 读 frontmatter 中需要校验的字段（只认本仓库 SKILL.md 的写法：顶层键、`>-` 折叠块、kwl 下一层的行内数组）。 */
+/**
+ * 一句话入口的元数据（V56 D-492）：例句与入口、数据源、通路只写在方法文件头，内核与界面都从签名清单取。
+ * 数据源什么时候能用由内核按开通情况、保密级别判断，这里只声明“这个方法会用到什么”。
+ */
+const SOURCE_IDS = ["lawdb", "company", "case", "law", "citation"];
+const SOURCE_WHEN = ["always", "counterparty_org", "optional"];
+const SOURCE_PURPOSES = ["due_diligence", "legal_research", "litigation", "contract_review"];
+const CHANNELS = ["matter"];
+/** 用到某个外部库，正文里必须真有能查它的工具。 */
+const SOURCE_TOOLS = { lawdb: ["law.search", "law.get_article"], company: ["research.start"], case: ["research.start", "prodb.query"], law: ["research.start", "prodb.query"], citation: ["prodb.query"] };
+
+/** `- { id: x, say: [a, b] }` 这一种写法：一层花括号，值可以是一层方括号。 */
+function inlineMap(line, file) {
+  const body = /^\s*-\s*\{(.*)\}\s*$/.exec(line)?.[1];
+  if (body === undefined) throw new Error(`${file}：清单项须写成 - { 键: 值 }：${line.trim().slice(0, 60)}`);
+  const parts = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of body) {
+    if (ch === "[") depth++;
+    if (ch === "]") depth--;
+    if (ch === "," && depth === 0) {
+      parts.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  parts.push(cur);
+  const out = {};
+  for (const p of parts) {
+    const m = /^\s*([a-z_]+):\s*(.*?)\s*$/.exec(p);
+    if (!m) throw new Error(`${file}：清单项写法不对：${p.trim().slice(0, 60)}`);
+    out[m[1]] = m[2].startsWith("[") ? m[2].slice(1, -1).split(",").map((x) => x.trim()).filter(Boolean) : m[2];
+  }
+  return out;
+}
+
+/** 读 frontmatter 中需要校验的字段（只认本仓库 SKILL.md 的写法：顶层键、`>-` 折叠块、kwl 下一层的行内数组与 `- { … }` 清单）。 */
 function frontmatter(text, file) {
   const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
   if (!m) throw new Error(`${file}：缺少 frontmatter`);
@@ -47,7 +85,11 @@ function frontmatter(text, file) {
       continue;
     }
     const sub = /^\s{2}([a-z_]+):\s*(.*)$/.exec(lines[i]);
-    if (sub) out.kwl[sub[1]] = sub[2].startsWith("[") ? sub[2].replace(/^\[|\]$/g, "").split(",").map((s) => s.trim()).filter(Boolean) : sub[2];
+    if (sub && sub[2] === "" && /^\s{4}-\s/.test(lines[i + 1] ?? "")) {
+      const items = [];
+      while (/^\s{4}-\s/.test(lines[i + 1] ?? "")) items.push(inlineMap(lines[++i], file));
+      out.kwl[sub[1]] = items;
+    } else if (sub) out.kwl[sub[1]] = sub[2].startsWith("[") ? sub[2].replace(/^\[|\]$/g, "").split(",").map((s) => s.trim()).filter(Boolean) : sub[2];
   }
   return out;
 }
@@ -60,6 +102,7 @@ cpSync(join(here, "AGENTS.md"), join(trusted, "AGENTS.md"));
 // 第三方许可（v9.4 评审 S1 §3：融合上游 MIT 方法骨架须随分发保留版权与许可声明），一并签名
 if (existsSync(join(here, "THIRD_PARTY_LICENSES"))) cpSync(join(here, "THIRD_PARTY_LICENSES"), join(trusted, "THIRD_PARTY_LICENSES"), { recursive: true });
 const skills = [];
+const entryIds = new Map();
 for (const id of ids) {
   const file = join(here, id, "SKILL.md");
   // 换行归一：Windows 检出可能带 CRLF（autocrlf），frontmatter 与标题解析只按 LF 写
@@ -98,8 +141,34 @@ for (const id of ids) {
   if (!["original", "adapted"].includes(fm.kwl.origin) || !fm.kwl.license) oops("origin（original / adapted）与 license 必填");
   if (/upstream:|research:R/.test(list("source_lineage").join(" ")) !== (fm.kwl.origin === "adapted")) oops("origin 与 source_lineage 对不上：吸收了外部来源的写 adapted");
   if (fm.kwl.origin === "adapted" && !fm.kwl.license.includes("THIRD_PARTY_LICENSES")) oops("改编自外部来源的，license 须指向 THIRD_PARTY_LICENSES");
+  // V56 D-492 一句话入口
+  const intents = list("intents");
+  if (intents.length === 0) oops("intents 必填：至少一个入口（编号、名称、适用说明、例句）");
+  for (const e of intents) {
+    if (!/^[a-z][a-z0-9-]{1,47}$/.test(e.id ?? "") || !e.title || !e.covers || !Array.isArray(e.say) || e.say.length < 2) oops(`intents 里的 ${e.id ?? "（缺编号）"} 须有 id、title、covers 与至少两句 say`);
+    for (const k of Object.keys(e)) if (!["id", "title", "covers", "inhouse", "gives", "say"].includes(k)) oops(`intents 里不认识的键 ${k}`);
+    for (const g of e.gives ?? []) if (!(fm.kwl.outputs ?? []).includes(g)) oops(`入口 ${e.id} 的 gives 里有 outputs 没有的“${g}”`);
+    if (intents.length > 1 && !e.gives && (fm.kwl.outputs ?? []).length > 1) oops(`有多个入口时，入口 ${e.id} 须写 gives：选它会得到哪几份`);
+    for (const x of [e.id, e.inhouse].filter(Boolean)) {
+      if (entryIds.has(x)) oops(`入口编号 ${x} 与 ${entryIds.get(x)} 重复`);
+      entryIds.set(x, id);
+    }
+  }
+  if (fm.kwl.data_sources === undefined) oops("data_sources 必填：不用任何库的写 []");
+  const allTools = [...req, ...(fm.kwl.tools_optional ?? [])];
+  for (const d of list("data_sources")) {
+    if (!SOURCE_IDS.includes(d.id) || !SOURCE_WHEN.includes(d.when)) oops(`data_sources 里的 ${JSON.stringify(d)} 没有登记`);
+    if (d.id !== "lawdb" && d.id !== "citation" && !SOURCE_PURPOSES.includes(d.purpose)) oops(`数据源 ${d.id} 须写明用途（${SOURCE_PURPOSES.join("、")}）`);
+    if (!SOURCE_TOOLS[d.id].some((t) => allTools.includes(t))) oops(`声明了数据源 ${d.id}，但工具里没有 ${SOURCE_TOOLS[d.id].join(" 或 ")}`);
+  }
+  if (allTools.some((t) => SOURCE_TOOLS.lawdb.includes(t)) !== list("data_sources").some((d) => d.id === "lawdb")) oops("用了法规库工具须声明数据源 lawdb，反之亦然");
+  // 签发前请律师看的几条（V56）：写给律师的话，三到五条，每条不超过 40 字，不写工具名
+  const checks = list("checks");
+  if (checks.length < 3 || checks.length > 5) oops("checks 必填：签发前请律师看的三到五条");
+  for (const c of checks) if ([...c].length > 40 || /[a-z_]{3,}/.test(c)) oops(`checks 里的“${c}”过长或带了工具名`);
+  if (!CHANNELS.includes(fm.kwl.channel)) oops(`channel 须是 ${CHANNELS.join("、")}`);
   const outputs = Array.isArray(fm.kwl.outputs) ? fm.kwl.outputs.map(String).slice(0, 12) : [];
-  skills.push({ id, version: fm.kwl.version ?? "0.0.0", tier: fm.kwl.tier ?? "beta", lines: fm.kwl.lines ?? [], tools_required: req, ...(fm.kwl.requires_outline === "true" ? { requires_outline: true } : {}), ...(primary ? { primary_output: primary } : {}), ...(outputs.length > 0 ? { outputs } : {}), profile: fm.kwl.profile, not_for: list("not_for"), ...Object.fromEntries(["needs", "writes", "next"].filter((k) => list(k).length > 0).map((k) => [k, list(k)])), origin: fm.kwl.origin, license: fm.kwl.license, title: (/^# (.+)$/m.exec(text) ?? [])[1] ?? id, description: fm.description });
+  skills.push({ id, version: fm.kwl.version ?? "0.0.0", tier: fm.kwl.tier ?? "beta", lines: fm.kwl.lines ?? [], tools_required: req, ...(fm.kwl.requires_outline === "true" ? { requires_outline: true } : {}), ...(primary ? { primary_output: primary } : {}), ...(outputs.length > 0 ? { outputs } : {}), profile: fm.kwl.profile, not_for: list("not_for"), intents, data_sources: list("data_sources"), channel: fm.kwl.channel, ...Object.fromEntries(["needs", "writes", "next"].filter((k) => list(k).length > 0).map((k) => [k, list(k)])), origin: fm.kwl.origin, license: fm.kwl.license, title: (/^# (.+)$/m.exec(text) ?? [])[1] ?? id, description: fm.description });
 }
 
 function list(dir) {
@@ -111,6 +180,11 @@ function list(dir) {
   }
   return out;
 }
+const lawProblems = checkLawRefs(
+  list(trusted).filter((p) => p.endsWith(".md")).map((p) => ({ path: relative(trusted, p).split("\\").join("/"), text: readFileSync(p, "utf8").replace(/\r\n/g, "\n") })),
+  JSON.parse(readFileSync(join(here, "law-refs.json"), "utf8")),
+);
+if (lawProblems.length > 0) throw new Error(`方法正文里的法条有 ${lawProblems.length} 处要改：\n${lawProblems.join("\n")}`);
 const files = list(trusted)
   .map((p) => ({ path: relative(trusted, p).split("\\").join("/"), sha256: sha256B64(new Uint8Array(readFileSync(p))) }))
   .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -125,6 +199,8 @@ const manifest = {
   content_sha256: contentSha256,
   signature: signBytes(key.privateKeyPem, new TextEncoder().encode(contentSha256)),
   signer_key_id: signerKeyId(key.publicKeyPem),
+  // content_sha256 只覆盖文件；方法元数据（入口、数据源）单独签一次，内核据此决定能不能照用
+  skills_signature: signBytes(key.privateKeyPem, new TextEncoder().encode(`kwl-skills-meta:${contentSha256}:${sha256B64(new TextEncoder().encode(JSON.stringify(skills)))}`)),
 };
 writeFileSync(join(dist, "skills.manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
 console.log(`[build:skills] ${skills.length} 个方法模板、${files.length} 个文件 → ${dist}（签名者 ${manifest.signer_key_id}）`);

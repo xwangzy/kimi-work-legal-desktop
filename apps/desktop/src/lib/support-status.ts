@@ -61,7 +61,7 @@ export function supportChecks(o: { caps: Capabilities | null; gate: any; diag: C
   out.push({
     key: "ai",
     name: "AI 起草、审查与问答",
-    desc: "发给 AI 的内容都有记录可查",
+    desc: "每次任务发出的时间、字数和文字都有记录可查",
     probed: true,
     ...ai,
     ...(ai.tone === "bad" || ai.tone === "warn" ? { fix: !gate ? "这台电脑还没开通联网：请重新登录账号，或联系所内 IT。" : FIX_NET } : {}),

@@ -99,11 +99,13 @@ export interface ControlPlaneClientDeps {
    * 取至多 200 条待发的，POST /v1/devices/activity（与登记同一设备签名通道），按答复逐条标已发送或丢弃。没有 = 不发（所内节点、开发形态）。
    */
   activity?: ActivityOutboxPort | null;
+  /** V57 共性问题反馈（services/improve-feedback.ts）：同步的最后一步。没开的、云端还不支持的，什么都不发。 */
+  improve?: { sync(call: (method: string, path: string, body?: unknown) => Promise<CallResult>): Promise<string> } | null;
 }
 
-/** 同步是否成功：各步都成功；使用统计（activity）这一步不计入——云端还不支持、断网时事件留在发件箱，下次再发（第 75 批）。 */
+/** 同步是否成功：各步都成功；使用统计（activity）与共性问题反馈（improve）不计入——云端还不支持、断网时事件留在发件箱，下次再发（第 75 批）。 */
 function syncStepsOk(steps: Record<string, string>): boolean {
-  return Object.entries(steps).every(([k, v]) => k === "activity" || v === "ok" || v === "accepted" || v === "unchanged" || v === "valid" || v.startsWith("pushed:") || v.startsWith("sent:"));
+  return Object.entries(steps).every(([k, v]) => k === "activity" || k === "improve" || v === "ok" || v === "accepted" || v === "unchanged" || v === "valid" || v.startsWith("pushed:") || v.startsWith("sent:"));
 }
 
 /** 北京时间下一个自然日的 0 点（毫秒）：云端不支持使用统计（404）时到这之前不再试。 */
@@ -621,6 +623,7 @@ export class ControlPlaneClient {
       await step("summaries", async () => `pushed:${await this.pushSummaries()}`);
       // 第 75 批（V49）：使用统计（登记成功之后；放在最后，不拖慢席位令牌与文档）。没有发件箱的形态（所内节点、开发形态）不加这一步
       if (this.d.activity) await step("activity", () => this.sendActivity());
+      if (this.d.improve) await step("improve", () => this.d.improve!.sync((m, p, b) => this.call(m, p, b)));
     }
     // 停用与移出在哪一步露出来不一定（电脑还没吊销时登记照样成功、取许可与席位才被拒），所以放在最后看：被拒过就问，平时每小时问一次
     const refused = steps.register !== "ok" || [steps.license, steps.seat].some((x) => x === "account_disabled" || x === "device_revoked" || x === "member_revoked");

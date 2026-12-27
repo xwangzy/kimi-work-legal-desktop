@@ -2,12 +2,15 @@
  * 分析台 · 证据与质证（V55 04 §3.4“证据”）：每份材料一行——谁提交的、要证明什么、证据属性；对方提交的逐份写真实性、合法性、关联性、证明目的四项意见。
  * AI 读材料时填的标“AI 列的”，保存过就是律师自己的。没有“四项都认可”这样的一次全选。
  */
+import { Caret } from "./Icons.tsx";
 import { aiStopped } from "../lib/ai-block.ts";
 import { useEffect, useRef, useState } from "react";
+import { api } from "../api.ts";
 import { analysis, type Cross, type CrossChoice, type EvidenceRow, type Party } from "../api-analysis.ts";
-import { ATTR_LABEL, CROSS_KEYS, CROSS_LABEL, crossLine, inFilter, needsCross, PARTY_LABEL, purposeText, type EvidenceFilter } from "../lib/analysis-page.ts";
+import { ATTR_LABEL, CROSS_KEYS, CROSS_LABEL, crossLine, inFilter, needsCross, PARTY_LABEL, purposeText, sideGuess, type EvidenceFilter } from "../lib/analysis-page.ts";
 import { notifyDataChanged } from "../lib/events.ts";
 import type { Desk } from "./AnalysisDesk.tsx";
+import { FilterChips } from "./FilterChips.tsx";
 import { Select } from "./Select.tsx";
 
 const FILTERS: readonly [EvidenceFilter, string][] = [["all", "全部"], ["theirs", "对方的"], ["ours", "我方的"], ["unset", "没定或其他"]];
@@ -24,6 +27,21 @@ export function EvidencePanel({ desk, sub }: { desk: Desk; sub: string | null })
   }, [sub]);
   const rows = view.evidence.filter((e) => inFilter(e, filter));
   const cross = view.evidence.filter(needsCross);
+  const guess = locked ? null : sideGuess(view.evidence);
+  const [why, setWhy] = useState(false);
+  const applyGuess = async (): Promise<void> => {
+    if (!guess) return;
+    setMaking(true);
+    try {
+      for (const x of guess.ids) await api.setMaterialRole(x.id, x.role);
+      desk.setNote(`${guess.ids.length} 份材料已按建议标上，标错的在“材料”里改。`);
+    } catch (e) {
+      desk.setNote(`没有全部标上：${(e as Error).message}`);
+    } finally {
+      setMaking(false);
+      notifyDataChanged();
+    }
+  };
   const sheet = (): void => {
     setMaking(true);
     analysis
@@ -39,14 +57,7 @@ export function EvidencePanel({ desk, sub }: { desk: Desk; sub: string | null })
   return (
     <section className="cw" aria-label="证据与质证">
       <div className="facts-head">
-        <div className="facts-tabs" role="radiogroup" aria-label="谁提交的">
-          {FILTERS.map(([k, l]) => (
-            <button key={k} type="button" role="radio" aria-checked={filter === k} className={`facts-tab${filter === k ? " on" : ""}`} onClick={() => setFilter(k)}>
-              {l}
-              <span className="facts-tab-n">{view.evidence.filter((e) => inFilter(e, k)).length}</span>
-            </button>
-          ))}
-        </div>
+        <FilterChips label="谁提交的" items={FILTERS.map(([k, l]) => ({ key: k, label: l, n: view.evidence.filter((e) => inFilter(e, k)).length }))} value={filter} onChange={setFilter} />
         {!locked && (
           <button type="button" className="btn-ghost btn-sm" disabled={cross.length === 0 || busy || making} title={cross.length === 0 ? "先把对方提交的证据勾上“要质证”" : undefined} onClick={sheet}>
             导出质证意见表
@@ -56,6 +67,28 @@ export function EvidencePanel({ desk, sub }: { desk: Desk; sub: string | null })
       <p className="facts-note muted">
         {cross.length > 0 ? `要质证的 ${cross.length} 份${view.cross_gaps.length > 0 ? `，还有 ${view.cross_gaps.length} 份没写全四项意见` : "，四项意见都写全了"}。` : locked ? "还没有标成要质证的证据。" : view.evidence.every((e) => e.party === "unset") ? "先标每份是谁提交的：在这里逐份展开选，或在“材料”里标我方、对方，会带过来。" : "对方提交的证据，展开后勾上“要质证”，逐份写四项意见。"}认可真实性不等于认可它要证明的事。
       </p>
+      {guess && (
+        <div className="cw-sugg">
+          <p>
+            还没定是谁提交的里面，{guess.text}（按文件名和开头几行看的）。
+            <button type="button" className="btn-primary btn-sm" disabled={busy || making} onClick={() => void applyGuess()}>
+              都按建议标上
+            </button>
+            <button type="button" className="btn-link" aria-expanded={why} onClick={() => setWhy((x) => !x)}>
+              {why ? "收起" : "逐份看"}
+            </button>
+          </p>
+          {why && (
+            <ul className="an-guess">
+              {guess.ids.map((x) => (
+                <li key={x.id}>
+                  {x.role === "ours" ? "我方" : x.role === "theirs" ? "对方" : "内部"} · {x.filename}<span className="muted">（{x.why}）</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       {rows.length === 0 && <p className="facts-empty muted">这里没有材料。</p>}
       <ul className="cw-list">
         {rows.map((e) => (
@@ -91,7 +124,7 @@ function Row({ e, desk, open, onToggle }: { e: EvidenceRow; desk: Desk; open: bo
             {e.listed && e.party === "ours" && <span>列入我方证据目录</span>}
             {attrs.length > 0 && <span>{attrs.join(" · ")}</span>}
             {e.form && <span className="cw-need">{e.form}</span>}
-            {reading ? <span>AI 正在读…</span> : failed ? <span className="cw-need">没读成：{failed}</span> : noText ? <span>没有可读的文字，AI 读不了</span> : !e.digest && <span>AI 还没读</span>}
+            {reading ? <span>AI 正在读…</span> : failed ? <span className="cw-need">没读成：{failed}</span> : noText ? <span>没有可读的文字，AI 读不了</span> : !e.digest && <span>{(view.facts_from?.[id] ?? 0) > 0 ? `已从中列出 ${view.facts_from![id]} 条事实，还没有摘要` : "AI 还没读"}</span>}
             {e.digest?.partial && <span className="cw-need">材料太长，AI 只读了前面一部分</span>}
           </p>
         </div>
@@ -158,7 +191,7 @@ function Detail({ e, desk, onDone }: { e: EvidenceRow; desk: Desk; onDone: () =>
           ))}
           {g.points.length > 5 && (
             <button type="button" className="btn-link" onClick={() => setAllPts((v) => !v)}>
-              {allPts ? "收起 ▴" : `还有 ${g.points.length - 5} 条 ▾`}
+              {allPts ? "收起" : `还有 ${g.points.length - 5} 条`}<Caret open={allPts} />
             </button>
           )}
           {g.unclear.length > 0 && <p className="cw-need">看不清或前后不一致：{g.unclear.join("；")}</p>}

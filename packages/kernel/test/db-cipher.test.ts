@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -56,4 +56,39 @@ test("页级加密：密文落盘、同 key 重开、错 key 报错", { timeout:
     () => createKernel({ dataDir: dir, firmSlug: "cipher-firm", userSlug: "lawyer", env: { ...process.env, ZR_MODEL_PROVIDER: "mock", ZR_DB_KEY: "wrong-key" } }),
     /not a database|加密|密钥|cipher/i,
   );
+});
+
+test("排序放不下也不把正文写到临时文件里（临时文件不加密）", { skip: process.platform === "win32" ? "看打开着的文件用 /dev/fd，Windows 没有" : false }, async () => {
+  const { KernelDb } = await import("../src/db.ts");
+  const dir = mkdtempSync(join(tmpdir(), "kwl-cipher-tmp-"));
+  const raw = (new KernelDb(join(dir, "t.db"), { key: "db-cipher-test-key-2026" }) as any).db;
+  raw.exec("CREATE TABLE n(id INTEGER PRIMARY KEY, at TEXT, body TEXT)");
+  const put = raw.prepare("INSERT INTO n(at, body) VALUES (?, ?)");
+  // 缓存约 16 MB，数据要比它大得多才会排到文件里
+  raw.transaction(() => { for (let i = 0; i < 12_000; i++) put.run(String((i * 7919) % 12_007), "临时文件里的案情标记 ".repeat(100)); })();
+  /** 排到一半，看本进程打开着的文件里有没有读得到的正文。 */
+  const leaked = (): boolean => {
+    const rows = raw.prepare("SELECT * FROM n ORDER BY at DESC").iterate();
+    rows.next();
+    const hit = readdirSync("/dev/fd").some((n) => {
+      const buf = Buffer.alloc(1 << 16);
+      let fd = -1;
+      try {
+        if (!fstatSync(Number(n)).isFile()) return false;
+        fd = openSync(`/dev/fd/${n}`, "r");
+        return readSync(fd, buf, 0, buf.length, 0) > 0 && buf.includes("临时文件里的案情标记");
+      } catch {
+        return false;
+      } finally {
+        if (fd >= 0) closeSync(fd);
+      }
+    });
+    rows.return();
+    return hit;
+  };
+  assert.equal(leaked(), false);
+  // 反向对照：换回写文件，这个查法确实查得出来
+  raw.pragma("temp_store = FILE");
+  assert.equal(leaked(), true);
+  raw.close();
 });

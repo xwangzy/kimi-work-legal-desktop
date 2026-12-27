@@ -7,7 +7,7 @@
 import { DomainError } from "@zr-legal/domain";
 import { projectDocx } from "@zr-legal/docx-engine";
 import type { KernelDb } from "../db.ts";
-import { originalBytes, parseManifest, type ArtRow, type PageDeps } from "./doc-page.ts";
+import { authorsOf, originalBytes, originOfAuthor, parseManifest, type ArtRow, type PageDeps, draftOf, load, pendingChanges } from "./doc-page.ts";
 
 export interface LengthTarget {
   /** 不超过多少字 */
@@ -27,20 +27,31 @@ export function countText(s: string): number {
   return wide + rest;
 }
 
-/** 正文字数；不是 Word 的返回 null。 */
+/** 正文字数。 */
 export function docxLength(bytes: Buffer): number {
   return projectDocx(bytes).blocks.reduce((n, b) => n + countText(b.text), 0);
 }
 
-const cache = new Map<string, number | null>();
-/** 一个成果版本的正文字数（真名形态）。同一版本只数一次；读不出来的返回 null，不编一个数。 */
-export function versionLength(deps: PageDeps, art: ArtRow): number | null {
+interface Counted {
+  chars: number;
+  /** 正文里还没接受或拒绝的修改，按作者各有几处 */
+  by: Record<string, number>;
+}
+const cache = new Map<string, Counted>();
+/** 一个成果版本的正文字数（真名形态）；读不出来的返回 null，不编一个数。 */
+export const versionLength = (deps: PageDeps, art: ArtRow): number | null => counted(deps, art)?.chars ?? null;
+
+/** 同一版本只数一次。 */
+function counted(deps: PageDeps, art: ArtRow): Counted | null {
   if (!/\.docx$/i.test(art.filename)) return null;
   const k = `${art.artifact_version_id}|${art.sha256}`;
   if (cache.has(k)) return cache.get(k)!;
-  let n: number | null = null;
+  let n: Counted;
   try {
-    n = docxLength(originalBytes(deps, art));
+    const { blocks } = projectDocx(originalBytes(deps, art));
+    const by: Record<string, number> = Object.create(null);
+    for (const c of blocks.flatMap((b) => b.changes)) by[c.author] = (by[c.author] ?? 0) + 1;
+    n = { chars: blocks.reduce((t, b) => t + countText(b.text), 0), by };
   } catch {
     return null;
   }
@@ -125,11 +136,39 @@ export function versionLengths(deps: PageDeps, rows: readonly ArtRow[]): Version
   });
 }
 
-/** 任务页、记录里的一份文书：字数、比上一版的差、有没有超过定的篇幅。不是 Word 的不带。 */
-export function artifactLength(deps: PageDeps, artifactVersionId: string): { length?: VersionLength } {
+/** 本人上次看到的那一版（versions 按先后，只看这一版之前的）：自己在界面上存的、打开过的都算；助手替他写出来、他还没打开的不算。 */
+export function lastSeenOf<T extends { artifact_version_id: string; created_by: string; manifest: string | null; matter_id?: string }>(deps: PageDeps, matterId: string, before: readonly T[], userId: string): T | undefined {
+  if (before.length === 0) return undefined;
+  const opened = new Set(deps.db.all<{ v: string }>(`SELECT artifact_version_id AS v FROM artifact_seen WHERE matter_id = ? AND user_id = ?`, [matterId, userId]).map((x) => x.v));
+  return before.findLast((x) => opened.has(x.artifact_version_id) || (x.created_by === userId && !!parseManifest({ manifest: x.manifest }).saved_by));
+}
+
+/**
+ * 任务页、问答栏里的一份文书：字数、有没有超过定的篇幅，和这一轮开始之前的那一版比差多少。不是 Word 的不带。
+ * 一件任务里助手会存好几版（写完、逐处改、复核后再改），只和上一版比说的是最后那一小步，所以跳过同一次任务里存的。
+ * 也不拿本人上次打开的那一版当底：连追三轮、中间没打开过，“这一轮改了什么”会把前两轮的也算进来（V57 第十轮界面评审必改 1，改 D-616）。
+ */
+export function artifactLength(deps: PageDeps, artifactVersionId: string, userId?: string): { length?: VersionLength; since?: { artifact_version_id: string; version: number }; changes?: number } {
   const art = deps.db.get<ArtRow>(`SELECT * FROM artifact_versions WHERE artifact_version_id = ?`, [artifactVersionId]);
-  if (!art || art.status === "superseded" || !/\.docx$/i.test(art.filename)) return {};
+  const sheet = !!art && /\.xlsx$/i.test(art.filename);
+  if (!art || art.status === "superseded" || (!sheet && !/\.docx$/i.test(art.filename))) return {};
+  // 本人自己改的几处不用再点，不算“还没处理”（V57 产品负责人第四轮：律师改了两处存成新版，任务页写“2 处修改还没处理”）
+  const authors = userId ? authorsOf(art, null) : {};
+  // 手头有没存的改动的，按那一份算：他刚在工作台定完八条，这里不能还写“5 处修改还没处理”（产品负责人第五轮）
+  const draft = !sheet && userId ? draftOf(deps, artifactVersionId, userId) : null;
+  const open = sheet ? 0 : draft ? pendingChanges(load(deps, art, userId!), userId!).filter((x) => x.origin !== "self").length : Object.entries(counted(deps, art)?.by ?? {}).reduce((n, [who, k]) => n + (userId && originOfAuthor(who, authors, userId) === "self" ? 0 : k), 0);
+  const changes = open > 0 ? { changes: open } : {};
   const rows = deps.db.all<ArtRow>(`SELECT * FROM artifact_versions WHERE matter_id = ? AND kind = ? AND audience = ? AND lineage IS ? AND status <> 'superseded' AND version <= ? ORDER BY version`, [art.matter_id, art.kind, art.audience, art.lineage, art.version]);
+  const byHand = !!parseManifest(art).saved_by;
+  const earlier = byHand ? [] : rows.filter((r) => r.artifact_version_id !== artifactVersionId && (r.run_id !== art.run_id || !!parseManifest(r).saved_by));
+  const since = earlier.at(-1);
+  // 表格没有篇幅这回事，只要上次看的是哪一版（改了哪几格拿它比）
+  if (sheet) return since ? { since: { artifact_version_id: since.artifact_version_id, version: rows.indexOf(since) + 1 } } : {};
+  if (since) {
+    const [before, now] = [versionLength(deps, since), versionLength(deps, art)];
+    const at = { artifact_version_id: since.artifact_version_id, version: rows.indexOf(since) + 1 };
+    return now === null ? { since: at } : { ...changes, length: { chars: now, delta: before === null ? null : now - before, check: checkLength(targetOfVersion(deps.db, art), now, before) }, since: at };
+  }
   const r = versionLengths(deps, rows).pop();
-  return r && r.chars !== null ? { length: r } : {};
+  return r && r.chars !== null ? { ...changes, length: r } : {};
 }

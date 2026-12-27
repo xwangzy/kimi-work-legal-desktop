@@ -13,8 +13,6 @@ import type { GateUpstreams } from "./types.ts";
 
 export type ProbeUpstream = "control_plane" | "model" | "search" | "dist" | "support" | "notify" | "relay";
 
-export const PROBE_UPSTREAMS: readonly ProbeUpstream[] = ["control_plane", "model", "search", "dist", "support", "notify", "relay"];
-
 /**
  * 检测分类：ok | unreachable | timeout | tls_verify_failed | tls_pin_mismatch | tls_name_mismatch（证书里没有这个 IP/域名）|
  * http_<状态码> | http_redirect（拒绝跟随）| config_invalid（这个安装包的地址或钉住配置本身不合格，detail 写原因码）| not_configured。

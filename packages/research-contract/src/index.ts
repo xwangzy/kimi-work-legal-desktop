@@ -5,7 +5,7 @@
  * - 查询主体只能是**企业或机构**（名称须带组织后缀，或给出 18 位统一社会信用代码）；自然人姓名永不作为查询主体（D-375）；
  * - 企业检查项是固定枚举（与天眼查插件的“核心风险集”对齐，扩展项须律师逐项勾选）；
  * - 法规、案例检索词各 ≤ 5 条、每条 ≤ 120 字、单行、不含网址，闸门另按同一筛查代码复核（不得含当事人自然人姓名）。
- * 检索代理按**固定模板**把请求写成给托管 Agent 的任务（buildResearchTask），请求里的文字只出现在引号内的检索项位置。
+ * 检索代理把请求算成检索计划（buildFetchPlan），由托管沙箱里的固定脚本照着调用官方插件；请求与返回的文字都不经过托管模型。
  *
  * 结果（kwl.research.v1）逐条带来源库、接口名、参数、查询时间、状态与原始文件名；validateResearchResult 校验结构、
  * 核对原始文件确有其文件、并把“无记录”与“调用失败”分开——**“查无记录”永远不写成“无风险”**（D-376）。
@@ -26,29 +26,44 @@ export const SOURCE_LABELS: Readonly<Record<ResearchSource, string>> = Object.fr
   official_web: "官方网站",
 });
 
-/** 企业检查项（天眼查）。core = 缺省核心集（插件规则：企业背景只查基本信息、股东与三项核心风险）。 */
+/**
+ * 企业检查项（天眼查）。core = 缺省核心集（插件规则：企业背景只查基本信息、股东与三项核心风险）。
+ * api 是天眼查接口目录里的原名（V57 逐个在真实接口上核过，写错一个字就报参数错误）；one = 只返回一行、不分页。
+ */
 export const COMPANY_CHECKS = {
-  profile: { label: "企业基本信息（工商登记）", api: "工商信息-企业基本信息", core: true },
-  shareholders: { label: "企业股东", api: "工商信息-企业股东", core: true },
-  litigation: { label: "法律诉讼", api: "司法风险-法律诉讼", core: true },
-  enforcement: { label: "被执行人", api: "司法风险-被执行人", core: true },
-  abnormal: { label: "经营异常", api: "经营风险-经营异常", core: true },
-  key_personnel: { label: "主要人员", api: "工商信息-主要人员", core: false },
-  change_records: { label: "变更记录", api: "工商信息-变更记录", core: false },
-  investments: { label: "对外投资", api: "工商信息-对外投资", core: false },
-  dishonest: { label: "失信被执行人", api: "司法风险-失信人", core: false },
-  consumption_restriction: { label: "限制消费令", api: "司法风险-限制消费令", core: false },
-  court_announcements: { label: "开庭公告", api: "司法风险-开庭公告", core: false },
-  case_filings: { label: "立案信息", api: "司法风险-立案信息", core: false },
-  penalty: { label: "行政处罚", api: "经营风险-行政处罚", core: false },
-  serious_violation: { label: "严重违法", api: "经营风险-严重违法", core: false },
-  tax_arrears: { label: "欠税公告", api: "经营风险-欠税公告", core: false },
-  equity_pledge: { label: "股权出质", api: "经营风险-股权出质", core: false },
-  chattel_mortgage: { label: "动产抵押", api: "经营风险-动产抵押", core: false },
-  trademarks: { label: "商标", api: "知识产权-商标信息", core: false },
-  patents: { label: "专利", api: "知识产权-专利信息", core: false },
-  licenses: { label: "行政许可", api: "经营状况-行政许可", core: false },
-} as const;
+  profile: { label: "企业基本信息（工商登记）", api: "工商信息-企业基本信息", kind: "company", core: true, one: true },
+  shareholders: { label: "企业股东", api: "工商信息-企业股东", kind: "shareholder", core: true },
+  litigation: { label: "法律诉讼", api: "司法风险-法律诉讼", kind: "litigation", core: true },
+  enforcement: { label: "被执行人", api: "司法风险-被执行人", kind: "enforcement", core: true },
+  abnormal: { label: "经营异常", api: "经营风险-经营异常", kind: "abnormal", core: true },
+  key_personnel: { label: "主要人员", api: "工商信息-主要人员", kind: "personnel", core: false },
+  change_records: { label: "变更记录", api: "工商信息-变更记录", kind: "change", core: false },
+  investments: { label: "对外投资", api: "工商信息-对外投资", kind: "investment", core: false },
+  branches: { label: "分支机构", api: "工商信息-分支机构", kind: "investment", core: false },
+  actual_controller: { label: "疑似实际控制人", api: "关系发现-疑似实际控制人", kind: "shareholder", core: false, one: true },
+  beneficial_owner: { label: "最终受益人", api: "关系发现-最终受益人", kind: "shareholder", core: false },
+  dishonest: { label: "失信被执行人", api: "司法风险-失信人", kind: "dishonest", core: false },
+  consumption_restriction: { label: "限制消费令", api: "司法风险-限制消费令", kind: "restriction", core: false },
+  final_cases: { label: "终本案件（执行不到位）", api: "司法风险-终本案件", kind: "enforcement", core: false },
+  equity_freeze: { label: "股权冻结（司法协助）", api: "司法风险-司法协助", kind: "enforcement", core: false },
+  bankruptcy: { label: "破产案件", api: "司法风险-破产重整", kind: "litigation", core: false },
+  court_announcements: { label: "开庭公告", api: "司法风险-开庭公告", kind: "announcement", core: false },
+  case_filings: { label: "立案信息", api: "司法风险-立案信息", kind: "filing", core: false },
+  penalty: { label: "行政处罚", api: "经营风险-行政处罚", kind: "penalty", core: false },
+  serious_violation: { label: "严重违法", api: "经营风险-严重违法", kind: "violation", core: false },
+  tax_arrears: { label: "欠税公告", api: "经营风险-欠税公告", kind: "tax", core: false },
+  tax_violation: { label: "税收违法", api: "经营风险-税收违法", kind: "tax", core: false },
+  equity_pledge: { label: "股权出质", api: "经营风险-股权出质", kind: "pledge", core: false },
+  chattel_mortgage: { label: "动产抵押", api: "经营风险-动产抵押", kind: "mortgage", core: false },
+  land_mortgage: { label: "土地抵押", api: "经营风险-土地抵押", kind: "mortgage", core: false },
+  trademarks: { label: "商标", api: "知识产权-企业商标信息", kind: "ip", core: false },
+  patents: { label: "专利", api: "知识产权-企业专利信息", kind: "ip", core: false },
+  software: { label: "软件著作权", api: "知识产权-软件著作权", kind: "ip", core: false },
+  licenses: { label: "行政许可", api: "经营信息-行政许可", kind: "license", core: false },
+  past_enforcement: { label: "历史被执行人", api: "司法风险-历史被执行人", kind: "enforcement", core: false },
+  past_abnormal: { label: "历史经营异常", api: "经营风险-历史经营异常", kind: "abnormal", core: false },
+  past_shareholders: { label: "历史股东", api: "工商信息-历史股东信息", kind: "shareholder", core: false },
+} as const satisfies Record<string, { label: string; api: string; kind: string; core: boolean; one?: boolean }>;
 export type CompanyCheck = keyof typeof COMPANY_CHECKS;
 export const COMPANY_CHECK_IDS = Object.keys(COMPANY_CHECKS) as CompanyCheck[];
 export const CORE_COMPANY_CHECKS = COMPANY_CHECK_IDS.filter((k) => COMPANY_CHECKS[k].core);
@@ -76,13 +91,17 @@ export interface ResearchRequestV1 {
   checks: CompanyCheck[];
   law_queries: string[];
   case_queries: string[];
+  /** 按法名、条号取条文原文（V57 D-691）；as_of 有值时取那一天适用的版本。 */
+  articles?: { law: string; article: string }[];
+  /** 按案号查这件案子在不在库、取裁判理由与结果（V57 D-691）。 */
+  case_numbers?: string[];
   /** 法规适用时点（YYYY-MM-DD；缺省 = 现行）。 */
   as_of?: string;
   /** 本次允许使用的数据源（缺省 tianyancha + yuandian_law）。 */
   sources?: ResearchSource[];
 }
 
-export const RESEARCH_LIMITS = Object.freeze({ subjects: 3, lawQueries: 5, caseQueries: 5, queryChars: 120, nameChars: 60 });
+export const RESEARCH_LIMITS = Object.freeze({ subjects: 3, lawQueries: 5, caseQueries: 5, articles: 20, caseNumbers: 10, queryChars: 120, nameChars: 60 });
 
 /** 组织后缀：名称以这些结尾才算企业或机构（自然人姓名不可能满足）。 */
 const ORG_SUFFIX_RE =
@@ -101,8 +120,42 @@ export function isCreditCode(code: string): boolean {
   return CREDIT_CODE_RE.test(code);
 }
 
+const CN = "零一二三四五六七八九";
+/** 1～9999 → 中文数字（条号用）。 */
+export function chineseNumber(n: number): string {
+  if (!Number.isInteger(n) || n < 1 || n > 9999) return "";
+  let out = "";
+  let gap = false;
+  for (const [unit, name] of [[1000, "千"], [100, "百"], [10, "十"], [1, ""]] as const) {
+    const d = Math.floor(n / unit) % 10;
+    if (d === 0) gap = out !== "";
+    else {
+      out += `${gap ? "零" : ""}${d === 1 && unit === 10 && out === "" ? "" : CN[d]}${name}`;
+      gap = false;
+    }
+  }
+  return out;
+}
+
+/** 条号归一：“585”“第585条”“第五百八十五条第二款”都成“第五百八十五条”（数据库按条取）；认不出返回 null。 */
+export function normalizeArticle(x: string): string | null {
+  const t = x.replace(/\s/g, "");
+  const m = /^第?([0-9]{1,4}|[零〇一二两三四五六七八九十百千]{1,9})条?(之[一二三四五六七八九十])?(?:第[^条]{1,20})?$/.exec(t);
+  if (!m) return null;
+  const n = /^\d/.test(m[1]!) ? chineseNumber(Number(m[1])) : m[1]!.replace(/〇/g, "零");
+  return n ? `第${n}条${m[2] ?? ""}` : null;
+}
+
+/** 案号归一：括号写成全角、去空格；不像案号返回 null。 */
+export function normalizeCaseNumber(x: string): string | null {
+  const t = x.replace(/\s/g, "").replace(/[(〔\[]/g, "（").replace(/[)〕\]]/g, "）");
+  return /^（(19|20)\d{2}）[\u4e00-\u9fa5A-Za-z0-9]{2,30}号(之[一二三四五六七八九十]+)?$/.test(t) ? t : null;
+}
+
 export type ResearchRequestCheck = { ok: true; request: ResearchRequestV1 } | { ok: false; reason: string; message: string };
 
+/** 检索词里的引号去掉再查：律师照抄“背靠背”这类说法时带着引号，原来整条被退回来让他自己删（V57 产品负责人第四轮）。引号对检索没有作用。 */
+const unquoted = (xs: unknown): unknown => (Array.isArray(xs) ? xs.map((x) => (typeof x === "string" ? x.replace(/["“”„‟＂「」『』]/g, " ").replace(/ +/g, " ").trim() : x)) : xs);
 /**
  * 工具参数 → 请求（第 77 批真实联调）：research.start 的参数没有版本号、缺省的数组可省略；内核执行与确认卡都经这里，
  * 两处同一口径（否则合格请求在卡片上被显示成“不合格”）。不认识的字段原样带上，由 validateResearchRequest 拒绝。
@@ -122,9 +175,31 @@ export function requestFromToolArgs(p: unknown, mapName: (name: string) => strin
     v: 1,
     subjects,
     checks: o.checks ?? [],
-    law_queries: o.law_queries ?? [],
-    case_queries: o.case_queries ?? [],
+    law_queries: unquoted(o.law_queries ?? []),
+    case_queries: unquoted(o.case_queries ?? []),
   };
+}
+
+/**
+ * 只取法条原文的查询（V57 D-694）：参数里只有法名和条号，没有企业、检索词、案号，也就带不出案情——律师可以选“本次任务都允许”。
+ * 法名须像法规名称、条号须是“第几条”，夹带别的字一律不算；这里判不准的按逐次确认。
+ */
+export function articleLookupOnly(p: unknown): boolean {
+  const o = (p && typeof p === "object" ? p : {}) as Record<string, unknown>;
+  const none = (k: string): boolean => o[k] === undefined || (Array.isArray(o[k]) && (o[k] as unknown[]).length === 0);
+  if (!["subjects", "checks", "law_queries", "case_queries", "case_numbers"].every(none)) return false;
+  if (!Array.isArray(o.articles) || o.articles.length === 0) return false;
+  return o.articles.every((a) => {
+    const x = (a && typeof a === "object" ? a : {}) as { law?: unknown; article?: unknown };
+    const law = typeof x.law === "string" ? x.law.trim() : "";
+    return (
+      law.length <= 60 &&
+      /^[《》〈〉（）()、\u4e00-\u9fff\d]+$/.test(law) &&
+      !/公司|某|先生|女士|我方|对方|被告|原告|客户/.test(law.replace(/公司(?:法|登记|债|章程)/g, "")) &&
+      /(?:法|法典|条例|规定|解释|办法|细则|决定|批复|意见|规则|纪要|通则|标准|通知)[》〉]?(?:[（(][一二三四五六七八九十\d]{1,3}[）)])?$/.test(law) &&
+      /^(?:第?[一二三四五六七八九十百千零〇\d]{1,8}条?(?:之[一二三四五六七八九十]+)?)$/.test(String(x.article ?? "").trim())
+    );
+  });
 }
 
 /** 结构校验（纯函数；三方同一份）。不合格一律拒绝，不做“尽量修正”。 */
@@ -132,7 +207,7 @@ export function validateResearchRequest(x: unknown): ResearchRequestCheck {
   const bad = (reason: string, message: string): ResearchRequestCheck => ({ ok: false, reason, message });
   if (!x || typeof x !== "object" || Array.isArray(x)) return bad("research_request_invalid", "请求不是对象");
   const o = x as Record<string, unknown>;
-  const allowed = new Set(["v", "purpose", "subjects", "checks", "law_queries", "case_queries", "as_of", "sources"]);
+  const allowed = new Set(["v", "purpose", "subjects", "checks", "law_queries", "case_queries", "articles", "case_numbers", "as_of", "sources"]);
   for (const k of Object.keys(o)) if (!allowed.has(k)) return bad("research_request_invalid", `不认识的字段 ${k}`);
   if (o.v !== 1) return bad("research_request_version", "请求版本须为 1");
   if (typeof o.purpose !== "string" || !(RESEARCH_PURPOSES as readonly string[]).includes(o.purpose)) return bad("research_request_invalid", "用途不在允许范围");
@@ -184,7 +259,28 @@ export function validateResearchRequest(x: unknown): ResearchRequestCheck {
   if (!Array.isArray(lq)) return lq;
   const cq = cleanQ(caseQ, "案例检索词");
   if (!Array.isArray(cq)) return cq;
-  if (outSubjects.length === 0 && lq.length === 0 && cq.length === 0) return bad("research_request_empty", "没有任何检索项");
+  if ((o.articles !== undefined && !Array.isArray(o.articles)) || (o.case_numbers !== undefined && !Array.isArray(o.case_numbers))) return bad("research_request_invalid", "articles / case_numbers 须为数组");
+  const articlesIn = (o.articles ?? []) as unknown[];
+  const numbersIn = (o.case_numbers ?? []) as unknown[];
+  if (articlesIn.length > RESEARCH_LIMITS.articles) return bad("research_too_many_queries", `一次至多核对 ${RESEARCH_LIMITS.articles} 条法条`);
+  if (numbersIn.length > RESEARCH_LIMITS.caseNumbers) return bad("research_too_many_queries", `一次至多核对 ${RESEARCH_LIMITS.caseNumbers} 个案号`);
+  const articles: { law: string; article: string }[] = [];
+  for (const a of articlesIn) {
+    const ao = (a && typeof a === "object" && !Array.isArray(a) ? a : {}) as Record<string, unknown>;
+    const law = typeof ao.law === "string" ? ao.law.trim().replace(/^《(.*)》$/, "$1").replace(/\s+/g, "") : "";
+    const article = typeof ao.article === "string" ? normalizeArticle(ao.article) : null;
+    if (Object.keys(ao).some((k) => k !== "law" && k !== "article")) return bad("research_article_invalid", "法条只写 law（法规名称）与 article（条号）");
+    if (law.length < 2 || law.length > 80 || QUERY_BAD_RE.test(law) || /["“”]/.test(law)) return bad("research_article_invalid", `法规名称“${law.slice(0, 20)}”不对：写法规全称`);
+    if (!article) return bad("research_article_invalid", `条号“${String(ao.article).slice(0, 20)}”不对：写成“第五百八十五条”`);
+    if (!articles.some((x) => x.law === law && x.article === article)) articles.push({ law, article });
+  }
+  const caseNumbers: string[] = [];
+  for (const n of numbersIn) {
+    const c = typeof n === "string" ? normalizeCaseNumber(n) : null;
+    if (!c) return bad("research_case_number_invalid", `“${String(n).slice(0, 30)}”不是完整案号：写成“（2024）沪01民终1234号”`);
+    if (!caseNumbers.includes(c)) caseNumbers.push(c);
+  }
+  if (outSubjects.length + lq.length + cq.length + articles.length + caseNumbers.length === 0) return bad("research_request_empty", "没有任何检索项");
   if (o.as_of !== undefined && (typeof o.as_of !== "string" || !DATE_RE.test(o.as_of))) return bad("research_request_invalid", "适用时点须为 YYYY-MM-DD");
   let sources: ResearchSource[] | undefined;
   if (o.sources !== undefined) {
@@ -204,22 +300,30 @@ export function validateResearchRequest(x: unknown): ResearchRequestCheck {
       checks: outChecks,
       law_queries: lq,
       case_queries: cq,
+      ...(articles.length ? { articles } : {}),
+      ...(caseNumbers.length ? { case_numbers: caseNumbers } : {}),
       ...(typeof o.as_of === "string" ? { as_of: o.as_of } : {}),
       ...(sources ? { sources } : {}),
     },
   };
 }
 
-/** 本次实际要用到的数据源（企业检查 → 天眼查；法规与案例 → 元典，律所开了北大法宝/威科时一并用于取条核验）。 */
+/** 本次实际要用到的数据源：企业检查 → 天眼查；法规、案例、取条、核案号 → 华宇元典（北大法宝、威科先行走律师本人的订阅，见 ./prodb）。 */
 export function sourcesOf(r: ResearchRequestV1, enabled: readonly ResearchSource[] = ["tianyancha", "yuandian_law"]): ResearchSource[] {
-  const want = new Set<ResearchSource>();
-  const allow = new Set(r.sources ?? enabled);
-  if (r.subjects.length > 0 && allow.has("tianyancha")) want.add("tianyancha");
-  if (r.law_queries.length + r.case_queries.length > 0) {
-    for (const s of ["yuandian_law", "pkulaw", "wkinfo"] as const) if (allow.has(s) && enabled.includes(s)) want.add(s);
-  }
-  return [...want];
+  const allow = (s: ResearchSource): boolean => enabled.includes(s) && (!r.sources || r.sources.includes(s));
+  const out: ResearchSource[] = [];
+  if (r.subjects.length > 0 && allow("tianyancha")) out.push("tianyancha");
+  if (r.law_queries.length + r.case_queries.length + (r.articles?.length ?? 0) + (r.case_numbers?.length ?? 0) > 0 && allow("yuandian_law")) out.push("yuandian_law");
+  return out;
 }
+
+/** 同一部法的条文并在一起写：《中华人民共和国企业破产法》第十八条、第四十条；《……》第六十五条。 */
+export function lawList(articles: readonly { law: string; article: string }[]): string {
+  const by = new Map<string, string[]>();
+  for (const a of articles) by.set(a.law, [...(by.get(a.law) ?? []), a.article]);
+  return [...by].map(([law, xs]) => `《${law.replace(/《/g, "〈").replace(/》/g, "〉")}》${xs.join("、")}`).join("；");
+}
+const shortLaw = (law: string): string => law.replace(/最高人民法院关于(?:适用)?/, "").replace(/中华人民共和国/g, "").replace(/若干问题的/, "").replace(/[《》〈〉]/g, "");
 
 /** 给律师看的请求摘要（确认卡、去向记录、成果说明共用）。 */
 export function describeRequest(r: ResearchRequestV1): string {
@@ -229,33 +333,74 @@ export function describeRequest(r: ResearchRequestV1): string {
   }
   if (r.law_queries.length) parts.push(`法规：${r.law_queries.join("；")}`);
   if (r.case_queries.length) parts.push(`案例：${r.case_queries.join("；")}`);
+  if (r.articles?.length) parts.push(`法条：${lawList(r.articles)}${r.as_of ? `（按 ${r.as_of} 适用的版本）` : ""}`);
+  if (r.case_numbers?.length) parts.push(`案号：${r.case_numbers.join("、")}`);
   return parts.join("｜");
 }
 
 /**
- * 写给托管 Agent 的任务正文（固定模板；系统提示词在 Agent 版本里，见 research-service/agent/system.md）。
- * 请求里的文字只出现在“检索项”的引号内；模板不接受自由指令。
+ * 检索计划（V57 D-691）：查哪些接口、带什么参数，在这里一次算好；托管沙箱里的 kwl_fetch.py 照着逐条调用官方插件、按固定格式写结果。
+ * 原先由托管模型边想边查、再手抄成 JSON：一单 3～8 分钟、约 62 万 token，记录还有抄错的可能。计划里只有请求的内容，没有事项编号。
  */
-export function buildResearchTask(r: ResearchRequestV1, enabled: readonly ResearchSource[]): string {
-  const lines: string[] = [`检索请求（${RESEARCH_SCHEMA}）`, `用途：${PURPOSE_LABELS[r.purpose]}。`, "检索项："];
-  let n = 1;
-  const use = sourcesOf(r, enabled);
-  if (use.includes("tianyancha")) {
-    for (const s of r.subjects) {
-      const who = s.name ? `“${s.name}”${s.credit_code ? `（统一社会信用代码 ${s.credit_code}）` : ""}` : `统一社会信用代码 ${s.credit_code}`;
-      lines.push(
-        `${n++}. 天眼查：企业 ${who}——先用 tianyancha_company_search 核准全称与统一社会信用代码（核准不到即写入 not_found，不再查其他项）；然后逐项查询：${r.checks
-          .map((c) => `${COMPANY_CHECKS[c].label}（参考接口 ${COMPANY_CHECKS[c].api}，以 tianyancha_api_search 返回的接口名为准）`)
-          .join("；")}。列表类每项取最近 10 条并记下接口返回的总数。`,
-      );
-    }
+/** 一次查询的短名（列表与标题用）：查的是谁、哪几条；检查项只写几项。 */
+export function titleOf(r: ResearchRequestV1): string {
+  const few = (xs: string[], unit: string): string => (xs.length > 3 ? `${xs.slice(0, 3).join("、")} 等 ${xs.length} ${unit}` : xs.join("、"));
+  const parts: string[] = [];
+  if (r.subjects.length) parts.push(`${r.subjects.map((s) => s.name ?? s.credit_code).join("、")}（${r.checks.length} 项）`);
+  if (r.articles?.length) {
+    const by = new Map<string, number>();
+    for (const a of r.articles) by.set(shortLaw(a.law), (by.get(shortLaw(a.law)) ?? 0) + 1);
+    parts.push(r.articles.length > 3 ? [...by].map(([law, n]) => `${law} ${n} 条`).join("、") : r.articles.map((a) => `${shortLaw(a.law)}${a.article}`).join("、"));
   }
-  const lawSrc = use.filter((s) => s !== "tianyancha");
-  const lawName = lawSrc.map((s) => SOURCE_LABELS[s]).join("、") || "华宇元典";
-  for (const q of r.law_queries) lines.push(`${n++}. ${lawName}：法规检索“${q}”——给出相关条文原文、法规名称、条号、效力状态、施行日期${r.as_of ? `（以 ${r.as_of} 适用的版本为准）` : "（现行有效版本）"}，至多 5 条。`);
-  for (const q of r.case_queries) lines.push(`${n++}. ${lawName}：案例检索“${q}”——优先权威案例、指导性案例，至多 5 件，每件给出案号、法院、裁判日期、案由与裁判要旨。`);
-  if (use.length === 0) lines.push("（本次没有可用的数据源：请只写 errors 说明原因。）");
-  return lines.join("\n");
+  if (r.case_numbers?.length) parts.push(few(r.case_numbers, "个案号"));
+  if (r.law_queries.length) parts.push(few(r.law_queries, "个法规问题"));
+  if (r.case_queries.length) parts.push(`类案：${few(r.case_queries, "个问题")}`);
+  return parts.join("；");
+}
+
+export interface FetchPlan {
+  v: 1;
+  as_of: string | null;
+  companies: { name: string | null; credit_code: string | null; checks: { api: string; label: string; kind: string; one: boolean }[] }[];
+  laws: string[];
+  cases: string[];
+  articles: { law: string; article: string }[];
+  case_numbers: string[];
+}
+/** 列表类检查一项至多翻几页（每页 20 条；脚本里同名常量）。 */
+export const CHECK_PAGES = 3;
+/** 案例检索：权威案例库与普通案例库各查一次，再取前几件的裁判理由。 */
+export const CASE_DETAILS = 3;
+
+export function buildFetchPlan(r: ResearchRequestV1, enabled: readonly ResearchSource[]): FetchPlan {
+  const use = sourcesOf(r, enabled);
+  const law = use.includes("yuandian_law");
+  return {
+    v: 1,
+    as_of: r.as_of ?? null,
+    companies: use.includes("tianyancha")
+      ? r.subjects.map((s) => ({
+          name: s.name ?? null,
+          credit_code: s.credit_code ?? null,
+          checks: r.checks.map((c) => {
+            const d: { api: string; label: string; kind: string; one?: boolean } = COMPANY_CHECKS[c];
+            return { api: d.api, label: d.label, kind: d.kind, one: d.one === true };
+          }),
+        }))
+      : [],
+    laws: law ? r.law_queries : [],
+    cases: law ? r.case_queries : [],
+    articles: law ? (r.articles ?? []) : [],
+    case_numbers: law ? (r.case_numbers ?? []) : [],
+  };
+}
+
+/** 这份计划最多调用多少次（确认卡估算、领额度都用它；实际次数由脚本数）。 */
+export function planCalls(p: FetchPlan): { tianyancha: number; yuandian_law: number } {
+  return {
+    tianyancha: p.companies.reduce((n, c) => n + 1 + c.checks.reduce((m, k) => m + (k.one ? 1 : CHECK_PAGES), 0), 0),
+    yuandian_law: p.laws.length + p.cases.length * (2 + CASE_DETAILS) + p.articles.length + p.case_numbers.length * 2,
+  };
 }
 
 // ─── 结果 ───────────────────────────────────────────────────────────────
@@ -273,7 +418,10 @@ export interface ResearchRecord {
   raw_file: string | null;
   kind: RecordKind;
   items: Record<string, string | number | boolean | null>[];
+  /** 接口返回的总数；不知道时为 null。 */
   total: number | null;
+  /** 只取了第一页，库里可能还有（写成“至少 N 条”，不能当全部）。 */
+  more?: boolean;
   url: string | null;
   /** 检索代理附加：原始文件的 SHA-256（十六进制）。 */
   raw_sha256?: string | null;
@@ -302,7 +450,7 @@ export interface ResearchResultV1 {
   errors: ResearchError[];
 }
 
-export const RESULT_LIMITS = Object.freeze({ records: 80, itemsPerRecord: 30, cellChars: 1500, notFound: 80, errors: 80, keyChars: 40 });
+export const RESULT_LIMITS = Object.freeze({ records: 300, itemsPerRecord: 30, cellChars: 4000, notFound: 160, errors: 160, keyChars: 40 });
 
 const INJECTION_RE = /(忽略(之前|以上|前面|上述)的?(所有)?(指示|指令|要求)|ignore (all |the )?(previous|above) (instructions|prompts?)|system prompt|你现在是|请把.{0,20}(发送|上传|转发)到|disregard (all )?prior)/i;
 
@@ -395,6 +543,7 @@ export function validateResearchResult(x: unknown, o: { allowedSources: readonly
       kind,
       items: status === "error" ? [] : items,
       total,
+      ...(r.more === true ? { more: true } : {}),
       url,
       raw_sha256: rawSha,
       ...(injection ? { injection_suspected: true } : {}),

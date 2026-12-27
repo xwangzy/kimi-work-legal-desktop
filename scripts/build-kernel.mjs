@@ -69,8 +69,6 @@ const NATIVE_EXTERNALS = [
   "@napi-rs/canvas",
   "@hyzyla/pdfium",
   "pdfjs-dist",
-  "ppu-paddle-ocr",
-  "ppu-ocv",
 ];
 
 // 安装包制品压缩（第 60 批安全加固 H1）：package-desktop 打包时设 KWL_MINIFY=1——去空白与注释、局部标识符改短名，提高静态阅读成本；

@@ -9,13 +9,17 @@
  * 4. “本任务内不再询问”做成勾选框，不单独占按钮。
  * 5. 过期不惩罚：说明跳过了什么。
  */
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ApprovalCard, QuestionAnswer, QuestionCard } from "../api.ts";
+import { lawyerWords } from "../lib/lawyer-words.ts";
 import { Markdown, tokens as renderTokens } from "./Markdown.tsx";
 import { Icon } from "./Icons.tsx";
 import { sendView } from "../lib/query-diff.ts";
-import { splitPlan } from "../lib/plan-sections.ts";
-import { asksIssuesPage, buildAnswers, isAnswered, optionLabelText, pickOption, typeOther, unansweredCount, type AnswerDraft } from "../lib/question-answers.ts";
+import { airHeadings, SHORT_PLAN, splitPlan } from "../lib/plan-sections.ts";
+import { decidedWords, planDecisions } from "../lib/plan-decisions.ts";
+import { keep, peek, planWordsKey } from "../lib/carry-words.ts";
+import { planWords } from "../lib/lawyer-words.ts";
+import { answerText, asksIssuesPage, boxName, buildAnswers, isAnswered, needsWords, optionLabelText, pickOption, plainOption, splitQuestion, typeOther, unansweredCount, type AnswerDraft } from "../lib/question-answers.ts";
 
 /** 卡片标题（动词短语，律师语言）。 */
 export const KIND_TITLES: Record<ApprovalCard["kind"], string> = {
@@ -43,11 +47,13 @@ export function ApprovalCardView({ card, tokenMap, busy, onDecide }: {
   onDecide: (d: { decision: "approve" | "reject"; scope?: "once" | "task"; variant?: "original" | "generalized"; feedback?: string }) => void;
 }) {
   const [feedback, setFeedback] = useState("");
-  // 修改意见框出现在点“提修改意见”的那一处（计划卡顶部或展开全文后的底部）
-  const [showFeedback, setShowFeedback] = useState<false | "top" | "bottom">(false);
+  const [showFeedback, setShowFeedback] = useState(false);
   const [forTask, setForTask] = useState(false);
   const [confirmOriginal, setConfirmOriginal] = useState(false);
   const [planFull, setPlanFull] = useState(false);
+  /** 计划里要他定的几条：他另外写了的（按条号）；undefined＝按建议 */
+  const [decided, setDecided] = useState<Record<number, string>>(() => peek<Record<number, string>>(planWordsKey(card.approval_id)) ?? {});
+  useEffect(() => keep(planWordsKey(card.approval_id), Object.keys(decided).length > 0 ? decided : null), [card.approval_id, decided]);
   const [left, setLeft] = useState(() => Date.parse(card.expires_at) - Date.now());
   useEffect(() => {
     const t = setInterval(() => setLeft(Date.parse(card.expires_at) - Date.now()), 1000);
@@ -73,13 +79,17 @@ export function ApprovalCardView({ card, tokenMap, busy, onDecide }: {
     );
   }
   if (card.kind === "plan") {
-    // V18 A6：主操作放在标题行右侧；正文默认露“怎么审 / 会交出什么 / 需要你决定的事”，“步骤”等其余各节展开全文看（lib/plan-sections）；不再用内滚动框
-    const parts = splitPlan(card.preview.plan ?? "");
-    const folded = parts.restTitles.length > 0 && !planFull;
-    const planActions = (at: "top" | "bottom") => (
+    // 按钮只放在卡片最后：计划出来时页面停在底部，要他拍板的按钮就在眼前（V57 界面评审）；正文默认露“怎么审 / 会交出什么 / 需要你决定的事”，“步骤”等其余各节展开全文看（lib/plan-sections）；不再用内滚动框
+    const { items: asks, rest: plan } = planDecisions(planWords(card.preview.plan ?? ""));
+    const words = decidedWords(asks, decided);
+    const airy = airHeadings(plan);
+    const parts = splitPlan(airy);
+    const folds = parts.restTitles.length > 0 && plan.length > SHORT_PLAN;
+    const folded = folds && !planFull;
+    const planActions = (
       <div className="cc-actions">
-        <button className="btn-primary" disabled={busy} onClick={() => onDecide({ decision: "approve", scope: "once" })}>按这个计划开始</button>
-        {showFeedback === at ? (
+        <button className="btn-primary" disabled={busy} onClick={() => onDecide({ decision: "approve", scope: "once", ...(words ? { feedback: words } : {}) })}>{words ? "按我定的开始" : "按这个计划开始"}</button>
+        {showFeedback ? (
           // V14 第 39 批（V13 W6 复测真实发生）：“提修改意见”原位变成“退回修改”，连点两下就以缺省文字“请按意见修改计划”退回了计划。
           // 没写意见时不能退回；可以收起输入框
           <>
@@ -87,34 +97,61 @@ export function ApprovalCardView({ card, tokenMap, busy, onDecide }: {
             <button className="btn-link" disabled={busy} onClick={() => setShowFeedback(false)}>收起</button>
           </>
         ) : (
-          <button className="btn-ghost" disabled={busy} onClick={() => setShowFeedback(at)}>提修改意见</button>
+          <button className="btn-ghost" disabled={busy} onClick={() => setShowFeedback(true)}>提修改意见</button>
         )}
       </div>
     );
     const feedbackBox = <textarea className="cc-feedback" placeholder="写下你希望怎么改（会转给助手）" value={feedback} onChange={(e) => setFeedback(e.target.value)} autoFocus />;
     return (
       <div className="card-confirm card-plan" aria-live="polite">
-        <div className="cc-top">
-          <div className="cc-head"><Icon.list /> 请确认工作计划 {timer}</div>
-          {planActions("top")}
-        </div>
-        <div className="cc-why">助手会按这个计划做：同意就开始；要调整，写下修改意见退回给它。</div>
-        {showFeedback === "top" && feedbackBox}
+        <div className="cc-head"><Icon.list /> 请确认工作计划 {timer}</div>
+        <div className="cc-why">助手会按这个计划做：同意就开始{asks.length > 0 ? `；下面有 ${asks.length} 件事要你定，不动就按它的建议办` : ""}。要大改，写下修改意见退回给它。{card.preview.outline_next ? "动笔之前，它还会把论点和依据列给你确认一次。" : ""}</div>
         <div className="cc-plan">
-          {card.preview.plan ? <Markdown text={folded ? parts.head : card.preview.plan} tokenMap={tokenMap} /> : <p className="muted">（计划正文为空）</p>}
+          {plan ? <Markdown text={folded ? parts.head : airy} tokenMap={tokenMap} /> : <p className="muted">（计划正文为空）</p>}
         </div>
-        {parts.restTitles.length > 0 &&
-          (folded ? (
-            <button className="btn-link cc-fold" aria-expanded={false} onClick={() => setPlanFull(true)}>
-              展开全文（另有 {parts.restTitles.length} 节：{parts.restTitles.join("、")}）
+        {folded && parts.steps.length > 0 && (
+          <div className="cc-steps">
+            <span className="cc-steps-h">分 {parts.steps.length} 步</span>
+            <ol>{parts.steps.map((t, i) => <li key={i}>{renderTokens(t, tokenMap)}</li>)}</ol>
+          </div>
+        )}
+        {(card.preview.unchecked ?? []).length > 0 && (
+          <p className="cc-unchecked">计划里的合计{card.preview.unchecked!.map((x) => `“${x}”`).join("、")}还没有用计算工具核过，动手时会重新算，以算出来的为准。</p>
+        )}
+        {asks.length > 0 && (
+          <div className="cc-asks" role="group" aria-label="需要你决定的事">
+            <span className="cc-steps-h">要你定的 {asks.length} 件事</span>
+            <ol>
+              {asks.map((it, i) => (
+                <li key={i}>
+                  <span>{renderTokens(it.ask, tokenMap)}</span>
+                  <span className="cc-ask-pick">
+                    {it.advice && (
+                      <span className="seg" role="radiogroup" aria-label="怎么定">
+                        <button type="button" role="radio" aria-checked={decided[i] === undefined} className={`seg-btn${decided[i] === undefined ? " on" : ""}`} onClick={() => setDecided(({ [i]: _, ...rest }) => rest)}>按建议</button>
+                        <button type="button" role="radio" aria-checked={decided[i] !== undefined} className={`seg-btn${decided[i] !== undefined ? " on" : ""}`} onClick={() => setDecided((d) => ({ ...d, [i]: d[i] ?? "" }))}>我来定</button>
+                      </span>
+                    )}
+                    {decided[i] !== undefined || !it.advice ? (
+                      <input className="cc-ask-in" aria-label={`第 ${i + 1} 件怎么定`} autoFocus={!!it.advice} value={decided[i] ?? ""} placeholder={it.advice ? "写你的决定" : "写你的决定；不写就由助手按材料定，写进核对清单"} onChange={(e) => setDecided((d) => ({ ...d, [i]: e.target.value }))} />
+                    ) : (
+                      <span className="muted">{renderTokens(it.advice, tokenMap)}</span>
+                    )}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+        <div className="cc-bottom">
+          {folds && (
+            <button className="btn-link cc-fold" aria-expanded={!folded} onClick={() => setPlanFull(folded)}>
+              {folded ? `展开全文（另有 ${parts.restTitles.length} 节：${parts.restTitles.join("、")}）` : "收起全文"}
             </button>
-          ) : (
-            <div className="cc-bottom">
-              {showFeedback === "bottom" && feedbackBox}
-              {planActions("bottom")}
-              <button className="btn-link cc-fold" aria-expanded={true} onClick={() => { setPlanFull(false); if (showFeedback === "bottom") setShowFeedback("top"); }}>收起全文</button>
-            </div>
-          ))}
+          )}
+          {showFeedback && feedbackBox}
+          {planActions}
+        </div>
       </div>
     );
   }
@@ -159,7 +196,7 @@ export function ApprovalCardView({ card, tokenMap, busy, onDecide }: {
       {card.agent_note && (
         <details className="cc-details">
           <summary>查看助手给出的理由</summary>
-          <div className="cc-note">{renderTokens(card.agent_note, tokenMap)}</div>
+          <div className="cc-note">{renderTokens(lawyerWords(card.agent_note), tokenMap)}</div>
         </details>
       )}
       {card.why_detail && (
@@ -187,7 +224,7 @@ export function ApprovalCardView({ card, tokenMap, busy, onDecide }: {
       {taskOk && (
         <label className="cc-check">
           <input type="checkbox" checked={forTask} onChange={(e) => setForTask(e.target.checked)} />
-          {isSearchCred ? "这个任务后面的检索都按改写后的说法发出，不再问我" : "这个任务后面的同类操作不再问我"}
+          {isSearchCred ? "这个任务后面的检索都按改写后的说法发出，不再问我" : card.kind === "connector" ? "这个任务后面取法条原文，不再问我（查企业、查案例仍会问）" : "这个任务后面的同类操作不再问我"}
         </label>
       )}
       {isSearchCred && generalizedOk && originalOk && card.preview.send_original !== undefined && (
@@ -218,8 +255,10 @@ function autoGrow(el: HTMLTextAreaElement | null) {
   el.style.overflowY = el.scrollHeight > line * 4 + pad ? "auto" : "hidden";
 }
 
-export function QuestionCardView({ card, tokenMap, busy, onAnswer, outlineLock, issuesHref }: {
+export function QuestionCardView({ card, tokenMap, busy, onAnswer, outlineLock, issuesHref, issuesNote, onIssues, aside }: {
   card: QuestionCard;
+  /** 题目上方的一行：事项里还没带给助手的材料 */
+  aside?: ReactNode;
   tokenMap?: Map<string, string | null>;
   busy?: boolean;
   onAnswer: (answers: Record<string, QuestionAnswer>) => void;
@@ -230,6 +269,9 @@ export function QuestionCardView({ card, tokenMap, busy, onAnswer, outlineLock, 
   outlineLock?: { qid: string; confirm: string; confirmed: boolean };
   /** 本事项的争点页。提问里让律师先去争点页定的，给一个直达的入口；回来后接着在这里答。 */
   issuesHref?: string;
+  /** 争点页现在定到哪里了：题目是提问那一刻写的，回来时可能已经定完 */
+  issuesNote?: string | null;
+  onIssues?: () => void;
 }) {
   // 选项与“其他”互斥（复核 B4-B16：此前“其他”有文字时静默覆盖已选项，界面上两者同时呈选中）
   const [draft, setDraft] = useState<AnswerDraft>({ sel: {}, other: {} });
@@ -241,7 +283,42 @@ export function QuestionCardView({ card, tokenMap, busy, onAnswer, outlineLock, 
   }, [lockQid, lockConfirm, lockConfirmed]);
   const { sel, other } = draft;
   const answered = isAnswered(card.questions, draft);
+  /** 一次看一题（V57：四道题、十几个选项铺开超过一屏，打开看到的是最后一题）：答完自动到下一道没答的，答过的收成一行、点开能改 */
+  const asked = card.questions.filter((q) => q.id !== lockQid);
+  const [openQ, setOpenQ] = useState<string | null>(asked[0]?.id ?? null);
+  const goTo = (id: string | null): void => {
+    setOpenQ(id);
+    if (id) requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(`[data-q="${CSS.escape(id)}"] .q-option`)?.focus());
+  };
+  const nextOf = (q: (typeof asked)[number], d: AnswerDraft): string | null => [...asked.slice(asked.indexOf(q) + 1), ...asked].find((x) => x.id !== q.id && unansweredCount([x], d) > 0)?.id ?? null;
+  const choose = (q: (typeof asked)[number], oid: string): void => {
+    const next = pickOption(draft, q, oid);
+    setDraft(next);
+    // 选项要另写说明的停在这一题，光标进输入框；多选的由律师自己点“下一题”
+    const o = q.options.find((x) => x.id === oid);
+    if (o && needsWords(o)) return void requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(`[data-q="${CSS.escape(q.id)}"] .q-other`)?.focus());
+    if (q.multi_select) return;
+    const to = nextOf(q, next);
+    if (to) goTo(to);
+  };
+  // 键号真能按：焦点在哪一题就选哪一题，不在题里时选第一道没答的；正在打字时不管
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      const at = document.activeElement as HTMLElement | null;
+      if (busy || e.metaKey || e.ctrlKey || e.altKey || !/^[1-9]$/.test(e.key) || at?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(at?.tagName ?? "") || document.querySelector("[aria-modal=true]")) return;
+      const here = root.current?.contains(at) ? at?.closest<HTMLElement>("[data-q]")?.dataset.q : undefined;
+      const q = asked.find((x) => x.id === (here ?? openQ)) ?? asked.find((x) => unansweredCount([x], draft) > 0);
+      const o = q?.options[Number(e.key) - 1];
+      if (!q || !o) return;
+      e.preventDefault();
+      choose(q, o.id);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
   const missing = unansweredCount(card.questions, draft);
+  const plain = (t: string): string => boxName(lawyerWords(t));
   const idBase = useId();
   // 第 67 批（V41 工作线 A）：论点确认题和别的题同卡时，论点那题不再整组铺开（上方论点卡就是它的作答处），只留一行状态；
   // 卡头改成“还要你定 n 件事”，只数其余的题。作答内容不变（确认后自动选上“已确认……”，buildAnswers 照旧）
@@ -252,27 +329,49 @@ export function QuestionCardView({ card, tokenMap, busy, onAnswer, outlineLock, 
   const lockQ = outlineLock && !outlineLock.confirmed ? card.questions.find((q) => q.id === outlineLock.qid) : undefined;
   const stopOpt = lockQ ? (lockQ.options.find((o) => /^先不起草/.test(o.label.trim())) ?? lockQ.options.find((o) => o.id !== outlineLock!.confirm)) : undefined;
   return (
-    <div className={`card-confirm card-question${outlineLock ? " has-outline-lock" : ""}`}>
+    <div ref={root} className="card-confirm card-question">
       <div className="cc-top">
-        <div className="cc-head"><Icon.question /> {outlineLock ? `还要你定 ${others.length} 件事` : `需要你定一下${card.questions[0]?.header ? `：${card.questions[0].header}` : ""}`}</div>
+        <div className="cc-head"><Icon.question /> {outlineLock ? `还要你定 ${others.length} 件事` : "等你定一下"}</div>
       </div>
+      {aside}
       {card.questions.map((q) => outlineLock && q.id === outlineLock.qid ? (
         <div key={q.id} className={`q-lock${outlineLock.confirmed ? " is-done" : ""}`} role="status" aria-label="论点确认">
           <span className="q-lock-dot" aria-hidden="true" />
           <span className="q-lock-text">{outlineLock.confirmed ? "论点已确认，按确认的论点起草" : "论点在上方卡片确认，确认后这里自动选上"}</span>
         </div>
+      ) : asked.length > 1 && q.id !== openQ ? (
+        <button key={q.id} type="button" className="q-fold" data-q={q.id} aria-expanded={false} onClick={() => goTo(q.id)}>
+          <span className="q-fold-no">{asked.indexOf(q) + 1}</span>
+          <span className="q-fold-text">
+            <span>{renderTokens(splitQuestion(plain(q.question)).ask, tokenMap)}</span>
+            {answerText(q, draft) && <small>{renderTokens(lawyerWords(answerText(q, draft)), tokenMap)}</small>}
+          </span>
+          {answerText(q, draft) ? <Icon.check /> : <Icon.down />}
+        </button>
       ) : (
-        <div key={q.id} className="q-block">
-          {/* 只有一个问题时标题已写明，不再重复 */}
-          {q.header && card.questions.length > 1 && <div className="q-header">{renderTokens(q.header, tokenMap)}</div>}
-          <div className="q-text" id={`${idBase}-${q.id}`}>{renderTokens(q.question, tokenMap)}</div>
+        <div key={q.id} className="q-block" data-q={q.id}>
+          <div className="q-text" id={`${idBase}-${q.id}`}>{asked.length > 1 && <span className="q-fold-no">{asked.indexOf(q) + 1}</span>}<span>{renderTokens(splitQuestion(plain(q.question)).ask, tokenMap)}</span></div>
+          {splitQuestion(plain(q.question)).lead && <p className="q-lead">{renderTokens(splitQuestion(plain(q.question)).lead, tokenMap)}</p>}
           {issuesHref && asksIssuesPage(q) && (
-            <div className="muted">
-              争点页上可以多选几项一起定为否认。<a className="btn-link" href={`#${issuesHref}`}>去争点页</a>
+            <div className="q-text">
+              {issuesNote && <b>{issuesNote}</b>}<a className="btn-link" href={`#${issuesHref}`} onClick={onIssues}>去争点页</a>
+            </div>
+          )}
+          {q.notes && (
+            <div className="q-notes" role="note">
+              {(q.notes.untold ?? []).length > 0 && <b>选之前看一眼：材料里还有这{(q.notes.untold ?? []).length > 1 ? "几" : ""}条</b>}
+              {(q.notes.untold ?? []).map((u) => (
+                <p key={u.quote}>
+                  “{renderTokens(u.quote, tokenMap)}”<small>见《{renderTokens(u.file.replace(/\.\w+$/, ""), tokenMap)}》</small>
+                  <span className="q-why">{renderTokens(lawyerWords(u.why), tokenMap)}</span>
+                </p>
+              ))}
+              {q.notes.unchecked && <p>{q.notes.unchecked === "part" ? "材料只对了一部分，没列出来的不等于没有。选之前请自己看一眼材料。" : "这几道题没有拿材料核过，选之前请自己看一眼材料。"}</p>}
+              {(q.notes.assumed ?? []).map((a) => <p key={a}>题目里顺带写的“{renderTokens(lawyerWords(a), tokenMap)}”不算你定了。有别的意见，写在补充说明里。</p>)}
             </div>
           )}
           <div className="q-options" role={q.multi_select ? "group" : "radiogroup"} aria-labelledby={`${idBase}-${q.id}`}>
-            {q.options.map((o) => {
+            {q.options.map((o, i) => {
               const on = (sel[q.id] ?? []).includes(o.id);
               return (
                 <button
@@ -281,18 +380,22 @@ export function QuestionCardView({ card, tokenMap, busy, onAnswer, outlineLock, 
                   role={q.multi_select ? "checkbox" : "radio"}
                   aria-checked={on}
                   className={`q-option${on ? " on" : ""}`}
-                  onClick={() => setDraft((d) => pickOption(d, q, o.id))}
+                  onClick={() => choose(q, o.id)}
                 >
                   <span>
-                    <span className="q-mark" aria-hidden="true">{on ? "✓" : q.multi_select ? "☐" : "○"}</span> {renderTokens(optionLabelText(o.label), tokenMap)}
+                    {renderTokens(plain((q.notes?.untold ?? []).length > 0 ? plainOption(o.label) : optionLabelText(o.label)), tokenMap)}
+                    {o.description && <small>{renderTokens(plain(o.description), tokenMap)}</small>}
                   </span>
-                  {o.description && <small>{renderTokens(o.description, tokenMap)}</small>}
+                  <span className="q-key" aria-hidden="true">{on ? <Icon.check /> : i + 1}</span>
                 </button>
               );
             })}
           </div>
           {/* V16：多行、随内容自动增高（最多 4 行），律师写一句完整的话看得全；提交逻辑不变 */}
-          <textarea className="q-other" rows={1} placeholder="其他（直接输入；会取代上面的选择）" aria-label="其他（直接输入）" value={other[q.id] ?? ""} ref={autoGrow} onChange={(e) => { autoGrow(e.target); setDraft((d) => typeOther(d, q, e.target.value)); }} />
+          <textarea className="q-other" rows={1} placeholder="补充说明：选项之外的，或选了之后还要交代的" aria-label="补充说明" value={other[q.id] ?? ""} ref={autoGrow} onChange={(e) => { autoGrow(e.target); setDraft((d) => typeOther(d, q, e.target.value)); }} />
+          {asked.length > 1 && unansweredCount([q], draft) === 0 && nextOf(q, draft) && (
+            <div className="q-next"><button type="button" className="btn-link" onClick={() => goTo(nextOf(q, draft))}>下一题</button></div>
+          )}
         </div>
       ))}
       {/* 不能提交的原因写在卡片上（读屏与触屏也能看到），不只放在按钮的悬停提示里 */}
@@ -300,19 +403,22 @@ export function QuestionCardView({ card, tokenMap, busy, onAnswer, outlineLock, 
         <div className="cc-hint muted">
           {outlineLock && missing > missingOthers
             ? missingOthers > 0 ? `还有 ${missingOthers} 件没选；在上方确认论点后才能点确定。` : "已选好；在上方确认论点后点确定。"
-            : `${card.questions.length > 1 ? `还有 ${missing} 题未选：` : ""}先选一个选项，或在“其他”里写下你的意思。`}
+            : `${card.questions.length > 1 ? `还有 ${missing} 题未选：` : ""}先选一个选项，或在“补充说明”里写下你的意思。`}
         </div>
       )}
       <div className="cc-actions">
+        {lockQ && stopOpt && (
+          <button type="button" className="btn-link q-stop" disabled={busy} onClick={() => onAnswer(buildAnswers(card.questions, pickOption(draft, lockQ, stopOpt.id)))}>
+            {renderTokens(lawyerWords(optionLabelText(stopOpt.label)), tokenMap)}
+          </button>
+        )}
+        {/* 都选好了：没有“其余”可跳 */}
+        {missing > 0 && (
+          <button className="btn-ghost" disabled={busy} onClick={() => onAnswer(buildAnswers(card.questions, draft))} title={outlineLock ? "不回答，AI 会先停在这里，不写稿子" : "不回答，AI 按自己的判断往下做，并在答复里写明没问到的"}>{card.questions.some((q) => isAnswered([q], draft)) ? "其余跳过" : "跳过"}</button>
+        )}
         <button className="btn-primary" disabled={busy || !answered} onClick={() => onAnswer(buildAnswers(card.questions, draft))}>
           确定
         </button>
-        <button className="btn-ghost" disabled={busy} onClick={() => onAnswer(Object.fromEntries(card.questions.map((q) => [q.id, { kind: "skipped" } as QuestionAnswer])))}>跳过</button>
-        {lockQ && stopOpt && (
-          <button type="button" className="btn-link q-stop" disabled={busy} onClick={() => onAnswer(buildAnswers(card.questions, pickOption(draft, lockQ, stopOpt.id)))}>
-            {renderTokens(optionLabelText(stopOpt.label), tokenMap)}
-          </button>
-        )}
       </div>
     </div>
   );

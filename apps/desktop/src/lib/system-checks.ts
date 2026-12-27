@@ -37,6 +37,11 @@ export function materialsCheck(m: any): Check {
   }
   if (m.requested === undefined) return { label, ok: null, text: "不是任务产出（无材料读取记录）" };
   const failed = n(m.failed);
+  // 逐份打开的记录在：按打开过的写，没打开的点名（交给助手了不等于读过）
+  if (m.read !== undefined && failed === 0 && n(m.read) < n(m.requested)) {
+    const left: string[] = Array.isArray(m.unread_files) ? m.unread_files.map(String) : [];
+    return { label, ok: null, text: `打开读了 ${n(m.read)}/${n(m.requested)} 份${left.length > 0 ? `，没打开：${quoted(left.slice(0, 3))}${n(m.requested) - n(m.read) > 3 ? ` 等 ${n(m.requested) - n(m.read)} 份` : ""}` : ""}` };
+  }
   const ok = failed === 0 && n(m.loaded) === n(m.requested);
   return { label, ok, text: `已读 ${n(m.loaded)}/${n(m.requested)} 份${failed > 0 ? `，${failed} 份没有读到` : ""}`, ...(ok ? {} : { fix: "materials" as const }) };
 }
@@ -61,7 +66,7 @@ export function citationsCheck(ac: any, run: any): Check {
     const bad = wrong + offline + outside + timing + runBad;
     const parts = [
       `共 ${total} 处，来源与版本已核 ${verified} 处`,
-      wrong > 0 ? `${wrong} 处核对不通过` : "",
+      wrong > 0 ? `${wrong} 处原文对不上` : "",
       offline > 0 ? `${offline} 个案号离线未能核实` : "",
       outside > 0 ? `${outside} 处不在本机法规库、须人工核对` : "",
       timing > 0 ? `${timing} 处须按事件时点或地域核对` : "",
@@ -85,10 +90,10 @@ export function systemChecks(c: any, latest: boolean): Check[] {
   const out: Check[] = [];
   out.push(materialsCheck(c.materials));
   out.push(citationsCheck(c.artifact_citations, c.citations));
-  out.push({ label: "文件未被改动", ok: c.file_integrity === "ok", text: c.file_integrity === "ok" ? "与生成时一致" : "与生成时不一致，不能签发" });
+  out.push({ label: "文件未被改动", ok: c.file_integrity === "ok", text: c.saved_by_hand ? (c.file_integrity === "ok" ? "这一版存下以后没有被改动过" : "和存下时不一样了，不能签发") : c.file_integrity === "ok" ? "与生成时一致" : "与生成时不一致，不能签发" });
   out.push({ label: "版本", ok: latest, text: latest ? "这是最新版本" : "已有更新版本，本版不能签发", ...(latest ? {} : { fix: "version" as const }) });
-  out.push({ label: "受众", ok: null, text: c.audience_check });
-  out.push({ label: "AI 辅助标识", ok: null, text: "文档属性中已标明 AI 辅助起草" });
+  out.push({ label: "给谁看", ok: null, text: c.audience_check });
+  out.push({ label: "AI 辅助标识", ok: null, text: c.ai_marking });
   if (c.egress?.note) out.push({ label: "数据去向", ok: null, text: c.egress.note });
   return out;
 }

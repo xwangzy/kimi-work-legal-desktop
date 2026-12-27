@@ -15,6 +15,7 @@ import { BatchRowPanel } from "./BatchRowPanel.tsx";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { ListSkeleton, LoadError, WaitBlock } from "./Loading.tsx";
 import { MaterialPicker, type PickerDoc } from "./MaterialPicker.tsx";
+import { NamesFirst } from "./SendSummary.tsx";
 
 type Doc = { document_version_id: string; filename: string };
 interface Props {
@@ -178,6 +179,7 @@ function OneBatch(p: Props & { batchId: string }) {
 
   if (!view) return loadErr ? <LoadError what="这一批" message={loadErr} onRetry={() => void load()} /> : <ListSkeleton rows={6} label="正在读取这一批" />;
   const stopped = aiStopped(view.ai_block);
+  const unsure = view.rows.filter((r) => r.unsure && r.state !== "gone").map((r) => r.document_version_id);
   /** 做一件事并换上返回的整张表；失败说原因，表不动。 */
   const run = async <T extends BatchView>(f: () => Promise<T>, done?: (v: T) => string | null): Promise<T | null> => {
     setBusy(true);
@@ -203,7 +205,7 @@ function OneBatch(p: Props & { batchId: string }) {
     const bad = r.results.filter((x) => x.error);
     const ok = r.results.length - bad.length;
     if (ok > 0) {
-      setNote(`出了 ${ok} 份申请书，在这里或“成果”里打开；每一份单独复核、单独签发。`);
+      setNote(`出了 ${ok} 份申请书，在这里或“成果”里打开；每一份单独核对、单独签发。`);
       notifyDataChanged();
     }
     if (bad.length > 0) setErr(`${bad.length} 份没有生成：${bad.map((x) => `${view.rows.find((y) => y.document_version_id === x.document_version_id)?.filename ?? ""}——${x.error}`).join("；")}`);
@@ -278,6 +280,11 @@ function OneBatch(p: Props & { batchId: string }) {
         <p className="bd-hint" role="status">
           {note}
         </p>
+      )}
+      {!locked && !stopped && !reading && (
+        <div className="bd-hint">
+          <NamesFirst matterId={matterId} ids={unsure} busy={busy} onDone={() => void run(() => batches.read(matterId, batchId, unsure))} />
+        </div>
       )}
       {!locked && <FillEmpty view={view} busy={busy} onFill={(key, value) => run(() => batches.fillEmpty(matterId, batchId, key, value))} />}
       <table className="data bd-table">

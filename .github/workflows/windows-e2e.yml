@@ -140,10 +140,12 @@ jobs:
         with:
           path: |
             content/ocr-models
+            .cache/office
             .cache/win-runtime
-          key: kwl-dl-win-${{ hashFiles('scripts/fetch-ocr-models.mjs', 'scripts/win-runtime.lock.json') }}
+          key: kwl-dl-win-${{ hashFiles('scripts/fetch-ocr-models.mjs', 'scripts/fetch-office-engine.mjs', 'scripts/win-runtime.lock.json') }}
       - run: npm ci
       - run: npm run fetch:ocr-models
+      - run: npm run fetch:office-engine
       - name: 屏蔽一次性输入
         shell: pwsh
         run: |

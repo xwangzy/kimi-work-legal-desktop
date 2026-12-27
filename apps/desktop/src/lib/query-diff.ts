@@ -1,5 +1,5 @@
 /**
- * 检索确认卡的“将发出 / 已去掉”（UIUX 增量评审 P0-B）：按字符比较原文与改写稿（最长公共子序列），
+ * 检索确认卡的“将发出 / 已去掉”（UIUX 增量评审 P0-B）：按字符（日期与数字按整个）比较原文与改写稿（最长公共子序列），
  * 得到改写稿里新出现的片段（高亮）与原文里被去掉的片段。查询都很短（≤ 500 字），O(n·m) 足够。纯函数，可单测。
  */
 export interface DiffPart {
@@ -8,9 +8,16 @@ export interface DiffPart {
   kind: "same" | "added" | "removed";
 }
 
+/**
+ * 日期、金额、百分比整个算一个字（V56 第九轮界面评审 T4）：逐字比时 22,365.52 改成 14,710.34 会显示成
+ * “2214,365710.5234”，删的和加的数字交错在一起，而改金额正是律师最要核的一类改动。
+ */
+const UNITS = /\d{4}\s?年\s?\d{1,2}\s?月(?:\s?\d{1,2}\s?日)?|\d{1,2}\s?月\s?\d{1,2}\s?日|\d{4}-\d{1,2}-\d{1,2}|\d[\d,，]*(?:\.\d+)?[%％‰]?|[\s\S]/gu;
+const units = (s: string): string[] => (s.match(UNITS) ?? []).flatMap((x) => (/[,，]$/.test(x) && x.length > 1 ? [x.slice(0, -1), x.slice(-1)] : [x]));
+
 export function charDiff(original: string, rewritten: string): DiffPart[] {
-  const a = [...original];
-  const b = [...rewritten];
+  const a = units(original);
+  const b = units(rewritten);
   if (a.length * b.length > 400_000) return [{ text: original, kind: "removed" }, { text: rewritten, kind: "added" }];
   const n = a.length;
   const m = b.length;

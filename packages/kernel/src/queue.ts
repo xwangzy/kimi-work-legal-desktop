@@ -14,6 +14,7 @@
  * interrupted，新尝试从检查点续跑（已完成步骤不重放）。步骤至少执行一次，步骤函数
  * 按幂等设计（事件 ON CONFLICT、成果以内容 hash 去重）。
  */
+import { LOCAL_SCENARIOS } from "./services/artifact-lineage.ts";
 import { hostname } from "node:os";
 import type { KernelDb } from "./db.ts";
 import { TERMINAL_RUN_STATUSES as DOMAIN_TERMINAL } from "@zr-legal/domain";
@@ -26,6 +27,8 @@ export interface WorkflowContext {
   attemptId: string;
   /** 步骤检查点：同名步骤已完成则直接返回缓存结果，不重放。 */
   step<T>(name: string, fn: () => Promise<T> | T): Promise<T>;
+  /** 内核正在关闭就在这里停下：一步做到一半、还没记结果时用，免得把“正在关闭”记成“没做成”。 */
+  assertOpen?(): void;
 }
 
 export type WorkflowFn = (ctx: WorkflowContext) => Promise<void>;
@@ -37,12 +40,20 @@ interface QueuedRun {
 // v9 第 04 篇 §8：终态集合（取 @zr-legal/domain 的权威表，第 55 批 K4）；reconciling 不是终态但须等人处理，不自动拉起
 const TERMINAL: ReadonlySet<string> = new Set(DOMAIN_TERMINAL);
 
+/** 内核正在关闭，任务停在检查点：不是失败，状态不改写，下次打开由 recover() 接着做。 */
+export class RunInterrupted extends Error {
+  constructor() {
+    super("内核正在关闭，任务停在最近一个检查点");
+    this.name = "RunInterrupted";
+  }
+}
+
 /**
  * 不调用模型的本机流程（回稿比对、对外脱敏、整理案卷）：几秒内做完，不占执行名额，也不排在 AI 任务后面。
  * V18 第 43 批：真实运行里一单不到 1 秒的整理案卷，因为前面三单 AI 任务在等律师确认，排了近 7 分钟。
  * AI 任务的名额不放宽：每个打开的助手会话都占内存（kap 运行槽位，≤ 8 GB 设备只有 1 个），等律师期间会话仍开着。
  */
-export const LOCAL_SCENARIOS: ReadonlySet<string> = new Set(["s1b.draft_compare", "s6.redaction", "s2.case_file"]);
+export { LOCAL_SCENARIOS };
 
 export class TaskQueue {
   private readonly workflows = new Map<string, WorkflowFn>();
@@ -195,16 +206,23 @@ export class TaskQueue {
 
   private async execute(runId: string, wf: WorkflowFn): Promise<void> {
     const attemptId = `att_${crypto.randomUUID()}`;
+    const assertOpen = (): void => {
+      if (this.stopped) throw new RunInterrupted();
+    };
     const ctx: WorkflowContext = {
       runId,
       attemptId,
+      assertOpen,
       step: async <T>(name: string, fn: () => Promise<T> | T): Promise<T> => {
         const hit = this.db.get<{ result_json: string | null }>(`SELECT result_json FROM step_checkpoints WHERE run_id = ? AND step_name = ?`, [
           runId,
           name,
         ]);
         if (hit) return hit.result_json === null ? (undefined as T) : (JSON.parse(hit.result_json) as T);
+        // 正在关闭：不开始新的一步；做到一半的这一步不算数（闸门、助手都在关，“没做成”不是真的没做成），下次打开从这一步接着做
+        assertOpen();
         const result = await fn();
+        assertOpen();
         // 步骤完成即落库；崩溃则在下次执行时重放本步骤（幂等设计兜底）
         this.db.run(`INSERT OR REPLACE INTO step_checkpoints (run_id, step_name, attempt_id, result_json, created_at) VALUES (?,?,?,?,?)`, [
           runId,
@@ -219,8 +237,13 @@ export class TaskQueue {
     await wf(ctx);
   }
 
-  async shutdown(): Promise<void> {
+  /** 内核开始关闭：在跑的任务停在最近一个检查点。要在关闭助手宿主与出站闸门之前调用。 */
+  stop(): void {
     this.stopped = true;
+  }
+
+  async shutdown(): Promise<void> {
+    this.stop();
     // 等待在途任务到达检查点（急停由取消流程负责）
     const deadline = Date.now() + 10_000;
     while (this.running.size > 0 && Date.now() < deadline) {

@@ -11,16 +11,18 @@
  *
  * 办公任务不挂事项、不做令牌化（产出文件要原样可用）：所以涉及当事人与具体个人、具体案件的内容一律不许进通用办公，请在事项里处理。
  */
-import { request } from "node:http";
+import { listZipEntries, pptxText, readZipEntry, readZipText } from "@zr-legal/docx-engine";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { DomainError } from "@zr-legal/domain";
 import { findIdentifiers } from "@zr-legal/tokenizer";
+import { readProgress, type JobProgress } from "@zr-legal/research-contract/progress";
 import { cleanOfficeReply, describeOfficeRequest, OFFICE_ATTACH_EXT, OFFICE_IMAGE_REFUSED, OFFICE_JOB_RE, OFFICE_LIMITS, OFFICE_MODE_LABEL, OFFICE_MODES, officeAttachmentNameOk, officeIsImage, officeOutputKindOf, type OfficeMode, type OfficeRequestV1 } from "@zr-legal/research-contract/office";
 import { errFields, slog } from "@zr-legal/safe-log";
-import type { KernelDb } from "../db.ts";
-import { parseDocument } from "./parser.ts";
-import { listEntries, readEntry, readEntryText } from "./zip.ts";
+import { parseJson, type KernelDb } from "../db.ts";
+import { gateCall } from "../egress/gate-call.ts";
+import { refuseClassified } from "./classified-marking.ts";
+import { docxHeaderFooterTexts, parseDocument } from "./parser.ts";
 
 export type OfficeJobStatus = "queued" | "running" | "ready" | "failed" | "closed";
 
@@ -73,6 +75,8 @@ export interface OfficeJobView {
   closed_at: string | null;
   /** 在本机排队（前面有任务在做或云端正忙）时：排在前面的还有几个；没在排队为 null。 */
   queue_ahead: number | null;
+  /** 进行中的这一轮：固定步骤名与次数（不含内容；云端没给时为 null）。 */
+  progress: JobProgress | null;
   turns?: OfficeTurnView[];
 }
 
@@ -141,25 +145,6 @@ export function officeMagicOk(path: string, buf: Buffer): boolean {
   return false;
 }
 
-/** PPT 文字（每页的文本框），用于附件本机核对。 */
-export function pptxText(buf: Buffer): string {
-  const out: string[] = [];
-  for (const e of listEntries(buf)) {
-    if (!/^ppt\/(slides\/slide\d+|notesSlides\/notesSlide\d+)\.xml$/.test(e.name)) continue;
-    const xml = readEntryText(buf, e.name) ?? "";
-    out.push(
-      [...xml.matchAll(/<a:t>([^<]*)<\/a:t>/g)]
-        .map((m) => m[1]!)
-        .join(" ")
-        .replace(/&lt;/g, "<")
-        .replace(/&gt;/g, ">")
-        .replace(/&quot;/g, '"')
-        .replace(/&amp;/g, "&"),
-    );
-  }
-  return out.join("\n");
-}
-
 /**
  * Word、Excel、PPT 文件里正文以外的文字：页眉页脚、批注、脚注尾注、文本框、工作表名、单元格批注、图表、文件属性。
  * 附件是原件发出去的，正文抽取不取的地方也得核对（V55 工作包 T：这些地方写着当事人名字的，原先一份也拦不住）。
@@ -167,9 +152,9 @@ export function pptxText(buf: Buffer): string {
  */
 export function ooxmlSideText(buf: Buffer): string {
   const out: string[] = [];
-  for (const e of listEntries(buf)) {
+  for (const e of listZipEntries(buf)) {
     if (!/\.(?:xml|rels)$/i.test(e.name) || /(?:^|\/)(?:styles|theme\d*|fontTable|settings|webSettings|numbering|\[Content_Types\])\.xml$|\/theme\//i.test(e.name)) continue;
-    const xml = readEntryText(buf, e.name) ?? "";
+    const xml = readZipText(buf, e.name) ?? "";
     // 工作表名、图形的替代文字、超链接地址写在属性里
     for (const m of xml.matchAll(/<(?:sheet|[a-z]+:docPr|[a-z]+:cNvPr|Relationship)\b[^>]*>/g)) for (const a of m[0].matchAll(/\s(?:name|descr|title|Target)="([^"]*)"/g)) out.push(a[1]!);
     if (/^xl\/worksheets\/sheet\d+\.xml$/.test(e.name)) {
@@ -181,7 +166,7 @@ export function ooxmlSideText(buf: Buffer): string {
   return out.join("\n").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&").replace(/\n{2,}/g, "\n");
 }
 
-const OFFICE_IMG = /\.(?:png|jpe?g|gif|bmp|tiff?|emf|wmf|webp|svg)$/i;
+export const OFFICE_IMG = /\.(?:png|jpe?g|gif|bmp|tiff?|emf|wmf|webp|svg)$/i;
 /** 不带当事人信息、可以跳过的非文字部件：打印机设置、嵌入字体。 */
 const OFFICE_HARMLESS = /(?:^|\/)(?:printerSettings\/[^/]+\.bin|fonts\/[^/]+\.(?:odttf|fntdata|ttf))$/i;
 /**
@@ -192,9 +177,9 @@ export function officeFileText(name: string, bytes: Buffer, depth = 0): { text: 
   const ext = name.toLowerCase().split(".").pop()!;
   const out = [ext === "pptx" ? pptxText(bytes) : parseDocument(name, "", bytes).text, ooxmlSideText(bytes)];
   let images = 0;
-  for (const e of listEntries(bytes)) {
+  for (const e of listZipEntries(bytes)) {
     if (e.name.endsWith("/") || /\.(?:xml|rels|vml)$/i.test(e.name) || OFFICE_HARMLESS.test(e.name)) {
-      if (/\.vml$/i.test(e.name)) out.push((readEntryText(bytes, e.name) ?? "").replace(/<[^>]*>/g, "\n"));
+      if (/\.vml$/i.test(e.name)) out.push((readZipText(bytes, e.name) ?? "").replace(/<[^>]*>/g, "\n"));
       continue;
     }
     if (OFFICE_IMG.test(e.name)) {
@@ -202,7 +187,7 @@ export function officeFileText(name: string, bytes: Buffer, depth = 0): { text: 
       continue;
     }
     if (/\.(?:docx|xlsx|pptx)$/i.test(e.name) && depth < 3) {
-      const r = officeFileText(e.name, readEntry(e), depth + 1);
+      const r = officeFileText(e.name, readZipEntry(e), depth + 1);
       out.push(r.text);
       images += r.images;
       continue;
@@ -218,50 +203,10 @@ export function officeTitleOf(prompt: string): string {
   return t.length > TITLE_MAX ? `${t.slice(0, TITLE_MAX)}…` : t;
 }
 
-/** 本机套接字上的闸门调用（POST /o/<任务>/office；响应 ≤ 72 MiB）。 */
+/** 本机套接字上的闸门调用（POST /o/<任务>/office；响应 ≤ 72 MiB）。发出时带附件，多等一会儿。 */
 export function officeSocketPort(o: { socket: () => Promise<string>; token: (task: OfficeTask) => string }): OfficeGatePort {
   return {
-    async call(task, body) {
-      const socketPath = await o.socket();
-      const payload = Buffer.from(JSON.stringify(body));
-      const sending = body.op === "start" || body.op === "message";
-      return new Promise((resolve, reject) => {
-        const req = request(
-          {
-            socketPath,
-            path: `/o/${encodeURIComponent(task.jobId)}/office`,
-            method: "POST",
-            headers: { "content-type": "application/json", "content-length": payload.byteLength, authorization: `Bearer ${o.token(task)}`, host: "gate.kwl" },
-            timeout: sending ? 200_000 : 130_000,
-          },
-          (res) => {
-            const chunks: Buffer[] = [];
-            let size = 0;
-            res.on("data", (c: Buffer) => {
-              size += c.byteLength;
-              if (size > 72 * 1024 * 1024) {
-                req.destroy(new Error("office_response_too_large"));
-                return;
-              }
-              chunks.push(c);
-            });
-            res.on("end", () => {
-              let json: any = {};
-              try {
-                json = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-              } catch {
-                json = {};
-              }
-              resolve({ status: res.statusCode ?? 0, json });
-            });
-            res.on("error", reject);
-          },
-        );
-        req.on("timeout", () => req.destroy(new Error("gate_timeout")));
-        req.on("error", reject);
-        req.end(payload);
-      });
-    },
+    call: (task, body) => gateCall({ socket: o.socket, name: "office", path: `/o/${encodeURIComponent(task.jobId)}/office`, token: o.token(task), body, timeoutMs: body.op === "start" || body.op === "message" ? 200_000 : 130_000, maxMiB: 72 }),
   };
 }
 
@@ -280,6 +225,8 @@ export interface OfficeJobsDeps {
   db: KernelDb;
   gate: OfficeGatePort;
   parties: PartyCheck;
+  /** 拒收了带国家秘密标志的：记审计 */
+  onClassified?: (tenantId: string, userId: string, level: string, where: string) => void;
   now?: () => number;
   pollMs?: number;
   onChange?: (jobId: string, status: OfficeJobStatus) => void;
@@ -293,6 +240,8 @@ const OFFICE_PER_USER = 2;
 export class OfficeJobs {
   private timer: NodeJS.Timeout | null = null;
   private ticking = false;
+  /** 进度只在内存：重启后下一次轮询就有。 */
+  private readonly progress = new Map<string, JobProgress>();
   /** 暂存的附件（内存，30 分钟；不落盘：发出后只留名称、大小、摘要）。 */
   private readonly staged = new Map<string, StagedAttachment & { tid: string; uid: string; bytes: Buffer; at: number }>();
   private readonly d: OfficeJobsDeps;
@@ -409,6 +358,8 @@ export class OfficeJobs {
       throw new DomainError("office_attachment", `“${name}”打不开（文件可能已损坏或加密），没有附上`, 422, { reason: "unreadable" });
     }
     // 文件名随附件一起发出，也要核对
+    // 带国家秘密标志的（文件名、正文、页眉页脚）不收：通用办公是原件原样发出
+    refuseClassified(`附件“${name}”`, { filename: name, text, headerFooter: docxHeaderFooterTexts(name, "", bytes) }, (level, where) => this.d.onClassified?.(tid, uid, level, where));
     this.screen(name.replace(/\.[^.]+$/, ""), tid, uid, `附件“${name}”的文件名`);
     this.screen(text, tid, uid, `附件“${name}”`);
     const sha = createHash("sha256").update(bytes).digest("hex");
@@ -544,18 +495,22 @@ export class OfficeJobs {
     const row = this.row(jobId, tid, uid);
     if (!row) return null;
     const turns = this.d.db.all<TurnRow>(`SELECT * FROM office_turns WHERE job_id = ? ORDER BY turn`, [jobId]).map(turnView);
-    return { ...jobView(row, this.queuedAhead(jobId)), turns };
+    return { ...this.view(row), turns };
   }
 
   list(tid: string, uid: string, limit = 100): OfficeJobView[] {
-    return this.d.db.all<JobRow>(`SELECT * FROM office_jobs WHERE tenant_id = ? AND user_id = ? ORDER BY updated_at DESC LIMIT ?`, [tid, uid, limit]).map((r) => jobView(r, this.queuedAhead(r.job_id)));
+    return this.d.db.all<JobRow>(`SELECT * FROM office_jobs WHERE tenant_id = ? AND user_id = ? ORDER BY updated_at DESC LIMIT ?`, [tid, uid, limit]).map((r) => this.view(r));
+  }
+
+  private view(r: JobRow): OfficeJobView {
+    return { ...jobView(r, this.queuedAhead(r.job_id)), progress: r.status === "running" ? (this.progress.get(`${r.job_id}.${r.turn}`) ?? null) : null };
   }
 
   /** 一份产出文件（本机解密后的字节；摘要按实际字节复核）。 */
   file(jobId: string, turn: number, path: string, tid: string, uid: string): { name: string; bytes: Buffer } {
     if (!this.row(jobId, tid, uid)) throw new DomainError("not_found", "没有这个办公任务", 404);
     const t = this.d.db.get<TurnRow>(`SELECT * FROM office_turns WHERE job_id = ? AND turn = ?`, [jobId, turn]);
-    const f = parse<OfficeFileRef[]>(t?.files ?? null, []).find((x) => x.path === path);
+    const f = parseJson<OfficeFileRef[]>(t?.files ?? null, []).find((x) => x.path === path);
     if (!f) throw new DomainError("not_found", "没有这个文件", 404);
     const row = this.d.db.get<{ bytes: Buffer }>(`SELECT bytes FROM office_files WHERE job_id = ? AND turn = ? AND path = ?`, [jobId, turn, path]);
     if (!row) throw new DomainError("not_found", "这个文件的内容不在本机（可能已删除）", 404);
@@ -618,7 +573,12 @@ export class OfficeJobs {
     }
     if (r.status !== 200) return;
     const j = r.json ?? {};
-    if (j.status === "running" || Number(j.turn) !== row.turn) return;
+    if (j.status === "running" || Number(j.turn) !== row.turn) {
+      const p = Number(j.turn) === row.turn ? readProgress(j.progress) : null;
+      if (p) this.progress.set(`${row.job_id}.${row.turn}`, p);
+      return;
+    }
+    this.progress.delete(`${row.job_id}.${row.turn}`);
     const at = this.iso();
     const usage = JSON.stringify({ usage: j.usage ?? null, fees: j.fees ?? null });
     // 旧云端（1.13.0 之前的回复没清理）照样清一遍
@@ -686,15 +646,6 @@ export class OfficeJobs {
   }
 }
 
-function parse<T>(s: string | null, d: T): T {
-  if (!s) return d;
-  try {
-    return JSON.parse(s) as T;
-  } catch {
-    return d;
-  }
-}
-
 function jobView(r: JobRow, queueAhead: number | null): OfficeJobView {
   return {
     job_id: r.job_id,
@@ -708,19 +659,20 @@ function jobView(r: JobRow, queueAhead: number | null): OfficeJobView {
     updated_at: r.updated_at,
     closed_at: r.closed_at,
     queue_ahead: queueAhead,
+    progress: null,
   };
 }
 
 function turnView(t: TurnRow): OfficeTurnView {
-  const u = parse<{ usage?: OfficeTurnView["usage"] } | null>(t.usage, null);
+  const u = parseJson<{ usage?: OfficeTurnView["usage"] } | null>(t.usage, null);
   return {
     turn: t.turn,
     status: t.status,
     prompt: t.prompt,
-    attachments: parse(t.attachments, []),
+    attachments: parseJson(t.attachments, []),
     reply: t.reply ? cleanOfficeReply(t.reply) : null,
-    problems: parse<string[]>(t.problems, []),
-    files: parse<OfficeFileRef[]>(t.files, []).map(({ path, kind, size, sha256 }) => ({ path, kind, size, sha256 })),
+    problems: parseJson<string[]>(t.problems, []),
+    files: parseJson<OfficeFileRef[]>(t.files, []).map(({ path, kind, size, sha256 }) => ({ path, kind, size, sha256 })),
     usage: u?.usage ?? null,
     error: t.error_code ? { code: t.error_code, message: t.error_message ?? "" } : null,
     created_at: t.created_at,

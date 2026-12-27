@@ -111,3 +111,10 @@ test("断句残留（v39-m25-r4 修改轮拼接留下的“。。”“。，”
   const ok = checkDeliverable("劳动仲裁答辩书", [{ heading: "一、答辩意见", paragraphs: ["申请人称其已获批准……但人事部门未审批。", "据此，答辩人请求驳回第一项请求。"] }]);
   assert.equal(ok.issues.filter((i) => /断句/.test(i.fix)).length, 0);
 });
+
+test("自己对自己表态的病句报回；对另一方表态的不报（V57 新案劳动仲裁）", async () => {
+  const { checkDeliverable } = await import("../src/services/deliverable-check.ts");
+  const hits = (t: string) => checkDeliverable("劳动仲裁答辩书", [{ heading: "一、答辩意见", paragraphs: [t] }]).issues.filter((i) => /自己对自己表态/.test(i.fix)).length;
+  assert.equal(hits("答辩人对答辩人于该日单方解除劳动合同的事实无异议（证据8）。"), 1);
+  for (const t of ["答辩人对被答辩人主张的月工资无异议。", "被答辩人对答辩人已付款的事实予以认可。", "被告对被告代理人的陈述予以认可。", "答辩人对该项事实无异议。"]) assert.equal(hits(t), 0, t);
+});

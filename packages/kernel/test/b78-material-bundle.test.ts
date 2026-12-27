@@ -108,7 +108,7 @@ test("同一批重名：补所在文件夹名，仍重名再补序号；不分�
   assert.deepEqual(bundleFilenames(["A.txt", "sub/a.txt"]), ["A（根目录）.txt", "a（sub）.txt"]);
 });
 
-test("压缩包清单：可导入的列出、能解；可疑路径、套娃、加密、旧格式、不支持、压缩炸弹、苹果元数据分别跳过或不看", () => {
+test("压缩包清单：可导入的列出、能解；可疑路径、套娃、加密、不支持、压缩炸弹、苹果元数据分别跳过或不看", () => {
   const big = Buffer.alloc(3 * 1024 * 1024, 0x41); // 3 MB 同一字节：压缩比远超 200
   const buf = zip([
     { name: GBK_NAME, data: Buffer.from("买卖合同第七条") },
@@ -117,23 +117,22 @@ test("压缩包清单：可导入的列出、能解；可疑路径、套娃、�
     { name: "../逃逸.txt", data: Buffer.from("x") },
     { name: "附件/更多材料.zip", data: Buffer.from("PK") },
     { name: "密码/保密.txt", data: Buffer.from("x"), encrypted: true },
-    { name: "旧格式/判决书.doc", data: Buffer.from("x") },
+    { name: "旧格式/判决书.doc", data: Buffer.from("x") }, // 旧格式导入时自动转成新格式（D-698）
     { name: "其他/程序.exe", data: Buffer.from("x") },
     { name: "炸弹/大文件.txt", data: big },
     { name: "__MACOSX/证据/._合同.txt", data: Buffer.from("x") },
     { name: "证据/~$合同.docx", data: Buffer.from("x") },
   ]);
   const r = scanZip(buf);
-  assert.deepEqual(r.items.map((x) => x.rel), ["证据/合同.txt", "起诉状.txt"]);
+  assert.deepEqual(r.items.map((x) => x.rel), ["证据/合同.txt", "起诉状.txt", "旧格式/判决书.doc"]);
   assert.equal(extractZipItem(buf, r.items[0]!.zip).toString("utf8"), "买卖合同第七条");
   const why = Object.fromEntries(r.skipped.map((s) => [s.rel_path, s.reason]));
   assert.match(why["../逃逸.txt"]!, /路径可疑/);
   assert.match(why["附件/更多材料.zip"]!, /压缩包里的压缩包/);
   assert.match(why["密码/保密.txt"]!, /密码/);
-  assert.match(why["旧格式/判决书.doc"]!, /docx|另存/);
   assert.match(why["其他/程序.exe"]!, /读不了/);
   assert.match(why["炸弹/大文件.txt"]!, /压缩炸弹/);
-  assert.equal(r.skipped.length, 6, "苹果元数据与 Office 锁文件不报告");
+  assert.equal(r.skipped.length, 5, "苹果元数据与 Office 锁文件不报告");
   assert.equal(r.capped, false);
 });
 

@@ -5,20 +5,16 @@
 /* 出错提示吸在顶部：在很下面的一行里保存失败也看得到 */
 .an > .an-err { position: sticky; top: var(--sp-2); z-index: 2; }
 .an-note { margin: 0 0 var(--sp-3); }
-.an p.facts-note { margin: var(--sp-2) 0 var(--sp-3); }
+.an p.facts-note { margin: 0 0 var(--sp-3); }
 .an > .kwl-wait .btn-link { align-self: flex-start; padding: 0; font-size: var(--fs-caption); }
 .an .facts-head { margin-top: var(--sp-1); justify-content: flex-start; }
 .an .facts-head > .btn-ghost, .an .facts-head > .cw-head-actions { margin-left: auto; }
-.an-bar { margin-bottom: var(--sp-4); padding-bottom: var(--sp-3); border-bottom: 1px solid var(--border-subtle); }
-.an-bar p { margin: 0; }
-.an-bar-row { display: flex; align-items: center; gap: var(--sp-2) var(--sp-5); flex-wrap: wrap; min-height: 32px; }
-.an-case, .an-read { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.an-read { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0; }
 .an-auto { margin-left: auto; font-size: var(--fs-caption); color: var(--text-label); }
 .an-k { color: var(--text-secondary); font-size: var(--fs-caption); flex: none; }
-.an-case .btn-link, .an-hint .btn-link, .an-failed .btn-link { font-size: var(--fs-caption); }
-.select-trigger.an-sel { width: auto; min-width: 148px; height: 30px; min-height: 30px; font-size: var(--fs-caption); }
+.an-hint .btn-link, .an-failed .btn-link { font-size: var(--fs-caption); }
+.select-trigger.an-sel { min-width: 148px; height: 30px; min-height: 30px; font-size: var(--fs-caption); }
 .an-hint { font-size: var(--fs-caption); color: var(--text-secondary); line-height: 1.6; }
-.an-bar .an-hint { margin-top: var(--sp-1); }
 .an-hint:empty { display: none; }
 .an-failed { margin-top: var(--sp-2); padding-left: var(--sp-3); border-left: 2px solid var(--status-warning-border); font-size: var(--fs-caption); line-height: 1.7; color: var(--text-label); overflow-wrap: anywhere; }
 .an-failed ul { list-style: none; margin: 0; padding: 0; }
@@ -30,10 +26,10 @@
 .an-ai { margin-left: var(--sp-2); font-size: var(--fs-xs); color: var(--text-secondary); white-space: nowrap; }
 .an-tag { flex: none; margin-right: var(--sp-2); font-size: var(--fs-caption); font-weight: var(--fw-regular); color: var(--text-secondary); white-space: nowrap; }
 .an-chips { display: inline-flex; flex-wrap: wrap; gap: var(--sp-1); }
-.an-chip { min-width: 28px; height: 26px; padding: 0 var(--sp-2); border: 1px solid var(--border-subtle); border-radius: var(--r-sm); background: transparent; color: var(--text-secondary); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
+.an-chip { min-width: 28px; height: 26px; padding: 0 var(--sp-2); border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-sm); background: transparent; color: var(--text-secondary); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
 .an-chip:hover:not(:disabled) { border-color: var(--border-hover); color: var(--text-primary); }
 .an-chip.on { border-color: var(--text-primary); color: var(--text-primary); font-weight: var(--fw-medium); }
-.an-chip:focus-visible, .an-name:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.an-chip:focus-visible, .an-name:focus-visible { outline: 2px solid transparent; box-shadow: var(--ring); }
 .facts-bulk { margin-left: auto; }
 .fact-text .pill { margin-left: var(--sp-2); vertical-align: 1px; }
 .fact-meta .btn-link { padding: 0; font-size: inherit; color: var(--text-label); }
@@ -62,7 +58,7 @@
 .an-check-cell { justify-content: flex-end; padding-bottom: var(--sp-2); }
 .an-three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3); }
 .an-left { margin-right: auto; font-size: var(--fs-caption); }
-.an-cross { display: grid; gap: var(--sp-2); padding-top: var(--sp-2); border-top: 1px solid var(--border-subtle); }
+.an-cross { display: grid; gap: var(--sp-2); padding-top: var(--sp-2); border-top: var(--hairline) solid var(--border-subtle); }
 .cw p.an-cross-h { font-weight: var(--fw-medium); }
 .an-cross-row { display: grid; grid-template-columns: 64px 136px minmax(0, 1fr); align-items: center; gap: var(--sp-3); }
 .an-cross-row .cw-choices { justify-content: flex-start; flex-wrap: nowrap; }
@@ -71,9 +67,12 @@
 .an-states .an-hint { margin-left: var(--sp-2); }
 .an-picks { margin: 0; padding: 0; border: 0; min-width: 0; }
 .an-picks legend { padding: 0; margin-bottom: 4px; color: var(--text-label); }
-.an-picks-list { display: grid; gap: 2px; max-height: 190px; overflow: auto; padding: var(--sp-2); border: 1px solid var(--border-subtle); border-radius: var(--r-sm); }
+.an-picks-list { display: grid; gap: 2px; max-height: 190px; overflow: auto; padding: var(--sp-2); border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-sm); }
 .an-picks .cw-check { align-items: flex-start; line-height: 1.6; }
 .an-picks .cw-check input { margin-top: 4px; }
+.an-picks-list > div > :not(.cw-check) { margin: 2px 0 var(--sp-1) 22px; width: calc(100% - 22px); }
+.an-more > summary { cursor: pointer; padding: var(--sp-1) 0; color: var(--text-label); }
+.an-more[open] > * + * { margin-top: var(--sp-2); }
 
 @media (max-width: 1100px) {
   .an-cross-row { grid-template-columns: 64px 136px minmax(0, 1fr); gap: var(--sp-2); }
@@ -81,3 +80,51 @@
 @media (max-width: 900px) {
   .an-three, .an-cross-row { grid-template-columns: 1fr; }
 }
+
+/* V56 UI 评审：说明行没内容时不占位 */
+/* ── V56 UI 复评 M4：二级页签与“读到哪、案件类型”同一行；筛选条吸在页签下面 ── */
+.an-top { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); margin-bottom: var(--sp-1); }
+.an-top .an-nav { margin: 0; }
+.an-setup { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-1) var(--sp-3); flex: 1 1 520px; min-width: 0; font-size: var(--fs-caption); color: var(--text-secondary); }
+.an-set { position: relative; display: inline-flex; }
+.an-set-go { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 var(--sp-2); border: 0; border-radius: var(--r-sm); background: none; color: var(--text-label); font-size: inherit; white-space: nowrap; }
+.an-set-go:hover, .an-set-go[aria-expanded="true"] { background: var(--bg-hover); color: var(--text-primary); }
+.an-set-go:focus-visible { outline: 2px solid transparent; box-shadow: var(--ring); }
+.an-set-go svg { width: 14px; height: 14px; }
+.an-set-pop { right: 0; top: calc(100% + 4px); display: grid; gap: var(--sp-2); width: 300px; padding: var(--sp-4); color: var(--text-primary); }
+.an-set-pop .an-auto { margin: var(--sp-2) 0 0; }
+.an-set-pop .an-hint { margin: 0; }
+.select-trigger.an-sel { width: 100%; }
+.an-notes { margin-bottom: var(--sp-3); }
+.matter-page .an .facts-head { position: sticky; top: calc(41px - var(--main-pad-t)); z-index: 3; padding: var(--sp-1) 0; margin: 0; background: var(--bg-main); }
+.an-guess { margin: var(--sp-1) 0 0; padding-left: var(--sp-4); font-size: var(--fs-caption); line-height: 1.7; }
+
+/* 案件图示（V57 D-699）：颜色只表示意思——我方、对方、没定的、缺的、有争议的 */
+.case-chart { display: grid; gap: var(--sp-3); margin-top: var(--sp-2); }
+.case-chart-bar { display: flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-caption); }
+.case-chart-bar .btn-ghost { margin-left: auto; flex: none; }
+.scene { display: block; width: 100%; height: auto; border: var(--hairline) solid var(--border-default); border-radius: var(--r-md); background: var(--bg-surface); color: var(--border-hover); }
+.sc-rect, .sc-line { stroke: currentColor; }
+.sc-line { fill: none; }
+.sc-tip, .sc-dot { fill: currentColor; }
+.scene .is-ours { color: var(--accent-text); }
+.scene .is-theirs, .scene .is-warn { color: var(--status-warning-text); }
+.scene .is-bad { color: var(--status-danger-text); }
+.scene .is-dashed { stroke-dasharray: 4 3; }
+.sc-rect { fill: var(--bg-surface); stroke-width: 1; }
+.sc-rect.is-ours { fill: var(--accent-bg); }
+.sc-rect.is-theirs { fill: var(--status-warning-bg); }
+.sc-rect.is-quiet { fill: var(--bg-subtle); }
+.sc-rect.is-warn { fill: var(--status-warning-bg-soft); }
+.sc-rect.is-bad { fill: var(--status-danger-bg); }
+.sc-text { fill: var(--text-primary); }
+.sc-text.is-ours { fill: var(--accent-text); }
+.sc-text.is-theirs { fill: var(--status-warning-strong); }
+.sc-text.is-quiet { fill: var(--text-secondary); }
+.sc-text.is-warn { fill: var(--status-warning-text); }
+.sc-text.is-bad { fill: var(--status-danger-strong); }
+.sc-text.is-bold { font-weight: var(--fw-strong); }
+.sc-box.is-link { cursor: pointer; }
+.sc-box.is-link:hover .sc-rect, .sc-box.is-link:focus-visible .sc-rect { stroke-width: 2; }
+.sc-box.is-link:focus { outline: none; }
+.fact-row.is-here { outline: none; box-shadow: inset 2px 0 0 var(--accent); }

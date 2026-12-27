@@ -71,5 +71,5 @@ test("审查工作台：卡片展开时取本所范本，写明“本所范本�
   // 占位符换成本合同的写法前不能保存（复核 Q6-12）
   assert.match(w, /disabled=\{busy \|\| !editing\.text\.trim\(\) \|\| PLACEHOLDER\.test\(editing\.text\)\}/);
   assert.match(w, /onClick=\{\(\) => setEditing\(\{ id: c\.card_id, text: m\.body \}\)\}/);
-  assert.match(w, /!readOnly && c\.status === "proposed" && \(\s*<button className="btn-link" disabled=\{busy\} aria-label=\{`照《\$\{m\.title\}》\$\{m\.heading\}改`\}/);
+  assert.match(w, /!locked && c\.status === "proposed" && \(\s*<button className="btn-link" disabled=\{busy\} aria-label=\{`照《\$\{m\.title\}》\$\{m\.heading\}改`\}/);
 });

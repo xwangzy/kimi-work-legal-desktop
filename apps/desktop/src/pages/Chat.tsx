@@ -7,28 +7,40 @@
  */
 import { scrollBehavior } from "../lib/ui-prefs.ts";
 import { useEffect, useRef, useState } from "react";
-import { api, onKernelEvent, type ChatMessage, type ChatModelChoice } from "../api.ts";
+import { takeOver } from "../lib/handoff.ts";
+import { api, KernelError, onKernelEvent, type ChatMessage, type ChatModelChoice } from "../api.ts";
+import type { ComposerSubmission } from "@zr-legal/kimi-ui";
 import { nav } from "../App.tsx";
 import { Icon } from "../components/Icons.tsx";
-import { ModelPicker, useModelCatalog } from "../components/ModelPicker.tsx";
-import { ComposerFrame, SendButton, sendOnEnter } from "../components/ComposerFrame.tsx";
+import { useModelCatalog } from "../components/ModelPicker.tsx";
+import { AskInput, type AskHandle } from "../components/AskInput.tsx";
 import { CloudDownNotice, useCloudDown } from "../components/CloudNotice.tsx";
-import { modelChoices } from "../lib/model-choices.ts";
+import { composerModels, modelChoices } from "../lib/model-choices.ts";
+import { handleOf, pickByExt, trimTail } from "../lib/attach.ts";
 import { Markdown } from "../components/Markdown.tsx";
+import { HomeWordmark } from "../components/Brand.tsx";
+import "../styles-chat-home.css";
+import { OFFICE_GETS, OFFICE_MODE_ORDER } from "../lib/office-modes.ts";
 import { QA_CITATION_KIND, qaCitationLine, type QaCitationsView } from "../lib/qa-citations.ts";
 import { fmtTime, fmtWhen } from "../lib/labels.ts";
 import { notifyDataChanged } from "../lib/events.ts";
-import { chatWaitView, deepToggleTitle, type ChatPhase, type ThinkingControl } from "../lib/chat-wait.ts";
-import { fmtWait } from "../lib/waiting.ts";
+import { chatWaitView, type ChatPhase, type ThinkingControl } from "../lib/chat-wait.ts";
+import { failedNotice, noticeText } from "../lib/chat-notice.ts";
 import { ensureAiNotice } from "../lib/ai-notice.ts";
-import { KimiPulse, LoadError } from "../components/Loading.tsx";
+import { Thinking, Working } from "../components/Activity.tsx";
+import { LoadError } from "../components/Loading.tsx";
 import { scopedKey } from "../lib/profile-scope.ts";
+import { titleFrom } from "../lib/kb-page.ts";
+import { saveToKb } from "../components/KbSave.tsx";
 
 /**
  * 问答输入框下的常驻提示（D-225）：问答用于一般法律问题；具体案件在事项里发起（事项里才有该案的客户授权与令牌化规则）。
  * 第 72 批（D-303）：移到输入框外、框下居中一行，压成一句；细节在“了解更多”浮层里。
  */
 export const CHAT_SCOPE_NOTE = "一般法律问题在这里问；涉及具体案件的材料与当事人，请在事项里发起";
+
+/** 空白页的示例问题：都是不带当事人的一般法律问题。 */
+const CHAT_TRIES = ["未实缴出资的股东转让股权后，还要承担出资责任吗？", "违约金约定过高，法院一般怎么调整？", "劳动合同到期不续签，要付经济补偿吗？"];
 
 export function ChatPage({ conversationId }: { conversationId?: string | undefined }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -40,20 +52,23 @@ export function ChatPage({ conversationId }: { conversationId?: string | undefin
   /** 打开旧对话没读到：说清楚没读到并给重试（不显示成空对话）。 */
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => (conversationId === undefined ? takeOver("chat") : ""));
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState<{ reason: string; message: string; matters?: { matter_id: string; title: string }[] } | null>(null);
   const [err, setErr] = useState("");
+  /** 云端开了通用办公才给入口（与侧栏同一口径） */
+  const [offices, setOffices] = useState(false);
+  useEffect(() => void api.officeList().then((r) => setOffices(r.configured)).catch(() => undefined), []);
   /** 删除这个问答：先问一句再删（删除后找不回来）。 */
   const [askDelete, setAskDelete] = useState(false);
   // 第 71 批（区域 2）：删除挪进标题行右侧的“…”菜单（原先是正文上方一条黑色文字链，像提示条的一部分）
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   /** 正在回答的问题与到目前为止的回答（流式）；conv 是发问时所在的会话（新问答为 undefined）。 */
-  const [pending, setPending] = useState<{ question: string; draft: string; conv: string | undefined; startedAt: number; deep: boolean; control?: ThinkingControl | undefined; phase: ChatPhase; thoughtChars: number } | null>(null);
+  const [pending, setPending] = useState<{ question: string; draft: string; conv: string | undefined; startedAt: number; deep: boolean; control?: ThinkingControl | undefined; phase: ChatPhase; thoughtChars: number; thought: string; thoughtMs?: number } | null>(null);
   const streamRef = useRef<string | null>(null);
   // 评分第一轮 8-1：点示例问题后焦点进输入框（光标在末尾），回车即可发送或接着改
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const inputRef = useRef<AskHandle | null>(null);
   // 第 71 批第三轮：新问答在回答生成中就切到它的会话（侧栏选中）；每次发送只切一次
   const adoptedRef = useRef<string | null>(null);
   // 深度思考开关（第 48 批）：关＝快速回答（通常十几秒），开＝先充分思考再答（常要 1～3 分钟）；记在本机偏好，没记过按内核缺省
@@ -153,10 +168,10 @@ export function ChatPage({ conversationId }: { conversationId?: string | undefin
             void loadList();
           }
         }
-        if (m?.type === "chat.delta" && m.stream_id === streamRef.current && typeof m.text === "string") setPending((p) => (p ? { ...p, draft: m.text, phase: "writing" } : p));
+        if (m?.type === "chat.delta" && m.stream_id === streamRef.current && typeof m.text === "string") setPending((p) => (p ? { ...p, draft: m.text, phase: "writing", ...thoughtDone(p) } : p));
         // 回答进度（第 48 批）：思考中（带思考字数）/ 撰写中
         if (m?.type === "chat.progress" && m.stream_id === streamRef.current && (m.phase === "thinking" || m.phase === "writing")) {
-          setPending((p) => (p ? { ...p, phase: m.phase, thoughtChars: Number.isSafeInteger(m.thought_chars) ? m.thought_chars : p.thoughtChars } : p));
+          setPending((p) => (p ? { ...p, phase: m.phase, thoughtChars: Number.isSafeInteger(m.thought_chars) ? m.thought_chars : p.thoughtChars, ...(typeof m.thought === "string" ? { thought: m.thought } : {}), ...(m.phase === "writing" ? thoughtDone(p) : {}) } : p));
         }
       }),
     [],
@@ -191,20 +206,26 @@ export function ChatPage({ conversationId }: { conversationId?: string | undefin
     void endRef.current?.scrollIntoView({ behavior: scrollBehavior() });
   }, [messages, pending]);
 
-  const send = async (again?: string) => {
-    const t = (again ?? text).trim();
+  /** 话里有像人名、又没换成代号的词：没有发出，等律师说一句（V56 D-541） */
+  const [namesAsk, setNamesAsk] = useState<{ values: string[]; again: string | ComposerSubmission } | null>(null);
+  const send = async (again: string | ComposerSubmission, names?: { replace?: string[]; keep?: string[] }) => {
+    const files = typeof again === "string" ? [] : again.attachments;
+    const t = typeof again === "string" ? again.trim() : trimTail(again.text, files.map((f) => f.name));
     // 一次只问一个问题（复核 Q5-01：回车不看按钮是否灰着，回答生成中再回车会并发两问）
     if (!t || streamRef.current) return;
     // 第一次用 AI 时先给律师本人看数据去向告知（第 51 批；看过一次即不再出现）
     if (!(await ensureAiNotice(api.aiNotice, api.ackAiNotice))) return;
+    /** 没发出去时正文与附件原样放回输入框 */
+    const putBack = () => (typeof again === "string" ? setText(t) : inputRef.current?.restore(again.draft));
     const from = conversationId;
     const streamId = `qs_${crypto.randomUUID().replace(/-/g, "")}`;
     streamRef.current = streamId;
     setBusy(true);
     setErr("");
     setBlocked(null);
+    setNamesAsk(null);
     setText("");
-    setPending({ question: t, draft: "", conv: from, startedAt: Date.now(), deep, control: selectedModel?.thinking, phase: "waiting", thoughtChars: 0 });
+    setPending({ question: t, draft: "", conv: from, startedAt: Date.now(), deep, control: selectedModel?.thinking, phase: "waiting", thoughtChars: 0, thought: "" });
     const settle = () => {
       if (streamRef.current !== streamId) return false;
       streamRef.current = null;
@@ -212,15 +233,18 @@ export function ChatPage({ conversationId }: { conversationId?: string | undefin
       return true;
     };
     try {
-      const r = await api.chatSendWithModel({ ...(from ? { conversation_id: from } : {}), text: t, stream_id: streamId, ...(route ? { route } : {}), deep });
+      const r = await api.chatSendWithModel({ ...(from ? { conversation_id: from } : {}), text: t, stream_id: streamId, ...(names ? { names } : {}), ...(route ? { route } : {}), deep, ...(files.length > 0 ? { stage_ids: files.map((f) => f.fileId) } : {}) });
       // 等回答期间换了会话：不把结果放进别的会话；切回了这个会话的照常显示
       if (!settle() || (convRef.current !== from && convRef.current !== r.conversation_id)) {
         if (!r.blocked) void loadList();
         return;
       }
-      if (r.blocked) {
+      if (r.names_ask?.length) {
+        setNamesAsk({ values: r.names_ask, again });
+        putBack();
+      } else if (r.blocked) {
         setBlocked(r.blocked);
-        setText(t);
+        putBack();
       } else {
         setMessages(r.messages);
         setMsgConv(r.conversation_id);
@@ -230,12 +254,36 @@ export function ChatPage({ conversationId }: { conversationId?: string | undefin
     } catch (e) {
       if (settle() && convRef.current === from) {
         setErr((e as Error).message);
-        setText(t);
+        putBack();
       }
     } finally {
       setBusy(false);
     }
   };
+
+  /** 说了怎么办之后，把刚才那句原样再发一次 */
+  const resend = async (names: { replace?: string[]; keep?: string[] }) => {
+    if (!namesAsk) return;
+    if (typeof namesAsk.again !== "string") inputRef.current?.clear();
+    await send(namesAsk.again, names);
+  };
+
+  /** 附件先在本机读一遍、核对当事人；是案件材料就不收，并指到那个事项 */
+  const stage = async (blob: Blob, name: string) => {
+    setErr("");
+    setBlocked(null);
+    try {
+      const r = await api.chatStage(blob as File, await handleOf(blob), name);
+      setFileNote([r.unread_pages > 0 ? `《${r.name}》有 ${r.unread_pages} 页没认出文字` : "", r.images > 0 ? `《${r.name}》里的 ${r.images} 张图片不会发出` : "", r.cut ? `《${r.name}》太长，只读了前 ${Math.round(r.chars / 10_000)} 万字` : ""].filter(Boolean).join("；"));
+      return { fileId: r.stage_id, name: r.name, mediaType: "" };
+    } catch (e) {
+      const d = e instanceof KernelError ? (e.detail as { matters?: { matter_id: string; title: string }[] } | undefined) : undefined;
+      if (d?.matters?.length) setBlocked({ reason: "matter_party", message: (e as Error).message, matters: d.matters });
+      else setErr((e as Error).message);
+      throw e;
+    }
+  };
+  const [fileNote, setFileNote] = useState("");
 
   const remove = async () => {
     if (!conversationId) return;
@@ -266,8 +314,11 @@ export function ChatPage({ conversationId }: { conversationId?: string | undefin
 
   // 当前所选（或缺省）模型：深度思考开关的说明与显示取决于它（第 49 批）
   const selectedModel = models.find((c) => c.alias === route) ?? null;
+  const kimi = composerModels(qaCatalog ? modelChoices(qaCatalog) : legacyModels.map((c) => ({ id: c.alias, label: c.label, description: c.note, available: true, isDefault: c.default })), qaCatalog?.problem ? { text: qaCatalog.problem.text, onRetry: retryQaCatalog } : null);
+  const thinkingOf = (id: string) => models.find((m) => m.alias === id)?.thinking ?? "none";
+  const blank = messages.length === 0 && !pending && !opening && loadErr === null;
   return (
-    <div className={`chat${messages.length === 0 && !pending && !opening && loadErr === null ? " chat-blank" : ""}`}>
+    <div className={`chat${blank ? " chat-blank" : ""}`}>
       <main className="chat-main">
         {/* 问答记录只在这台电脑上，留存到你删除（驻留面第 27 类）。第 71 批（区域 2）：删除收进右上角“…”菜单、红字、二次确认 */}
         {conversationId && !answeringHere && (
@@ -298,38 +349,28 @@ export function ChatPage({ conversationId }: { conversationId?: string | undefin
           {opening && <ChatSkeleton />}
           {loadErr !== null && <LoadError what="这个对话的记录" message={loadErr} onRetry={() => setReloadKey((k) => k + 1)} />}
           {!opening && loadErr === null && messages.length === 0 && !blocked && !(pending && pending.conv === conversationId) && (
-            <div className="chat-empty">
-              <h2>法律问答</h2>
-              <p className="muted">可以这样问（点一下填入）：</p>
-              {/* 空态给出可点击的示例问题（Y4 C-2） */}
-              <div className="chat-examples">
-                {["股权转让中，未实缴出资股东的补足责任如何认定？", "买卖合同逾期付款违约金过高时，法院一般如何调整？", "劳动合同到期不续签，用人单位需要支付经济补偿吗？"].map((q) => (
-                  <button
-                    key={q}
-                    className="chip chat-example"
-                    onClick={() => {
-                      setText(q);
-                      requestAnimationFrame(() => {
-                        const el = inputRef.current;
-                        if (!el) return;
-                        el.focus();
-                        el.setSelectionRange(el.value.length, el.value.length);
-                      });
-                    }}
-                  >
-                    {q}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <HomeWordmark chat />
           )}
           {!opening && messages.map((m, i) => {
             // 第 71 批（区域 2）：回答下方常驻“复制 / 重新回答”（重新回答 = 把上一问再问一次，新回答接在后面；只在最后一条回答上）
             const isLast = i === messages.length - 1;
-            const prevQ = m.role === "assistant" ? [...messages.slice(0, i)].reverse().find((x) => x.role === "user")?.text : undefined;
+            const prevQ = m.role === "assistant" || m.role === "notice" ? [...messages.slice(0, i)].reverse().find((x) => x.role === "user")?.text : undefined;
+            // 没取得回答：给“再试一次”，不用律师重打一遍问题（UI 评审第 13 条）
+            const failed = m.role === "notice" && failedNotice(m.text);
             return (
               <div key={m.message_id} className={`msg msg-${m.role}`}>
-                {m.role === "assistant" ? <Markdown text={m.text} /> : <div className="msg-text">{m.text}</div>}
+                {m.thinking && <Thinking text={m.thinking.text} durationMs={m.thinking.ms} />}
+                {m.role === "assistant" ? <Markdown text={m.text} /> : <div className="msg-text">{m.role === "notice" ? noticeText(m.text) : m.text}</div>}
+                {m.attachments && m.attachments.length > 0 && (
+                  <div className="office-turn-atts">
+                    {m.attachments.map((a) => (
+                      <span key={a.name} className="office-att office-att-static" title={`读了约 ${a.chars.toLocaleString()} 字`}>
+                        <Icon.file />
+                        <span className="office-att-name">{a.name}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
                 {m.citations && <CitationCheck c={m.citations} />}
                 <div className="msg-meta">
                   <span title={fmtTime(m.created_at)}>
@@ -337,6 +378,13 @@ export function ChatPage({ conversationId }: { conversationId?: string | undefin
                     {fmtWhen(m.created_at)}
                   </span>
                   {m.stopped && <span className="msg-stopped">已停止</span>}
+                  {failed && isLast && prevQ && (
+                    <span className="msg-actions">
+                      <button type="button" className="msg-act" disabled={busy} onClick={() => void send(prevQ)}>
+                        再试一次
+                      </button>
+                    </span>
+                  )}
                   {m.role === "assistant" && (
                     <span className="msg-actions">
                       <button
@@ -350,6 +398,9 @@ export function ChatPage({ conversationId }: { conversationId?: string | undefin
                         }}
                       >
                         {copied === m.message_id ? "已复制" : "复制"}
+                      </button>
+                      <button type="button" className="msg-act" title="删改后存成一条知识，以后查、以后带进任务" onClick={() => saveToKb({ source: { answer: true }, title: titleFrom(prevQ ?? ""), body: m.text })}>
+                        存进知识库
                       </button>
                       {isLast && prevQ && (
                         <button type="button" className="msg-act" disabled={busy} title="把上一问再问一次，新回答接在后面" onClick={() => void send(prevQ)}>
@@ -373,6 +424,7 @@ export function ChatPage({ conversationId }: { conversationId?: string | undefin
               )}
               {/* 逐字出现时最后一个字后面一根闪动的光标（第 71 批第三轮：跟在字后，不另起一行；样式表 .is-streaming） */}
               <div className={`msg msg-assistant${pending.draft ? " is-streaming" : ""}`} aria-live="polite" aria-busy="true">
+                <Thinking text={pending.thought} streaming={!pending.draft && pending.phase === "thinking"} startedAt={new Date(pending.startedAt).toISOString()} {...(pending.thoughtMs === undefined ? {} : { durationMs: pending.thoughtMs })} />
                 {pending.draft && <Markdown text={pending.draft} />}
                 <ChatWait pending={pending} now={now} />
               </div>
@@ -390,6 +442,15 @@ export function ChatPage({ conversationId }: { conversationId?: string | undefin
               )}
             </div>
           )}
+          {namesAsk && (
+            <div className="banner banner-orange" role="alert">
+              {namesAsk.values.map((v) => `“${v}”`).join("、")}像是人名，还没换成代号，这句话没有发出。
+              <div className="banner-actions">
+                <button className="btn-primary btn-sm" onClick={() => void resend({ replace: namesAsk.values })}>换成代号再发</button>
+                <button className="btn-ghost btn-sm" onClick={() => void resend({ keep: namesAsk.values })}>不是人名，照原文发</button>
+              </div>
+            </div>
+          )}
           {err && <div className="banner banner-red">{err}</div>}
           <div ref={endRef} />
         </div>
@@ -399,40 +460,66 @@ export function ChatPage({ conversationId }: { conversationId?: string | undefin
               <CloudDownNotice what="问答记录照常可看" />
             </div>
           )}
-          <ComposerFrame
-            className="chat-composer"
-            // 左槽：深度思考（与任务输入框的运行模式同一种胶囊）；模型不可控时不显示开关，免得点了不起作用
-            left={
-              selectedModel?.thinking !== "none" ? (
-                // 第三轮：开 / 关两态一眼可辨（关：灰描边；开：浅蓝底 + 蓝字 + 蓝图标，与 Kimi 原厂同类开关同口径）
-                <button type="button" className={`deep-toggle${deep ? " on" : ""}`} role="switch" aria-checked={deep} aria-pressed={deep} onClick={toggleDeep} title={deepToggleTitle(deep, selectedModel?.thinking, selectedModel?.label)}>
-                  <Icon.sparkle />
-                  深度思考
-                </button>
-              ) : null
-            }
-            // 右槽：模型（与首页同一个选择器、同一份云端目录）+ 发送 / 停止
-            right={
-              <ModelPicker
-                title="问答模型"
-                choices={qaCatalog ? modelChoices(qaCatalog) : legacyModels.map((c) => ({ id: c.alias, label: c.label, description: c.note.replace(/^缺省[，,、]\s*/, ""), available: true, isDefault: c.default }))}
-                value={route}
-                onChange={chooseModel}
-                foot="按实际用量计入你的额度。"
-                problem={qaCatalog?.problem ? { text: qaCatalog.problem.text, onRetry: retryQaCatalog } : null}
-              />
-            }
-            send={<SendButton busy={busy} onStop={stop} disabled={!text.trim()} onSend={() => void send()} />}
-          >
-            <textarea
-              ref={inputRef}
-              placeholder="输入法律问题，例如：股东未经其他股东同意对外转让股权，合同是否有效？"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={sendOnEnter(() => void send())}
-            />
-          </ComposerFrame>
+          <AskInput
+            key={conversationId ?? "new"}
+            scopeKey={`chat:${conversationId ?? "new"}`}
+            handle={inputRef}
+            autoFocus
+            value={text}
+            onChange={setText}
+            placeholder="输入法律问题，例如：股东未经其他股东同意对外转让股权，合同是否有效？"
+            running={busy}
+            onStop={stop}
+            models={kimi.models.map((m) => ({ ...m, ...(thinkingOf(m.id) === "none" ? {} : { thinking: "toggle" as const }) }))}
+            modelOptions={kimi.options}
+            onModelOption={(id) => id === "retry" && retryQaCatalog()}
+            modelId={route ?? kimi.models[0]?.id ?? ""}
+            onModel={chooseModel}
+            effort={deep ? "on" : "off"}
+            onEffort={(v) => (v !== "off") !== deep && toggleDeep()}
+            filesEntry={{ name: "文件", desc: "Word、PDF、Excel、PPT、文本，不放案件材料" }}
+            pickFiles={() => pickByExt(CHAT_FILES)}
+            upload={stage}
+            onAttachments={(ids) => ids.length === 0 && setFileNote("")}
+            onNotify={(n) => n.severity === "error" && setErr([n.title, n.message].filter(Boolean).join("："))}
+            onSubmit={(s) => {
+              if (busy) return;
+              setText("");
+              void send(s);
+            }}
+            footer={fileNote ? <p className="composer-note">{fileNote}</p> : null}
+          />
           {modelErr && <p className="composer-foot" role="alert">{modelErr}</p>}
+          {blank && (
+            <div className="chat-starters">
+              {offices && (
+                <div className="chat-modes" role="group" aria-label="做一份办公材料">
+                  {OFFICE_MODE_ORDER.map((m) => (
+                    <button key={m} type="button" className="chat-mode" title={`${OFFICE_GETS[m].gets}（不挂事项）`} onClick={() => nav(`/office/new/${m}`)}>
+                      <span aria-hidden="true">{Icon[OFFICE_GETS[m].icon]()}</span>
+                      {OFFICE_GETS[m].label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="chat-tries">
+                <span>试试：</span>
+                {CHAT_TRIES.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    className="chat-try"
+                    onClick={() => {
+                      setText(q);
+                      requestAnimationFrame(() => inputRef.current?.focus());
+                    }}
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {/* D-225：问答不绑定事项、不查客户授权——常驻说明适用范围（框外一行），细节在“了解更多”浮层 */}
           <ChatScopeNote />
         </div>
@@ -473,28 +560,19 @@ function ChatScopeNote() {
   );
 }
 
+/** 问答能读的文件；图片里的字核对不了当事人，先不收 */
+const CHAT_FILES = ["docx", "pdf", "xlsx", "pptx", "txt", "md", "csv"];
 const MODEL_KEY = "kwl.chat.model";
 const DEEP_KEY = "kwl.chat.deep";
 
-/**
- * 等回答时的状态（第 48 批；第 51 批统一等待反馈）：Kimi 蓝点呼吸 + 一句话说明现在在做什么 + 已用时间 + 补充说明。
- * 蓝点本身就是“还在动”的信号，不再叠一条不定长进度条（不画假进度，视觉也更干净）；已用时间用全库统一写法 fmtWait。
- * 回答已经开始逐字出现时只留一行“正在撰写回答… 已用时间”，不挡正文。停止回答在输入框右侧的发送 / 停止按钮与 Esc（第 71 批，见上面 stop）。
- */
+/** 开始写正文了：思考到此为止，记下想了多久（只记第一次）。 */
+const thoughtDone = (p: { startedAt: number; thought: string; thoughtMs?: number }): { thoughtMs?: number } => (p.thought && p.thoughtMs === undefined ? { thoughtMs: Date.now() - p.startedAt } : {});
+
+/** 等回答时的状态：原厂的处理中动效 + 现在在做什么 + 已用时间；想得久了补一句说明。停止在输入框右侧（第 71 批）。 */
 function ChatWait({ pending, now }: { pending: { draft: string; startedAt: number; deep: boolean; control?: ThinkingControl | undefined; phase: ChatPhase; thoughtChars: number }; now: number }) {
-  const elapsedMs = Math.max(0, now - pending.startedAt);
   const phase: ChatPhase = pending.draft ? "writing" : pending.phase;
-  const v = chatWaitView({ deep: pending.deep, phase, elapsedMs, thoughtChars: pending.thoughtChars, control: pending.control });
-  return (
-    <div className={`chat-wait${phase === "writing" ? " chat-wait-writing" : ""}`} role="status">
-      <div className="chat-wait-head">
-        <KimiPulse size="md" />
-        <span className="chat-wait-title">{v.title}</span>
-        <span className="chat-wait-time">已用时 {fmtWait(elapsedMs)}</span>
-      </div>
-      {v.hint && <div className="chat-wait-hint">{v.hint}</div>}
-    </div>
-  );
+  const v = chatWaitView({ deep: pending.deep, phase, elapsedMs: Math.max(0, now - pending.startedAt), thoughtChars: pending.thoughtChars, control: pending.control });
+  return <Working label={v.title} since={pending.startedAt} hint={v.hint} />;
 }
 
 /** 打开旧对话时的占位：一问一答两组气泡形状（第 51 批），读屏念“正在载入对话”。 */

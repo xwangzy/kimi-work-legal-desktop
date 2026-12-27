@@ -52,7 +52,7 @@ export function EditionTag({ text = "法律版", className = "" }: { text?: stri
  */
 export function BrandLockup({ edition = "法律版", compact = false, size = "sm" }: { edition?: string; compact?: boolean; size?: "sm" | "lg" }) {
   return (
-    <span className={`brand-lockup${compact ? " compact" : ""}${size === "lg" ? " brand-lg" : ""}`} aria-label={`Kimi Work ${edition}`}>
+    <span className={`brand-lockup${compact ? " compact" : ""}${size === "lg" ? " brand-lg" : ""}`} role="img" aria-label={`Kimi Work ${edition}`}>
       <KimiMark className="brand-logo" />
       {!compact && (
         <span className="brand-words" aria-hidden="true">
@@ -65,5 +65,22 @@ export function BrandLockup({ edition = "法律版", compact = false, size = "sm
         </span>
       )}
     </span>
+  );
+}
+
+/**
+ * 首页中央的字标：Work 写“Kimi Work〔法律版〕”，Chat 写“Kimi〔法律问答〕”。
+ * 随包字体“KWL Brand”（Inter 800，第 72 批）：两端同一字形、同一字宽（48px、字距 -0.02em 实测约 237.7 / 99.6），右上小标不会离开字标。
+ */
+export function HomeWordmark({ chat = false }: { chat?: boolean }) {
+  return (
+    <h1 className="home-wordmark" aria-label={chat ? "Kimi 法律问答" : "Kimi Work 法律版"}>
+      <svg className="home-wordmark-svg" viewBox={chat ? "0 0 101 52" : "0 0 239 52"} role="presentation" aria-hidden="true">
+        <text className="brand-wordmark-text" x="0" y="44" fill="currentColor" fontSize="48">
+          {chat ? "Kimi" : "Kimi Work"}
+        </text>
+      </svg>
+      <span className="home-wordmark-tag">{chat ? "法律问答" : "法律版"}</span>
+    </h1>
   );
 }

@@ -3,15 +3,13 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { join } from "node:path";
 
 const src = (f: string) => readFileSync(join(import.meta.dirname, "../src", f), "utf8");
 
-test("页签：专业数据库在套餐与用量之后；prodb / plugins 旧地址落到这里", async () => {
-  const c = src("pages/Connections.tsx");
-  assert.match(c, /usage: "套餐与用量",\n  databases: "专业数据库",\n  backup:/);
-  assert.match(c, /tab === "databases" && <ProDatabases platform=\{platformDbs\} \/>/);
+test("页签：prodb / plugins 旧地址落到这里", async () => {
+  assert.match(src("pages/Connections.tsx"), /tab === "databases" && \(\s*<>[\s\S]{0,120}?<ProDatabases platform=\{platformDbs\} \/>\s*<SourcesTab /, "本机法规库与外部数据库在同一页");
   assert.match(src("App.tsx"), /if \(a === "prodb" \|\| a === "plugins"\) return "databases";/);
 });
 

@@ -5,7 +5,8 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { unwrapMatterKey } from "@zr-legal/keys";
-import { getDeviceKeys, getNodeDeviceKeys, keysDirOf } from "../src/index.ts";
+import { getDeviceKeys, keysDirOf } from "../src/index.ts";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeKernel, type TestKernel } from "./helpers.ts";
 
@@ -45,7 +46,7 @@ test("authorize → 节点设备解得开；revoke → 新内容解不开", asyn
 
   // 节点设备可解当前纪元事项密钥（与宿主设备同一把）
   const keysDir = keysDirOf(join(tk.dir, "node-firm"));
-  const nodeKeys = getNodeDeviceKeys(keysDir);
+  const nodeKeys = JSON.parse(readFileSync(join(keysDir, "node-device.json"), "utf8")) as { encPrivateKeyPem: string };
   const wrap = kernel.db.get<{ wrapped_key: string }>(`SELECT wrapped_key FROM matter_keys WHERE matter_id = ? AND epoch = 1 AND wrapped_for = ?`, [matter.matter_id, nodeDeviceId])!;
   const kNode = unwrapMatterKey(wrap.wrapped_key, nodeKeys.encPrivateKeyPem);
   assert.deepEqual(kNode, hostUnwrap(matter.matter_id, 1), "节点与宿主应解出同一把事项密钥");

@@ -16,9 +16,17 @@ const MAX_TOTAL_UNCOMPRESSED = 300 * 1024 * 1024;
 export interface ZipEntryOut {
   name: string;
   data: Buffer;
+  /** 文件日期（YYYY-MM-DD），解压出来就是这一天。不写的话留空：同样内容要写出同样字节的（Word、Excel）不写 */
+  day?: string;
 }
 
-interface ReadEntry {
+/** ZIP 里的日期格式：1980 年起，年 7 位、月 4 位、日 5 位 */
+const dosDay = (day: string | undefined): number => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day ?? "");
+  return m && Number(m[1]) >= 1980 ? ((Number(m[1]) - 1980) << 9) | (Number(m[2]) << 5) | Number(m[3]) : 0;
+};
+
+export interface ReadEntry {
   name: string;
   method: number;
   compressed: Buffer;
@@ -27,25 +35,25 @@ interface ReadEntry {
 }
 
 export function readZipText(buf: Buffer, name: string): string | null {
-  const entry = listEntries(buf).find((e) => e.name === name);
+  const entry = listZipEntries(buf).find((e) => e.name === name);
   if (!entry) return null;
-  return inflateEntry(entry).toString("utf8");
+  return readZipEntry(entry).toString("utf8");
 }
 
 export function readZipEntries(buf: Buffer): Map<string, Buffer> {
   const out = new Map<string, Buffer>();
-  for (const e of listEntries(buf)) out.set(e.name, inflateEntry(e));
+  for (const e of listZipEntries(buf)) out.set(e.name, readZipEntry(e));
   return out;
 }
 
 /** 只解压需要的条目（复核 B13-O01：表格里的图片等不解压）。 */
 export function readZipSelected(buf: Buffer, want: (name: string) => boolean): Map<string, Buffer> {
   const out = new Map<string, Buffer>();
-  for (const e of listEntries(buf)) if (want(e.name)) out.set(e.name, inflateEntry(e));
+  for (const e of listZipEntries(buf)) if (want(e.name)) out.set(e.name, readZipEntry(e));
   return out;
 }
 
-function listEntries(buf: Buffer): ReadEntry[] {
+export function listZipEntries(buf: Buffer): ReadEntry[] {
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65536); i--) {
     if (buf.readUInt32LE(i) === EOCD_SIG) {
@@ -86,7 +94,7 @@ function listEntries(buf: Buffer): ReadEntry[] {
   return entries;
 }
 
-function inflateEntry(e: ReadEntry): Buffer {
+export function readZipEntry(e: ReadEntry): Buffer {
   if (e.method === 0) {
     if (e.compressed.length > e.size) throw new DomainError("unsupported_file", "文件已损坏（压缩包条目比声明的大）", 422);
     return Buffer.from(e.compressed);
@@ -152,6 +160,7 @@ export function writeRawZip(entries: ZipEntryOut[]): Buffer {
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(0x0800, 6); // UTF-8 名称
     local.writeUInt16LE(8, 8);
+    local.writeUInt16LE(dosDay(e.day), 12);
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(compressed.length, 18);
     local.writeUInt32LE(e.data.length, 22);
@@ -165,6 +174,7 @@ export function writeRawZip(entries: ZipEntryOut[]): Buffer {
     cd.writeUInt16LE(20, 6);
     cd.writeUInt16LE(0x0800, 8);
     cd.writeUInt16LE(8, 10);
+    cd.writeUInt16LE(dosDay(e.day), 14);
     cd.writeUInt32LE(crc, 16);
     cd.writeUInt32LE(compressed.length, 20);
     cd.writeUInt32LE(e.data.length, 24);

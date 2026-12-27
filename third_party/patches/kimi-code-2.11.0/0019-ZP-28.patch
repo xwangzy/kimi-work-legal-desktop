@@ -1,0 +1,207 @@
+ZP-28 会话占用只在本进程内登记
+
+diff --git a/packages/agent-core-v2/src/app/composition/modules/storage.ts b/packages/agent-core-v2/src/app/composition/modules/storage.ts
+index fabfef940ce34ab1990e60a6c67d511b12f69440..804c6dea38b2ce81078d6e228c52bff410691608 100644
+--- a/packages/agent-core-v2/src/app/composition/modules/storage.ts
++++ b/packages/agent-core-v2/src/app/composition/modules/storage.ts
+@@ -8,7 +8,7 @@ import { AppendLogStore } from '#/persistence/backends/node-fs/appendLogStore';
+ import { JsonAtomicDocumentStore, TomlAtomicDocumentStore } from '#/persistence/backends/node-fs/atomicDocumentStore';
+ import { BlobStoreService } from '#/persistence/backends/node-fs/blobStoreService';
+ import { FileStorageService } from '#/persistence/backends/node-fs/fileStorageService';
+-import { SessionLockService } from '#/persistence/backends/node-fs/sessionLockService';
++import { InMemorySessionLockService } from '#/persistence/backends/memory/sessionLockService';
+ import { SqliteQueryStore } from '#/persistence/backends/sqlite/sqliteQueryStore';
+ import { IAppendLogStore } from '#/persistence/interface/appendLogStore';
+ import { IAtomicDocumentStore, IAtomicTomlDocumentStore } from '#/persistence/interface/atomicDocumentStore';
+@@ -34,7 +34,7 @@ export function storageModule(options: StorageModuleOptions): CompositionModule
+       add(ISessionIndex, FileSessionIndex, ScopeActivation.OnScopeCreated, 'sessionIndex');
+       add(ISessionIndexMirror, SessionIndexMirror, ScopeActivation.OnScopeCreated, 'sessionIndex');
+       add(IAppendLogStore, AppendLogStore, ScopeActivation.OnScopeCreated, 'storage');
+-      add(ISessionLockService, SessionLockService, ScopeActivation.OnScopeCreated, 'storage');
++      add(ISessionLockService, InMemorySessionLockService, ScopeActivation.OnScopeCreated, 'storage');
+       add(IAtomicDocumentStore, JsonAtomicDocumentStore, ScopeActivation.OnScopeCreated, 'storage');
+       add(IAtomicTomlDocumentStore, TomlAtomicDocumentStore, ScopeActivation.OnScopeCreated, 'storage');
+       add(IBlobStore, BlobStoreService, ScopeActivation.OnScopeCreated, 'blobStore');
+diff --git a/packages/agent-core-v2/src/app/sessionPresence/sessionPresenceService.ts b/packages/agent-core-v2/src/app/sessionPresence/sessionPresenceService.ts
+index fb61a5182f9bc710912d0376213e326adb674ff0..412ffe28b2d6cf33d21fd4bf3ea854f6e1e4f47c 100644
+--- a/packages/agent-core-v2/src/app/sessionPresence/sessionPresenceService.ts
++++ b/packages/agent-core-v2/src/app/sessionPresence/sessionPresenceService.ts
+@@ -1,16 +1,6 @@
+-import { randomUUID } from 'node:crypto';
+-import fs from 'node:fs';
+-import os from 'node:os';
+-
+-import { join, resolve } from 'pathe';
++import { resolve } from 'pathe';
+ 
+ import { Disposable, type IDisposable } from '#/_base/di/lifecycle';
+-import { ILogService } from '#/_base/log/log';
+-import {
+-  currentProcessLiveness,
+-  processStampAlive,
+-  type ProcessStamp,
+-} from '#/_base/utils/processLiveness';
+ import { workspaceRootKey } from '#/_base/utils/workdir-slug';
+ import { IBootstrapService } from '#/app/bootstrap/bootstrap';
+ import { ISessionIndex, type SessionSummary } from '#/app/sessionIndex/sessionIndex';
+@@ -21,84 +11,25 @@ import { projectPersistenceScope, sessionDirOf } from '#/project/sessionLifecycl
+ 
+ import {
+   ISessionPresence,
+-  SESSION_PRESENCE_DIR,
+   type SessionsUnder,
+   type SessionsUnderOptions,
+ } from './sessionPresence';
+ 
+-const PRESENCE_MARKER_VERSION = 1;
+-
+-interface PresenceMarker extends ProcessStamp {
+-  readonly version: number;
+-}
+-
+-const NOOP: IDisposable = { dispose: () => {} };
+-
+ export class SessionPresenceService extends Disposable implements ISessionPresence {
+   declare readonly _serviceBrand: undefined;
+ 
+-  private readonly hostname = os.hostname();
+-  private readonly startedAt = Math.round(performance.timeOrigin);
+-  private readonly markers = new Set<string>();
+   private readonly openDirs = new Map<string, number>();
+-  private disposed = false;
+-  private readonly exitListener = (): void => {
+-    for (const marker of this.markers) unlinkSilent(marker);
+-  };
+ 
+   constructor(
+     @IBootstrapService private readonly bootstrap: IBootstrapService,
+     @ISessionIndex private readonly index: ISessionIndex,
+     @IHostFileSystem private readonly hostFs: IHostFileSystem,
+-    @ILogService private readonly log: ILogService,
+   ) {
+     super();
+   }
+ 
+   markOpen(sessionDir: string): IDisposable {
+-    if (this.disposed) return NOOP;
+-    const release = this.holdOpen(sessionDir);
+-    const dir = join(sessionDir, SESSION_PRESENCE_DIR);
+-    const marker = join(dir, `${process.pid}-${randomUUID()}.json`);
+-    const liveness = currentProcessLiveness();
+-    const body: PresenceMarker = {
+-      version: PRESENCE_MARKER_VERSION,
+-      pid: process.pid,
+-      hostname: this.hostname,
+-      startedAt: this.startedAt,
+-      ...(liveness === undefined ? {} : { liveness }),
+-    };
+-    try {
+-      fs.mkdirSync(dir, { recursive: true });
+-      const staged = `${marker}.tmp`;
+-      fs.writeFileSync(staged, JSON.stringify(body));
+-      fs.renameSync(staged, marker);
+-    } catch (error) {
+-      this.log.warn(`cannot mark session ${sessionDir} as open: ${String(error)}`);
+-      return { dispose: release };
+-    }
+-    if (this.markers.size === 0) process.on('exit', this.exitListener);
+-    this.markers.add(marker);
+-    return {
+-      dispose: () => {
+-        if (!this.markers.delete(marker)) return;
+-        release();
+-        unlinkSilent(marker);
+-        if (this.markers.size === 0) process.off('exit', this.exitListener);
+-      },
+-    };
+-  }
+-
+-  override dispose(): void {
+-    if (this.disposed) return;
+-    this.disposed = true;
+-    this.openDirs.clear();
+-    if (this.markers.size > 0) {
+-      for (const marker of this.markers) unlinkSilent(marker);
+-      this.markers.clear();
+-      process.off('exit', this.exitListener);
+-    }
+-    super.dispose();
++    return { dispose: this.holdOpen(sessionDir) };
+   }
+ 
+   async sessionsUnder(dir: string, options: SessionsUnderOptions = {}): Promise<SessionsUnder> {
+@@ -122,7 +53,7 @@ export class SessionPresenceService extends Disposable implements ISessionPresen
+       if (summary.environmentId !== undefined && summary.environmentId !== LOCAL_ENVIRONMENT_ID) continue;
+       if (summary.cwd === undefined || !(await under(summary.cwd))) continue;
+       const excluded = excludedIds.has(summary.id);
+-      if (this.hasLiveMarker(summary, excluded)) openSessionIds.push(summary.id);
++      if (this.isOpen(summary, excluded)) openSessionIds.push(summary.id);
+       else if (!excluded) closedSessionCount += 1;
+     }
+     return { openSessionIds, closedSessionCount };
+@@ -141,32 +72,13 @@ export class SessionPresenceService extends Disposable implements ISessionPresen
+     };
+   }
+ 
+-  private hasLiveMarker(summary: SessionSummary, excludeOwnMarker: boolean): boolean {
++  private isOpen(summary: SessionSummary, excludeOne: boolean): boolean {
+     const sessionDir = sessionDirOf(
+       this.bootstrap.homeDir,
+       projectPersistenceScope(this.bootstrap.scope('sessions'), summary.projectId),
+       summary.id,
+     );
+-    const ownCount = this.openDirs.get(resolve(sessionDir)) ?? 0;
+-    if (ownCount > (excludeOwnMarker ? 1 : 0)) return true;
+-    const dir = join(sessionDir, SESSION_PRESENCE_DIR);
+-    let names: string[];
+-    try {
+-      names = fs.readdirSync(dir);
+-    } catch {
+-      return false;
+-    }
+-    let alive = false;
+-    for (const name of names) {
+-      if (!name.endsWith('.json')) continue;
+-      const markerPath = join(dir, name);
+-      if (excludeOwnMarker && this.markers.has(markerPath)) continue;
+-      const marker = readMarker(markerPath);
+-      if (marker === undefined) continue;
+-      if (processStampAlive(marker, this.hostname)) alive = true;
+-      else unlinkSilent(markerPath);
+-    }
+-    return alive;
++    return (this.openDirs.get(resolve(sessionDir)) ?? 0) > (excludeOne ? 1 : 0);
+   }
+ }
+ 
+@@ -176,30 +88,3 @@ function isUnder(key: string, roots: ReadonlySet<string>): boolean {
+   }
+   return false;
+ }
+-
+-function readMarker(path: string): ProcessStamp | undefined {
+-  try {
+-    const parsed = JSON.parse(fs.readFileSync(path, 'utf8')) as Partial<PresenceMarker>;
+-    if (typeof parsed.pid !== 'number' || typeof parsed.startedAt !== 'number') return undefined;
+-    const liveness =
+-      typeof parsed.liveness === 'string' && parsed.liveness.length > 0
+-        ? parsed.liveness
+-        : undefined;
+-    return {
+-      pid: parsed.pid,
+-      hostname: typeof parsed.hostname === 'string' ? parsed.hostname : '',
+-      startedAt: parsed.startedAt,
+-      ...(liveness === undefined ? {} : { liveness }),
+-    };
+-  } catch {
+-    return undefined;
+-  }
+-}
+-
+-function unlinkSilent(path: string): void {
+-  try {
+-    fs.unlinkSync(path);
+-  } catch {
+-    return;
+-  }
+-}

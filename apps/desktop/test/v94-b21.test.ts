@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { columnApplies, isOpen, tableCounts, whenText, type CellView } from "../src/lib/table-review.ts";
 import { factMarksSummary, previewFactMarks } from "../src/lib/citation-review.ts";
-import { factSupOf } from "../src/lib/safe-preview.ts";
+import { factSupOf } from "../src/lib/marks.ts";
 import { deliveryPackage, PACKAGE_REASON_TEXT } from "../src/lib/deliverables.ts";
 import { RELATION_LABEL } from "../src/lib/risk-ladder.ts";
 
@@ -48,11 +48,11 @@ test("事实角标：已确认 / 未确认的说法与颜色；悬停写事实�
   assert.match(marks[0]!.title, /买方签收全部货物\n  出处《签收单\.pdf》：“买方于/);
   // 第 77 批：含义说明由每处的上标（factSupOf）加在最前面，再写这一处的事实
   assert.match(marks[1]!.title, /卖方催款（未确认）/);
-  assert.match(factSupOf(marks[1]!.fact!, marks[1]!.title).title, /^未确认：这处写到的事实律师还没确认，或写了已确认事实里没有的内容（如推算出的日期、金额）。签发前请到事项“事实”里确认或改正。[\s\S]*卖方催款（未确认）/);
+  assert.match(factSupOf(marks[1]!.fact!, marks[1]!.title).title, /^未确认：这处写到的事实律师还没确认。签发前请到事项“事实”里确认或改正。[\s\S]*卖方催款（未确认）/);
   assert.equal(factMarksSummary([]), "");
-  assert.equal(factMarksSummary([{ raw: "x", nth: 1, status: "confirmed", facts: [] }, { raw: "y", nth: 1, status: "proposed", facts: [] }]), "文中 2 处写到事项事实：已确认 1 · 未确认 1");
+  assert.equal(factMarksSummary([{ raw: "x", nth: 1, status: "confirmed", facts: [] }, { raw: "y", nth: 1, status: "proposed", facts: [] }]), "文中 2 处写到事项事实：已确认 1 处 · 清单里没有 1 处");
   // 第 77 批：每处事实各一枚上标——同段两处各算一处
-  assert.equal(factMarksSummary([{ raw: "x", nth: 1, status: "proposed", facts: [], para: 3 }, { raw: "y", nth: 1, status: "proposed", facts: [], para: 3 }, { raw: "z", nth: 1, status: "confirmed", facts: [], para: 5 }]), "文中 3 处写到事项事实：已确认 1 · 未确认 2");
+  assert.equal(factMarksSummary([{ raw: "x", nth: 1, status: "proposed", facts: [], para: 3 }, { raw: "y", nth: 1, status: "proposed", facts: [], para: 3 }, { raw: "z", nth: 1, status: "confirmed", facts: [], para: 5 }]), "文中 3 处写到事项事实：已确认 1 处 · 清单里没有 2 处");
   assert.deepEqual(previewFactMarks(undefined), []);
 });
 

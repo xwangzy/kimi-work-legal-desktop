@@ -56,6 +56,14 @@ test("转发前换句柄：导出类剥掉渲染进程自带的 save_path，只�
   assert.deepEqual(fd.resolveFileParams("kernel.status", null, s).params, {});
 });
 
+test("知识库（V57 D-744）：导入只收选定的文件夹，导出只写到选定的位置；页面自带的路径一律剥掉", () => {
+  const s = fd.createHandleStore();
+  assert.deepEqual(fd.resolveFileParams("kb.import", { path: "/Users/x/.ssh" }, s).params, {});
+  assert.deepEqual(fd.resolveFileParams("kb.import", { folder_handle: s.issue("folder", "/Users/x/Documents/笔记") }, s).params, { path: "/Users/x/Documents/笔记" });
+  assert.deepEqual(fd.resolveFileParams("kb.export", { limited: true, save_path: "/etc/hosts" }, s).params, { limited: true });
+  assert.deepEqual(fd.resolveFileParams("kb.export", { save_handle: s.issue("save", "/Users/x/Documents/知识库.zip") }, s).params, { save_path: "/Users/x/Documents/知识库.zip" });
+});
+
 test("保存目标风险：OneDrive（环境变量与路径名）、iCloud/云存储、UNC 网络路径；普通本机目录无风险", () => {
   const env = { OneDrive: "C:\\Users\\张律师\\OneDrive - 某律所", OneDriveCommercial: "" };
   assert.equal(fd.classifySaveTarget("C:\\Users\\张律师\\OneDrive - 某律所\\文档\\a.docx", env, "win32"), "onedrive");

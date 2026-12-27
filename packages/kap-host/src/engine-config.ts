@@ -7,10 +7,16 @@
  * - mcp.json：上游经 `IHostFileSystem` 读取 `<home>/mcp.json`，由宿主文件系统包装层从内存返回（同样不可写、不可删）。
  * - 两份内容的摘要进入能力账本与审计（取证：本事项引擎当时运行的是哪一份配置）。
  */
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@zr-legal/domain";
 import { join } from "node:path";
 
 export const MAIN_MODEL = "legal/k3";
+/**
+ * K3 给引擎的上下文窗口（V56，D-557）。原厂给 K3 配 1,048,576；我们原先按 K2 系列的 262,144 配，真实任务写到一半（21 万）就被压缩，
+ * 助手丢了刚写好的稿子，答辩状、合同审查都因此整份重写、丢句子。真实模型实测 k3.2-flash 49.7 万、k3.1-pro 35.2 万都正常返回。
+ * 取原厂的一半：真实任务最长约 60 万字，够用；再大，单步读缓存的费用和等待都跟着涨。云端目录写了更小的，按目录。
+ */
+export const MAIN_CONTEXT = 524_288;
 /** 模型别名（云端模型目录的 id；第 66 批）。 */
 export const MODEL_ID_RE = /^[a-z0-9][a-z0-9._/-]{1,47}$/;
 
@@ -34,6 +40,13 @@ export function engineCapabilitiesOf(spec: TaskModelSpec): string[] {
   if (spec.thinking === "effort" && spec.capabilities.includes("thinking")) caps.push("thinking");
   return caps;
 }
+
+/**
+ * 思考档位从第一次请求起写明（V57）：不写时引擎第一次不带、第二次起自填 “medium”，上游第一次按最高档想，且档位写在提示前段，
+ * 前后不一致会让第二次请求丢掉约两万 token 的缓存。实测上游把 medium 与 high 当同一档，故写 high 不改变后面各次的行为。
+ */
+const EFFORTS = { support_efforts: ["low", "high", "max"], default_effort: "high" };
+const effortOf = (caps: readonly string[]): Partial<typeof EFFORTS> => (caps.includes("thinking") ? EFFORTS : {});
 
 /** 下发的模型规格是否合格（宿主不信任意形态；不合格按“没有规格”处理：只给 tool_use、缺省上下文）。 */
 export function sanitizeTaskModel(id: unknown, spec: unknown): TaskModelSpec | null {
@@ -63,8 +76,6 @@ export interface EngineConfigSpec {
   testMaxContextSize?: number | undefined;
   /** 第 66 批：内置两项之外、本事项任务选用的模型（按目录能力生成 models 段的一项）。 */
   taskModels?: readonly TaskModelSpec[];
-  /** 本画像允不允许引擎派子任务（V55 02 §3.3；缺省不允许）。 */
-  subagents?: boolean;
 }
 
 export interface EngineConfig {
@@ -76,22 +87,28 @@ export interface EngineConfig {
   digest: { config: string; mcp: string | null };
 }
 
-/** 实验开关锁定（ZP-13）：Tower、SUBAGENT_FORK、TOOL_SELECT 关；NOTIFY_USER、WAIT_FOR 开。单项环境变量优先级最高，两处同时写。 */
+/**
+ * 实验开关锁定（ZP-13）：引擎登记的每一项都写死，上游改缺省值不影响我们（embed-drift 测试核对没有漏项）。
+ * 开：notify_user（进展通知）。关：tower（多 Agent 工作树编排）、auto_review（另发模型请求代替律师答复确认卡；ZP-4b 另把登记入口做成空操作）、
+ * prompt_prediction（另发模型请求猜下一句）、read_media_merged（把看图并进 Read，会绕开 ReadMediaFile 的独立确认口径）、
+ * session_mentions 与三项界面开关（宿主不用上游界面）。wait_for 随 WaitFor 退役由上游去掉（等待并进 TaskOutput）。
+ * 单项环境变量优先级最高，配置里同时写一份。
+ */
 export const EXPERIMENTAL_LOCK: Readonly<Record<string, boolean>> = Object.freeze({
   tower: false,
-  subagent_fork: false,
-  "tool-select": false,
   notify_user: true,
-  wait_for: true,
+  auto_review: false,
+  session_mentions: false,
+  sidebar_multi_tab: false,
+  context_inspector: false,
+  tui_dom: false,
+  prompt_prediction: false,
+  read_media_merged: false,
 });
 
-const EXPERIMENTAL_ENV: Readonly<Record<string, string>> = Object.freeze({
-  KIMI_CODE_EXPERIMENTAL_TOWER: "0",
-  KIMI_CODE_EXPERIMENTAL_SUBAGENT_FORK: "0",
-  KIMI_CODE_EXPERIMENTAL_TOOL_SELECT: "0",
-  KIMI_CODE_EXPERIMENTAL_NOTIFY_USER: "1",
-  KIMI_CODE_EXPERIMENTAL_WAIT_FOR: "1",
-});
+const EXPERIMENTAL_ENV: Readonly<Record<string, string>> = Object.freeze(
+  Object.fromEntries(Object.entries(EXPERIMENTAL_LOCK).map(([flag, on]) => [`KIMI_CODE_EXPERIMENTAL_${flag.toUpperCase()}`, on ? "1" : "0"])),
+);
 
 function canonical(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
@@ -104,23 +121,23 @@ function canonical(v: unknown): string {
   return JSON.stringify(v);
 }
 
-const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
 /** 一步模型请求遇到可重试错误（限流、网关错误）时最多试几次（含第一次）。 */
 export const STEP_MAX_ATTEMPTS = 20;
 
 export function buildEngineConfig(spec: EngineConfigSpec): EngineConfig {
-  const disabled: string[] = [];
-  const ctx = spec.testMaxContextSize && Number.isInteger(spec.testMaxContextSize) && spec.testMaxContextSize >= 4096 && spec.testMaxContextSize < 262144 ? spec.testMaxContextSize : 262144;
-  if (!spec.execDomainAvailable) disabled.push("Bash");
-  // V55 A3：文书链路不派引擎子任务（不可核对、不受内核控制）。工具直接不给，前缀里也不再带它们的说明；宿主策略另有一道拒绝。
-  // 材料多时用 materials.digest——逐份读由内核做有界映射，摘句逐字核对
-  if (!spec.subagents) disabled.push("Agent", "AgentSwarm");
+  const testCtx = spec.testMaxContextSize && Number.isInteger(spec.testMaxContextSize) && spec.testMaxContextSize >= 4096 && spec.testMaxContextSize < 262144 ? spec.testMaxContextSize : null;
+  const ctx = testCtx ?? (spec.taskModels ?? []).find((m) => m.id === MAIN_MODEL)?.max_context ?? MAIN_CONTEXT;
+  // 上游缺省两个都给，须写明关掉（V55 A3）：不派引擎子任务（不可核对、不受内核控制）。工具直接不给，前缀里也不再带它们的说明；
+  // 宿主策略另有一道拒绝。材料多时用 materials.digest——逐份读由内核做有界映射，摘句逐字核对
+  const disabled = [...(spec.execDomainAvailable ? [] : ["Bash"]), "Agent", "AgentSwarm"];
   const config: Record<string, unknown> = {
     default_model: MAIN_MODEL,
     // 引擎侧权限模式固定为 manual：运行模式由宿主策略决定；上游 auto 模式会绕过策略链自动批准计划（ExitPlanMode）
     default_permission_mode: "manual",
     default_plan_mode: false,
+    // 不要云端按模型下发的系统提示（2.11.0 新增，上游缺省开）。取云端配置的总入口已由 ZP-27 关掉，这里再写一份
+    cloud_instructions: false,
     builtin_product_skills: false,
     merge_all_available_skills: false,
     providers: {
@@ -137,16 +154,21 @@ export function buildEngineConfig(spec: EngineConfigSpec): EngineConfig {
         model: MAIN_MODEL,
         max_context_size: ctx,
         capabilities: ["tool_use", "thinking"],
+        ...EFFORTS,
       },
       // 第 66 批：任务所选的其他模型（云端目录里的别名；provider 仍是闸门，上游型号由网关按别名决定）
       ...Object.fromEntries(
         (spec.taskModels ?? [])
           .filter((m) => MODEL_ID_RE.test(m.id) && m.id !== MAIN_MODEL)
-          .map((m) => [m.id, { provider: "kwl-gate", model: m.id, max_context_size: spec.testMaxContextSize && ctx !== 262144 ? ctx : (m.max_context ?? 262144), capabilities: engineCapabilitiesOf(m) }]),
+          .map((m) => {
+            const capabilities = engineCapabilitiesOf(m);
+            return [m.id, { provider: "kwl-gate", model: m.id, max_context_size: testCtx ?? m.max_context ?? 262144, capabilities, ...effortOf(capabilities) }];
+          }),
       ),
     },
-    // 派子任务的画像（缺省没有）：子任务与主助手同一个模型，不能另指
-    ...(spec.subagents ? { secondary_model: { default_model: MAIN_MODEL, force: true } } : {}),
+    // 法律工具在第一次请求前必须到齐：引擎把那一刻的工具清单用到会话关闭，晚到的整段时间都用不了；缺省只等 2 秒，
+    // 电脑刚开机或杀毒软件扫描时不够。服务连不上会立刻返回，不会白等
+    mcp: { startup_wait_ms: 30_000, default_deferred: false },
     identity: { name: "Kimi Work 法律发行版助手", slug: "kimi-work-legal" },
     tools: { disabled },
     // 上游限流的耐心（第 57 批，D-230）：引擎对 429 / 5xx 逐步退避重试（0.5 秒起翻倍、封顶 32 秒），缺省 10 次，合计约两分半就放弃、整单失败。
@@ -163,9 +185,11 @@ export function buildEngineConfig(spec: EngineConfigSpec): EngineConfig {
         }
       : {}),
     // Bash 超时档位（第 04 篇 §4.1 与能力账本）：前台默认 60 秒、最长 5 分钟，超时转后台（上游语义，P2 验收项）；
-    // 转入后台后 10 分钟；后台命令最长 60 分钟、禁止 disable_timeout（宿主策略拒绝）；W 执行域另有 60 分钟硬上限
+    // 转入后台后 10 分钟；后台命令最长 60 分钟、禁止 disable_timeout（宿主策略拒绝）；W 执行域另有 60 分钟硬上限。
+    // 2.11.0 起上游对没写 timeout 的后台命令不再缺省 10 分钟（可以一直跑下去）；这一项写着，后台命令与转后台的都仍是 10 分钟
     task: { bash_task_timeout_s: 600, bash_auto_background_on_timeout: true },
-    experimental: { ...EXPERIMENTAL_LOCK },
+    // 嵌入入口以 desktop 形态启动，只读这一节
+    experimental: { desktop: { ...EXPERIMENTAL_LOCK } },
   };
   const mcpJson =
     spec.legalMcpTools.length === 0
@@ -189,9 +213,10 @@ export function buildEngineConfig(spec: EngineConfigSpec): EngineConfig {
     KIMI_CODE_BUILTIN_PRODUCT_SKILLS: "0",
     // 引擎文件日志关闭（审计 S3 1-8：日志在错误路径可能写入内容，且是明文落盘）；诊断走宿主自己的脱敏记录
     KIMI_LOG_LEVEL: "off",
-    ...(spec.subagents ? { KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY: "3" } : {}),
+    // 不按“中国大陆 / 海外”改写系统提示，也不在引擎目录里写区域标记文件
+    KIMI_CODE_REGION_MARKER: "off",
   };
-  return { config, mcpJson, env, digest: { config: sha256(canonical(config)), mcp: mcpJson ? sha256(mcpJson) : null } };
+  return { config, mcpJson, env, digest: { config: sha256Hex(canonical(config)), mcp: mcpJson ? sha256Hex(mcpJson) : null } };
 }
 
 function frozenClone<T>(v: T): T {
@@ -205,7 +230,7 @@ export function trustedConfigStore(config: Record<string, unknown>, configKey = 
   const deny = async (): Promise<never> => {
     throw Object.assign(new Error("可信配置只读（由宿主生成；引擎内不可写）"), { code: "EPERM" });
   };
-  const text = `# Kimi Work 法律发行版：可信配置由宿主在内存中提供（摘要 ${sha256(canonical(config)).slice(0, 16)}）\n`;
+  const text = `# Kimi Work 法律发行版：可信配置由宿主在内存中提供（摘要 ${sha256Hex(canonical(config)).slice(0, 16)}）\n`;
   return {
     _serviceBrand: undefined,
     async get(scope: string, key: string) {

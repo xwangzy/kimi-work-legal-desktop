@@ -84,11 +84,6 @@ export function stripFactSection(xml: string): string {
   return xml;
 }
 
-/** 文书正文里有没有系统附的那一节。 */
-export function hasFactSection(xml: string): boolean {
-  return stripFactSection(xml) !== xml;
-}
-
 /** 系统附的那一节（交给 docx.render_report 的节结构）。 */
 export function factSection(rows: string[][], omitted: number): { heading: string; paragraphs: string[]; table: { columns: string[]; rows: string[][] } } {
   return { heading: FACT_SHEET_NAME, paragraphs: [omitted > 0 ? `${FACT_NOTE.replace(/。?）$/, "")}；另有 ${omitted} 条超出本表上限未列。）` : FACT_NOTE], table: { columns: FACT_COLUMNS, rows } };

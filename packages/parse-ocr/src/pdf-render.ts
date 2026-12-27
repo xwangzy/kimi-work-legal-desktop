@@ -28,17 +28,17 @@ export async function openPdf(buf: Buffer): Promise<PDFiumDocument> {
 
 export const RENDER_SCALE = 2;
 /** 渲染输出长边上限（对齐 rec 的 maxCropSourceSideLength 默认 2000：更高分辨率对 mobile 档模型无收益，白耗内存）。 */
-const MAX_RENDER_SIDE = 2000;
+export const MAX_RENDER_SIDE = 2000;
 
 /**
  * 渲染指定页（1 起）为 RGBA 位图；调用方负责 document.destroy()。
  * 自适应 scale：min(scale, 上限/长边)——高分辨率扫描件不放大（控制位图内存，实证见 bench）。
  */
-export async function renderPdfPage(doc: PDFiumDocument, pageNo: number, scale: number = RENDER_SCALE): Promise<RgbaBitmap> {
+export async function renderPdfPage(doc: PDFiumDocument, pageNo: number, scale: number = RENDER_SCALE, maxSide: number = MAX_RENDER_SIDE): Promise<RgbaBitmap> {
   const page = doc.getPage(pageNo - 1);
   const { originalWidth, originalHeight } = page.getOriginalSize();
   const longSide = Math.max(originalWidth, originalHeight);
-  const effectiveScale = longSide > 0 ? Math.min(scale, MAX_RENDER_SIDE / longSide) : scale;
+  const effectiveScale = longSide > 0 ? Math.min(scale, maxSide / longSide) : scale;
   const r = await page.render({ scale: effectiveScale, colorSpace: "BGRA" });
   const px = r.data;
   if (px.length !== r.width * r.height * 4) {

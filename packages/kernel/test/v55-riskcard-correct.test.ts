@@ -41,6 +41,19 @@ test("按编号原位更正：编号不变、不多出一张；律师处理过�
   assert.throws(() => submitRiskCards(deps, { ...scope, runId: other.rid }, { document_version_id: id, cards: [card("合同终止后，第十二条继续有效。", "x", "y", { replaces: 2 })] }), /不是本任务已提交的卡/);
 });
 
+test("写成法律强制却定成可以让的卡，当场点名改（V56 真实评分 m38）；改成必须改后不再提", { timeout: 60_000 }, async () => {
+  const m = (await tk.inv("matters.create", { title: "性质与依据（虚构）", stance: "委托方", consent_status: "agreed" })).matter.matter_id;
+  const doc = await importBytes(tk.inv, m, "合同.docx", createDocx("合同", [{ heading: "第十条", paragraphs: ["受托方转委托无须委托方同意。"] }]), DOCX);
+  const live = liveTaskIdentity(tk, m, "nature");
+  const scope = { tenantId: live.tid, matterId: m, runId: live.rid };
+  const deps = { db: tk.kernel.db, blobs: tk.kernel.blobs };
+  const card = (more: object) => ({ severity: "mid", category: "legal", rule_source: "law", issue: "未经同意不得转委托", anchor_text: "受托方转委托无须委托方同意。", suggestion: "须经委托方书面同意。", ...more });
+  const first = submitRiskCards(deps, scope, { document_version_id: doc.document_version_id, cards: [card({ nature: "negotiable" })] });
+  assert.match(first.note, /第 1 张：依据来源写的是法律强制，级别却是“可以让”/);
+  const again = submitRiskCards(deps, scope, { document_version_id: doc.document_version_id, cards: [card({ nature: "must", replaces: 1 })] });
+  assert.doesNotMatch(again.note, /级别却是“可以让”/);
+});
+
 test("修改轮指示：有未处理的卡才点名要求同步更正", () => {
   const f = [{ no: 1, where: "第八条", problem: "p", basis: "b", fix: "f", must: true }];
   assert.match(fixPrompt("review", f, "", undefined, [], [], [], 12), /提交了 12 张风险卡[\s\S]*replaces/);

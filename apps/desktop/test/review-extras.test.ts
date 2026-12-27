@@ -3,7 +3,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { draftLabel, nextOpenCell, sortDocs } from "../src/lib/table-review.ts";
 import { batchEligible } from "../src/lib/workbench.ts";
 
@@ -64,7 +64,7 @@ test("批量接受的边界与内核同一判定：只收提示级与前后不�
 
 test("工作台：批量勾选与撤回本批、缺失卡“误报：其实有”、意见表 Word、修订稿是内部稿的可见提示", () => {
   const w = src("components/ReviewWorkbench.tsx");
-  for (const s of ["接受所选", "撤回本批", "误报：其实有", "驳回并记住", "意见表 Word", "发给对方的版本和清洁稿，在成果页处理完修改并签发后导出"]) assert.ok(w.includes(s), s);
+  for (const s of ["接受所选", "撤回本批", "误报：其实有", "驳回并记住", "导出意见表", "Word 文档", "发给对方的版本和清洁稿，在成果页处理完修改并签发后导出"]) assert.ok(w.includes(s), s);
 });
 
 test("对方改动模式：有基线时可切“只看对方改动”，每处并排我方原稿与对方改稿，卡上三个动作（接受对方 / 恢复我方 / 改用退让文本）", () => {
@@ -83,7 +83,6 @@ test("入口：整理案卷精读版接 casefile-organize（视角作方法参�
   assert.equal(COMING_SOON.length, 0);
   assert.ok(COMING_SOON.every((x) => !SCENARIOS.some((c) => c.title === x.title)));
   for (const t of ["起草上诉状", "起草仲裁申请书", "庭审提纲", "财产保全申请", "强制执行申请", "股东会与董事会文件", "交割清单", "规章制度审查"]) assert.ok(SCENARIOS.some((c) => c.title === t && c.skill), t);
-  assert.ok(src("pages/Methods.tsx").includes('aria-disabled="true"'));
   assert.ok(src("components/ReviewWorkbench.tsx").includes("/start/redline-notes/${matterId}"));
   const amount = SCENARIOS.find((c) => c.id === "amount")!;
   assert.ok(amount.fields.some((f) => (f.options ?? []).includes("LPR 倍数（如上浮 50%）")));
@@ -110,7 +109,7 @@ test("输入框模式（U1 §1.2）：胶囊只写一个短语；“先给我看
   assert.equal(modeChipLabel({ mode: "default", planFirst: false }), "直接做");
   assert.equal(modeChipLabel({ mode: "auto", planFirst: true }), "放手做");
   assert.deepEqual(modeOptions(["manual", "default"]).map((o) => o.key), ["plan", "direct", "manual"]);
-  assert.ok(!src("components/ModeSelector.tsx").includes("· 先给我看计划") && src("components/ModeSelector.tsx").includes("modeChipLabel(value)"));
+  assert.ok(src("components/Composer.tsx").includes("label: o.short"));
   // 第 72 批（D-301 / 拍板第 23 项）：发送键旁不再写任何字（原因只在读屏标签与悬停提示里）
   assert.ok(!src("components/Composer.tsx").includes("send-hint"), "发送键旁不写字");
 });
@@ -121,7 +120,8 @@ test("执行页两栏（U1 §3.2）：没有左栏，材料收成标题下的“
   assert.ok(rv.includes('className="mats-chip-wrap"'));
   const css = src("styles.css");
   assert.ok((css.match(/font-size: var\(--fs-sm\)/g) ?? []).length <= 40);
-  for (const sel of [".muted {", ".field {", ".banner {"]) assert.match(css, new RegExp(`\\n\\${sel}[^}]*font-size: var\\(--fs-body\\)`), sel);
+  for (const sel of [".muted {", ".field {"]) assert.match(css, new RegExp(`\\n\\${sel}[^}]*font-size: var\\(--fs-body\\)`), sel);
+  assert.match(css, /\n\.banner \{[^}]*font-size: var\(--fs-caption\)/, "提示条按原厂 Banner 用 13px")
   const tokens = readFileSync(new URL("../../../packages/design-tokens/src/tokens.css", import.meta.url), "utf8");
   for (const t of ["--fs-meta", "--fs-caption", "--fs-body", "--fs-reading", "--fs-h1"]) assert.ok(tokens.includes(`${t}:`), t);
 });

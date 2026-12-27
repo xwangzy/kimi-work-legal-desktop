@@ -17,7 +17,8 @@ function csp(dev: boolean): string {
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
     dev ? `connect-src 'self' http://127.0.0.1:${BRIDGE_PORT} ws://127.0.0.1:${WEB_PORT}` : "connect-src 'none'",
-    "frame-src 'self'",
+    // 文书编辑器在自己的来源里（桌面端是专用协议，开发时是开发桥的下一个端口）
+    dev ? `frame-src 'self' http://127.0.0.1:${BRIDGE_PORT + 1}` : "frame-src 'self' kwl-office:",
     "base-uri 'none'",
     "form-action 'none'",
     "object-src 'none'",

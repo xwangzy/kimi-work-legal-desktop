@@ -12,11 +12,14 @@
  * 结果只在本机使用：闸门的去向记录只存计数；具体值只回给本机界面供律师核对（加入当事人词典后，后续发送即被替换）。
  * 召回与误报在独立评测集上报告（S8），不在此宣称。
  */
-import { GIVEN_CHARS, jobCueStarts, jobNameAt, NAME_RULES, readName } from "./names.ts";
+import { GIVEN_CHARS, isPrepPlace, jobCueStarts, jobNameAt, NAME_RULES, readName } from "./names.ts";
+import { OUGHT_TO, wordyPersons } from "./names/evidence.ts";
+import { likelyPerson } from "./names/rosters.ts";
 import { surnameAt } from "./surnames.ts";
+import { namesInSaying } from "./unworded-names.ts";
 
 export type SuspectConfidence = "high" | "medium";
-export type SuspectCue = "gender_header" | "id_header" | "contact_token" | "beside_person_token" | "paired_names" | "speech_verb" | "job_title";
+export type SuspectCue = "given_name" | "said" | "gender_header" | "id_header" | "contact_token" | "beside_person_token" | "paired_names" | "speech_verb" | "job_title";
 
 export interface SuspectedName {
   value: string;
@@ -52,7 +55,8 @@ function nameEndingAt(text: string, k: number): { start: number; value: string }
     // 较长候选的“姓氏”其实是前一个词的功能字或动词（“和王明”“经查王明”的“查”）：放弃较长候选
     if (s === 1 && (FUNCTION_BEFORE.has(text[j]!) || VERB_PREFIX.has(text[j]!)) && surnameAt(text, j + 1) > 0) continue;
     const given = text.slice(j + s, k);
-    if (![...given].every((c) => CJK.test(c) && !STOP.has(c))) continue;
+    // “车工、管工”是工种，不是姓车、姓管的人；“李工”一类称呼另有识别
+    if (given === "工" || ![...given].every((c) => CJK.test(c) && !STOP.has(c))) continue;
     if (COMMON_WORDS.has(text.slice(j, j + 2)) || COMMON_WORDS.has(text.slice(j + s, j + s + 2))) continue;
     return { start: j, value: text.slice(j, k) };
   }
@@ -73,7 +77,8 @@ function nameLike(value: string): boolean {
   return [...value.slice(s)].some((c) => GIVEN_CHARS.has(c));
 }
 
-export function suspectedNames(text: string): SuspectedName[] {
+/** said：这段是律师自己写的话（任务说明、提问、填写的内容），不是材料：另加一层“像人名”的提示。 */
+export function suspectedNames(text: string, o: { said?: boolean } = {}): SuspectedName[] {
   if (!text || !/[一-龥]/.test(text)) return [];
   const spans = tokenSpans(text);
   const inToken = (a: number, b: number) => spans.some(([s, e]) => a < e && b > s);
@@ -81,6 +86,8 @@ export function suspectedNames(text: string): SuspectedName[] {
   const add = (start: number, value: string, confidence: SuspectConfidence, cue: SuspectCue) => {
     const end = start + value.length;
     if (inToken(start, end)) return;
+    // “位于昆山，联系电话 〔电话〕”“争议提交位于香港的仲裁机构”
+    if (cue !== "gender_header" && cue !== "id_header" && isPrepPlace(value)) return;
     if (ORG_AFTER.test(text.slice(end))) return;
     if (confidence === "medium" && !nameLike(value)) return;
     const prev = found.get(value);
@@ -106,7 +113,13 @@ export function suspectedNames(text: string): SuspectedName[] {
     // 姓名与代号之间可以什么都没有（“王明〔电话·…〕”）
     const k = m.index! - (head.length - stripped.length);
     const n = nameEndingAt(text, k);
-    if (n && CONTACT_TOKEN_AFTER.test(text.slice(k))) add(n.start, n.value, "high", "contact_token");
+    // 折到下一行的，姓名前面不能还连着汉字（“叉车工”下一行是折下来的号码，不是姓车的人）；“2024-01-10 廖凯”下一行是卡号的照认
+    if (n && CONTACT_TOKEN_AFTER.test(text.slice(k)) && !(text.slice(k, m.index!).includes("\n") && n.start > 0 && /[一-龥]/.test(text[n.start - 1]!))) add(n.start, n.value, "high", "contact_token");
+  }
+  // 高：表格里姓名一格，下一格就是证件号、电话、账号（“3 廖凯 | 〔证件号·…〕”；没有性别那一列、没有表头，V56 第九轮、第十轮安全评审）
+  for (const m of text.matchAll(/(?<=^|[\s|])[一-龥]{2,4}(?=[ \t]*\|[ \t]*〔(?:证件号|电话|账号)·)/gm)) {
+    const n = nameEndingAt(text, m.index! + m[0].length);
+    if (n && n.start === m.index! && nameLike(n.value)) add(n.start, n.value, "high", "contact_token");
   }
 
   // 中：与已替换的自然人代号并列
@@ -157,7 +170,34 @@ export function suspectedNames(text: string): SuspectedName[] {
     if (v) add(at, v, "medium", "job_title");
   }
 
+  if (o.said) for (const w of wordyPersons(text)) add(w.index, w.value, "high", "job_title");
+
+  if (o.said) {
+    const already = [...found.values()];
+    for (const { value, index } of namesInSaying(text)) {
+      const end = index + value.length;
+      if (inToken(index, end) || already.some((x) => x.index < end && x.index + x.value.length > index)) continue;
+      if (!found.has(value)) found.set(value, { value, confidence: "medium", cue: "said", index });
+    }
+  }
+
   return [...found.values()].sort((a, b) => a.index - b.index);
+}
+
+/**
+ * 要请律师看一眼的“像人名、又没换成代号”的（发起前的核对、数据去向里的清单与计数都用这一套，隐私第十轮 M2）：
+ * 律师自己写的话、敏感事项，像的都提；材料里没有称呼、没有职务可凭的，出现两次以上才提；只出现一次的，明显像人名才提——
+ * 漏掉的姓名里能提示出来的从两成多到七成多，真实材料十份里多提示一处左右。
+ */
+export function doubtfulNames(text: string, o: { said?: boolean; sensitive?: boolean } = {}): SuspectedName[] {
+  return suspectedNames(text, { said: true }).filter((s) => !OUGHT_TO.test(s.value)).filter((s) => o.said || o.sensitive || s.cue !== "said" || likelyPerson(s.value) || text.split(s.value).length > 2);
+}
+
+/** 只要意思、不要人名的场合（认出律师想用哪个方法）：像人名的一律写成“某人”。 */
+export function withoutLikelyNames(text: string): string {
+  let out = text;
+  for (const s of suspectedNames(text, { said: true }).sort((a, b) => b.value.length - a.value.length)) out = out.split(s.value).join("某人");
+  return out;
 }
 
 /** 只要计数（闸门的去向记录用）。 */

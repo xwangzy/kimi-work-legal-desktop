@@ -16,7 +16,9 @@ export interface MeterStore {
 export function costMicroCny(priceKey: string, u: UsageBuckets): number | null {
   const p = PRICES[priceKey];
   if (!p) return null;
-  return Math.round(u.uncached_input * p.uncached_input + u.cached_input * p.cached_input + u.cache_write * p.cache_write + u.output * p.output);
+  // 写进缓存的 token 已经算在未命中里，只换价，不再加一遍
+  const writes = Math.min(u.cache_write, u.uncached_input);
+  return Math.round((u.uncached_input - writes) * p.uncached_input + u.cached_input * p.cached_input + writes * p.cache_write + u.output * p.output);
 }
 
 export interface MeterRow {

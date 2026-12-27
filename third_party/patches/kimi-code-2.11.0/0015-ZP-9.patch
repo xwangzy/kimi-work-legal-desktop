@@ -1,0 +1,300 @@
+ZP-9 查询过滤函数独立成模块
+
+diff --git a/packages/agent-core-v2/src/persistence/backends/sqlite/sqliteQueryStore.ts b/packages/agent-core-v2/src/persistence/backends/sqlite/sqliteQueryStore.ts
+index e9615f391c8e12442062f272036fb4bf32ebefef..64b64d0ea323a8785e5082e2e06cce7caf7160eb 100644
+--- a/packages/agent-core-v2/src/persistence/backends/sqlite/sqliteQueryStore.ts
++++ b/packages/agent-core-v2/src/persistence/backends/sqlite/sqliteQueryStore.ts
+@@ -11,7 +11,6 @@ import { parseBooleanEnv } from '#/_base/utils/env';
+ import { IBootstrapService } from '#/app/bootstrap/bootstrap';
+ import {
+   isVisibilityClientKind,
+-  isVisibleToClient,
+   parseClientKind,
+   parseVisibility,
+   visibilityBit,
+@@ -23,6 +22,7 @@ import {
+   SESSION_COLLECTION,
+   SESSION_INDEX_SCHEMA_VERSION,
+ } from '#/app/sessionIndex/sessionIndexModel';
++import { getPath, match, tokenizePath } from '#/persistence/interface/queryMatch';
+ import {
+   decodeGroupCursor,
+   encodeGroupCursor,
+@@ -352,34 +352,6 @@ function sqlParam(value: unknown): SQLInputValue {
+   return JSON.stringify(value);
+ }
+ 
+-function tokenizePath(path: string): (string | number)[] {
+-  const tokens: (string | number)[] = [];
+-  for (const segment of path.split('.')) {
+-    let rest = segment;
+-    while (rest.length > 0) {
+-      const matched = rest.match(/^([^[]*)\[(\d+)\](.*)$/);
+-      if (matched) {
+-        if (matched[1]) tokens.push(matched[1]);
+-        tokens.push(Number(matched[2]));
+-        rest = matched[3]!;
+-      } else {
+-        tokens.push(rest);
+-        rest = '';
+-      }
+-    }
+-  }
+-  return tokens;
+-}
+-
+-function getPath(doc: unknown, path: string): unknown {
+-  let current: unknown = doc;
+-  for (const token of tokenizePath(path)) {
+-    if (current === null || current === undefined) return undefined;
+-    current = (current as Record<string | number, unknown>)[token];
+-  }
+-  return current;
+-}
+-
+ function getIndexField(doc: unknown, path: string): unknown {
+   return path
+     .split('.')
+@@ -392,106 +364,6 @@ function getIndexField(doc: unknown, path: string): unknown {
+     );
+ }
+ 
+-function matchCond(value: unknown, cond: unknown): boolean {
+-  if (cond === null || typeof cond !== 'object' || cond instanceof RegExp) {
+-    if (cond instanceof RegExp) {
+-      cond.lastIndex = 0;
+-      return typeof value === 'string' && cond.test(value);
+-    }
+-    return value === cond;
+-  }
+-  for (const op of Object.keys(cond as Record<string, unknown>)) {
+-    const arg = (cond as Record<string, unknown>)[op];
+-    switch (op) {
+-      case '$eq':
+-        if (value !== arg) return false;
+-        break;
+-      case '$ne':
+-        if (value === arg) return false;
+-        break;
+-      case '$gt':
+-        if (!((value as number) > (arg as number))) return false;
+-        break;
+-      case '$gte':
+-        if (!((value as number) >= (arg as number))) return false;
+-        break;
+-      case '$lt':
+-        if (!((value as number) < (arg as number))) return false;
+-        break;
+-      case '$lte':
+-        if (!((value as number) <= (arg as number))) return false;
+-        break;
+-      case '$in':
+-        if (!Array.isArray(arg) || !arg.includes(value)) return false;
+-        break;
+-      case '$nin':
+-        if (!Array.isArray(arg) || arg.includes(value)) return false;
+-        break;
+-      case '$regex': {
+-        const regex =
+-          arg instanceof RegExp
+-            ? arg
+-            : Array.isArray(arg)
+-              ? new RegExp(arg[0] as string, arg[1] as string | undefined)
+-              : new RegExp(arg as string);
+-        if (typeof value !== 'string') return false;
+-        regex.lastIndex = 0;
+-        if (!regex.test(value)) return false;
+-        break;
+-      }
+-      case '$exists':
+-        if ((value !== undefined) !== !!arg) return false;
+-        break;
+-      case '$visibleTo':
+-        if (!isVisibleToClient(parseVisibility(value), isVisibilityClientKind(arg) ? arg : undefined)) {
+-          return false;
+-        }
+-        break;
+-      case '$notVisibleTo':
+-        if (!isVisibilityClientKind(arg) || isVisibleToClient(parseVisibility(value), arg)) return false;
+-        break;
+-      case '$like':
+-        if (typeof arg !== 'string' || typeof value !== 'string') return false;
+-        if (!value.toLowerCase().includes(arg.toLowerCase())) return false;
+-        break;
+-      case '$contains':
+-        if (!Array.isArray(value) || !value.includes(arg)) return false;
+-        break;
+-      case '$type':
+-        if (typeof value !== arg) return false;
+-        break;
+-      default:
+-        return false;
+-    }
+-  }
+-  return true;
+-}
+-
+-function match(doc: unknown, filter?: QueryFilter | null): boolean {
+-  if (!filter || Object.keys(filter).length === 0) return true;
+-  for (const key of Object.keys(filter)) {
+-    const cond = filter[key];
+-    if (key === '$and') {
+-      if (!Array.isArray(cond) || !cond.every((entry) => match(doc, entry as QueryFilter))) {
+-        return false;
+-      }
+-    } else if (key === '$or') {
+-      if (!Array.isArray(cond) || !cond.some((entry) => match(doc, entry as QueryFilter))) {
+-        return false;
+-      }
+-    } else if (key === '$nor') {
+-      if (Array.isArray(cond) && cond.some((entry) => match(doc, entry as QueryFilter))) {
+-        return false;
+-      }
+-    } else if (key === '$not') {
+-      if (match(doc, cond as QueryFilter)) return false;
+-    } else if (!matchCond(getPath(doc, key), cond)) {
+-      return false;
+-    }
+-  }
+-  return true;
+-}
+-
+ function encode(value: unknown): string {
+   const encoded = JSON.stringify(value);
+   if (encoded === undefined) throw new TypeError('value must be JSON-serializable');
+diff --git a/packages/agent-core-v2/src/persistence/interface/queryMatch.ts b/packages/agent-core-v2/src/persistence/interface/queryMatch.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6b8f3490a565cea9a36db4a80f53def7460fd59e
+--- /dev/null
++++ b/packages/agent-core-v2/src/persistence/interface/queryMatch.ts
+@@ -0,0 +1,130 @@
++import { isVisibilityClientKind, isVisibleToClient, parseVisibility } from '#/app/clientKind/clientKind';
++import type { QueryFilter } from '#/persistence/interface/queryStore';
++
++export function tokenizePath(path: string): (string | number)[] {
++  const tokens: (string | number)[] = [];
++  for (const segment of path.split('.')) {
++    let rest = segment;
++    while (rest.length > 0) {
++      const matched = rest.match(/^([^[]*)\[(\d+)\](.*)$/);
++      if (matched) {
++        if (matched[1]) tokens.push(matched[1]);
++        tokens.push(Number(matched[2]));
++        rest = matched[3]!;
++      } else {
++        tokens.push(rest);
++        rest = '';
++      }
++    }
++  }
++  return tokens;
++}
++
++export function getPath(doc: unknown, path: string): unknown {
++  let current: unknown = doc;
++  for (const token of tokenizePath(path)) {
++    if (current === null || current === undefined) return undefined;
++    current = (current as Record<string | number, unknown>)[token];
++  }
++  return current;
++}
++
++function matchCond(value: unknown, cond: unknown): boolean {
++  if (cond === null || typeof cond !== 'object' || cond instanceof RegExp) {
++    if (cond instanceof RegExp) {
++      cond.lastIndex = 0;
++      return typeof value === 'string' && cond.test(value);
++    }
++    return value === cond;
++  }
++  for (const op of Object.keys(cond as Record<string, unknown>)) {
++    const arg = (cond as Record<string, unknown>)[op];
++    switch (op) {
++      case '$eq':
++        if (value !== arg) return false;
++        break;
++      case '$ne':
++        if (value === arg) return false;
++        break;
++      case '$gt':
++        if (!((value as number) > (arg as number))) return false;
++        break;
++      case '$gte':
++        if (!((value as number) >= (arg as number))) return false;
++        break;
++      case '$lt':
++        if (!((value as number) < (arg as number))) return false;
++        break;
++      case '$lte':
++        if (!((value as number) <= (arg as number))) return false;
++        break;
++      case '$in':
++        if (!Array.isArray(arg) || !arg.includes(value)) return false;
++        break;
++      case '$nin':
++        if (!Array.isArray(arg) || arg.includes(value)) return false;
++        break;
++      case '$regex': {
++        const regex =
++          arg instanceof RegExp
++            ? arg
++            : Array.isArray(arg)
++              ? new RegExp(arg[0] as string, arg[1] as string | undefined)
++              : new RegExp(arg as string);
++        if (typeof value !== 'string') return false;
++        regex.lastIndex = 0;
++        if (!regex.test(value)) return false;
++        break;
++      }
++      case '$exists':
++        if ((value !== undefined) !== !!arg) return false;
++        break;
++      case '$visibleTo':
++        if (!isVisibleToClient(parseVisibility(value), isVisibilityClientKind(arg) ? arg : undefined)) {
++          return false;
++        }
++        break;
++      case '$notVisibleTo':
++        if (!isVisibilityClientKind(arg) || isVisibleToClient(parseVisibility(value), arg)) return false;
++        break;
++      case '$like':
++        if (typeof arg !== 'string' || typeof value !== 'string') return false;
++        if (!value.toLowerCase().includes(arg.toLowerCase())) return false;
++        break;
++      case '$contains':
++        if (!Array.isArray(value) || !value.includes(arg)) return false;
++        break;
++      case '$type':
++        if (typeof value !== arg) return false;
++        break;
++      default:
++        return false;
++    }
++  }
++  return true;
++}
++
++export function match(doc: unknown, filter?: QueryFilter | null): boolean {
++  if (!filter || Object.keys(filter).length === 0) return true;
++  for (const key of Object.keys(filter)) {
++    const cond = filter[key];
++    if (key === '$and') {
++      if (!Array.isArray(cond) || !cond.every((entry) => match(doc, entry as QueryFilter))) {
++        return false;
++      }
++    } else if (key === '$or') {
++      if (!Array.isArray(cond) || !cond.some((entry) => match(doc, entry as QueryFilter))) {
++        return false;
++      }
++    } else if (key === '$nor') {
++      if (Array.isArray(cond) && cond.some((entry) => match(doc, entry as QueryFilter))) {
++        return false;
++      }
++    } else if (key === '$not') {
++      if (match(doc, cond as QueryFilter)) return false;
++    } else if (!matchCond(getPath(doc, key), cond)) {
++      return false;
++    }
++  }
++  return true;
++}

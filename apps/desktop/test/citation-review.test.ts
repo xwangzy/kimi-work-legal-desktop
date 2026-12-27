@@ -1,7 +1,7 @@
 /** 复核页引用核对的分组与签发判定（第 13 批复核 B13-U01/U02/U03）：与内核签发门禁同一判定、同名勾选键。 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
 import { citationChecklist, citationNeeds, citationsAllowSign, partialPagesText } from "../src/lib/citation-review.ts";
 
@@ -60,12 +60,11 @@ test("签发页（Astra M-2）：没通过的系统检查项可直接去处理�
   assert.match(src, /去核对/);
   assert.match(src, /看最新版本/);
   assert.match(src, /gaps_disclosed: gapsAck/);
-  assert.match(src, /: gaps > 0 && !gapsAck\s*\? "有没读到的材料，要先确认知悉"/, "缺口没确认时签发按钮不可用");
-  assert.match(src, /复核人：/);
+  assert.match(src, /gaps > 0 && !gapsAck \? \[\{ text: `有 \$\{gaps\} 份材料没读到，要先确认知悉`/, "缺口没确认时签发按钮不可用");
   assert.match(src, /签发人：/);
   assert.match(src, /退回人：/, "已退回的显示退回人（复核 RB16B-09）");
   assert.match(src, /我已知悉，结论没有覆盖这些材料/, "内部稿不要求声明“已向客户说明”（复核 RB16B-08）");
-  assert.match(src, /本所其他成员/);
+  assert.match(src, /本所律师/);
   assert.match(src, /latest_artifact_version_id/, "看最新版本直达最新版（复核 RB16B-07）");
 });
 
@@ -95,11 +94,11 @@ test("论断—依据（C-03）：颜色取最弱一层、律师确认与系统�
   ];
   assert.deepEqual(items.map(citeTone), ["confirmed", "orange", "gray", "red", "ack", "red"]);
   assert.deepEqual(sortClaims(items).map((i) => i.key), ["D#1", "A#2", "B#1", "C#1", "E#1", "A#1"]);
-  assert.equal(claimsSummary(items), "6 处引用：律师已确认 1 · 律师已知悉 1 · 支持待判 1 · 系统没法核对 1 · 不通过或不支持 2");
+  assert.equal(claimsSummary(items), "6 处引用：合用 1 · 律师已知悉 1 · 合不合用待你定 1 · 系统没法核对 1 · 不合用 2");
   const marks = previewCites(items);
   assert.deepEqual(marks.map((m) => [m.raw, m.nth, m.mark]), [["A", 1, "①"], ["B", 1, "②"], ["C", 1, "③"], ["D", 1, "④"], ["E", 1, "⑤"], ["A", 2, "⑥"]]);
   assert.match(marks[1]!.title, /支持 待判/);
-  assert.equal(markOf(21), "[21]");
+  assert.deepEqual([20, 21, 35, 36, 50, 51].map(markOf), ["⑳", "㉑", "㉟", "㊱", "㊿", "[51]"]);
   const n = citationNeeds({ checked: true, wrong: 0, unverified_offline: 0, outside_registry: 0, support_pending: 1, unsupported: 0, items: [] });
   assert.equal(citationsAllowSign(n, none), false);
   const u = citationNeeds({ checked: true, wrong: 0, unverified_offline: 0, outside_registry: 0, support_pending: 0, unsupported: 1, items: [] });
@@ -107,11 +106,9 @@ test("论断—依据（C-03）：颜色取最弱一层、律师确认与系统�
   assert.equal(citationsAllowSign(citationNeeds({ checked: true, wrong: 0, unverified_offline: 0, outside_registry: 0, support_pending: 0, unsupported: 0, items: [] }), none), true);
 });
 
-test("预览角标（C-03）：Markdown 与隔离框架都按“第几次出现”加角标；框架里的角标有悬停说明、不带脚本", async () => {
+test("预览角标（C-03）：Markdown 按“第几次出现”加角标；复核页与任务页都列出处", async () => {
   const src = readFileSync(new URL("../src/components/Markdown.tsx", import.meta.url), "utf8");
   assert.ok(src.includes("cite-mark cite-tone-") && src.includes("x.nth === h.nth") && src.includes("scanMarks("), "按共用扫描（cite-scan.ts）的第几次出现加角标");
-  const sp = readFileSync(new URL("../src/lib/safe-preview.ts", import.meta.url), "utf8");
-  assert.ok(sp.includes('sup.className = `kwl-cite kwl-cite-${c.tone}`') && sp.includes("sup.title = c.title") && sp.includes("scanMarks("));
   const rv = readFileSync(new URL("../src/pages/RunView.tsx", import.meta.url), "utf8");
   assert.ok(rv.includes("<CitationClaims") && rv.includes("cites: previewMarks"));
   const review = ["pages/Review.tsx", "components/SignChecks.tsx"].map((f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8")).join("\n");

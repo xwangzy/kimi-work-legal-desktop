@@ -108,6 +108,15 @@ port.on("message", async (raw) => {
     markRuntimeVerified((raw as { scope?: unknown }).scope === "gate" ? "gate" : "all");
     return;
   }
+  // 编辑器网页的请求（V57）：主进程的 kwl-office 协议转来，不进内核方法表，渲染进程带不出 type
+  if (type === "office.request") {
+    const m = raw as { id?: unknown; request?: { method?: unknown; path?: unknown; query?: unknown; body?: Uint8Array } };
+    if (typeof m.id !== "number") return;
+    const q = m.request;
+    const answer = kernelRef && q ? await kernelRef.editorRequest({ method: String(q.method), path: String(q.path), query: new URLSearchParams(String(q.query ?? "")), body: q.body ? Buffer.from(q.body) : undefined }).catch(() => null) : null;
+    port.postMessage({ id: m.id, ok: true, result: answer ?? { status: 503, headers: {}, body: "" } });
+    return;
+  }
   // 安装冒烟（第 52 批）：随包子进程逐个真拉起。只认主进程的专用消息（渲染进程的调用一律经主进程拼成 {id, method}，带不出 type），
   // 不进内核方法表；回复沿用 {id, ok, result} 形态
   if (type === "kernel.child_selftest") {

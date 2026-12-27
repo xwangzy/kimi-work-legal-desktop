@@ -12,9 +12,9 @@
  */
 import { createHash } from "node:crypto";
 import { canonicalJson, generateMatterKey, signSyncWith, unwrapMatterKey, verifyBytes, type DeviceCertificate } from "@zr-legal/keys";
-import type { KernelDb } from "./db.ts";
+import { nowIso, type KernelDb } from "./db.ts";
 import type { KernelKeyContext } from "./devices.ts";
-import { DomainError } from "@zr-legal/domain";
+import { DomainError, sha256Hex } from "@zr-legal/domain";
 import { deviceTombstoned, verifyCertSignature } from "./ledger-signer.ts";
 import { departedMembers } from "./services/departed.ts";
 import { certInDirectory, directoryGated, directoryNewerThan, memberOfDevice, wrappableDevices, type WrapDevice } from "./device-directory.ts";
@@ -82,10 +82,6 @@ export interface MemberEventRow {
   author_cert: string;
 }
 
-function sha256Hex(s: string | Uint8Array): string {
-  return createHash("sha256").update(s).digest("hex");
-}
-
 /** 事项密钥指纹（域分隔；只用来核对“这把密钥是不是链上声明的那把”）。 */
 export function keyFingerprint(key: Uint8Array): string {
   return createHash("sha256").update("kwl-matter-key-fp/1").update(key).digest("hex").slice(0, 32);
@@ -102,10 +98,6 @@ function eventIdOf(p: MemberEventPayload): string {
 
 function sigBytes(id: string): Uint8Array {
   return new TextEncoder().encode(`${MEMBER_EVENT_V}\n${id}`);
-}
-
-function nowIso(): string {
-  return new Date().toISOString();
 }
 
 // ─── 存储 ───
@@ -910,11 +902,6 @@ export function writeAnchor(deps: ChainDeps, matterId: string): StoredEvent | nu
   return e;
 }
 
-/** 链模式下当前纪元（链上声明的最高纪元；本机持有面向自己包裹的最高纪元另见 sync-engine）。 */
-export function chainEpoch(view: ChainView): number {
-  return view.maxEpoch;
-}
-
 /**
  * 可以收新密钥的成员。
  * 第 74 批（D-313）：已离开团队的成员（见 services/departed.ts；本机用户自己除外）不算。V55 第 8 项：只认签名的离开名单——
@@ -1088,11 +1075,6 @@ export function ownKeyIsWinner(deps: ChainDeps, matterId: string, view: ChainVie
   if (!fp) return true;
   const k = ownKey(deps, matterId, epoch);
   return !k || keyFingerprint(k) === fp;
-}
-
-/** 这台设备是不是某纪元分叉的输家（它的段用输家的密钥加密，胜者的密钥解不开——静默略过，不记告警）。 */
-export function deviceLostEpoch(view: ChainView, epoch: number, deviceId: string): boolean {
-  return !!view.epochs.get(epoch)?.losers.some((e) => e.p.author_device === deviceId);
 }
 
 // ─── 告警与自动处置 ───

@@ -43,7 +43,6 @@ const RUN_STATUSES = new Set<string>(Object.values(RunStatus));
 const runStatus = (v: unknown): string | null => (typeof v === "string" && RUN_STATUSES.has(v) ? v : typeof v === "string" ? "other" : null);
 const OUTCOMES = new Set(["sent", "blocked", "failed", "mock"]);
 const outcome = (v: unknown): string | null => (typeof v === "string" && OUTCOMES.has(v) ? v : typeof v === "string" ? "other" : null);
-const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const hashId = (id: string) => createHash("sha256").update(id).digest("base64url").slice(0, 12);
 
 /** 只保留形如 状态码/枚举 的字符串值与数字、布尔（用于状态对象的逐层白名单）。 */

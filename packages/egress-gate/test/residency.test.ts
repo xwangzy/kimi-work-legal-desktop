@@ -91,9 +91,9 @@ test("已释放的令牌化器不能再用（失败关闭）", () => {
 
 test("去向记录带可疑姓名计数、不带值", async () => {
   authority.records.length = 0;
-  assert.equal(await call(socket, { model: "k", messages: [{ role: "user", content: "尚文琳和汪英波在餐厅见面并签署了协议。" }] }), 200);
+  assert.equal(await call(socket, { model: "k", messages: [{ role: "user", content: "据告王如实称不知情，据告李学问称已付清。" }] }), 200);
   const rec = authority.records.find((r) => r.phase === "start")!;
   assert.deepEqual(rec.suspectedNames, { high: 0, medium: 2 });
   const all = JSON.stringify(authority.records);
-  assert.equal(all.includes("尚文琳") || all.includes("汪英波"), false, "值不进记录");
+  assert.equal(all.includes("王如实") || all.includes("李学问"), false, "值不进记录");
 });

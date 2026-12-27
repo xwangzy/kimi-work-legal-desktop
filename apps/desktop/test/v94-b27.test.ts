@@ -3,7 +3,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
 
@@ -110,7 +110,7 @@ test("没有内容标题的助手草稿用任务名命名；有标题的照旧�
   assert.equal(artifactName({ kind: "a1_agent_draft", filename: "草稿.md", title: null }), "助手草稿", "没有任务信息时仍用固定名称");
   assert.equal(artifactName({ kind: "a1_agent_draft", filename: "草稿.md", title: "研究备忘（草稿）", run_title: "审合同" }), "研究备忘（草稿）", "有标题时用标题");
   const { agreementParts } = await import("../src/lib/workbench.ts");
-  assert.deepEqual(agreementParts({ stance: "买方", method: "合同审查 v1.6.0" }), ["我方：买方", "方法：合同审查"]);
+  assert.deepEqual(agreementParts({ stance: "买方", method: "合同审查 v1.6.0" }), ["我方：买方", "技能：合同审查"]);
 });
 
 test("期限日写给人看：“10月28日 周三”，跨年加年份；没连提醒服务时不显示每行相同的“电脑关机时”列", async () => {
@@ -160,7 +160,7 @@ test("新卡：劳动仲裁申请书 / 答辩书（新方法 labor-arbitration-d
 
 test("视觉统一：一级框内边距一档、框内子块一档；样式表里没有 700 字重；b、strong 用 600", () => {
   const css = read("../src/styles.css");
-  for (const sel of [".panel", ".card", ".widget", ".status-tile", ".dfx-node"]) {
+  for (const sel of [".panel", ".card", ".widget", ".status-tile"]) {
     const m = new RegExp(`^\\${sel} \\{[^}]*padding: ([^;]+);`, "m").exec(css);
     assert.equal(m?.[1], "var(--sp-4)", sel);
   }

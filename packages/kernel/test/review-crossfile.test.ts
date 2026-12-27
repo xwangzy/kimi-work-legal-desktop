@@ -6,7 +6,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createDocx, createStyledDocx, extractParagraphs, paragraphCells, readZipEntries, readZipText } from "@zr-legal/docx-engine";
-import { importBytes, liveTaskIdentity, makeKernel, type TestKernel } from "./helpers.ts";
+import { endRuns, importBytes, liveTaskIdentity, makeKernel, type TestKernel } from "./helpers.ts";
 import { submitRiskCards } from "../src/services/review-cards.ts";
 
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -90,6 +90,7 @@ test("跨文件审查与表格单元格锚点：related 定位、校验；工作
 
   // 接受表格里的那张卡：修订写进那一格
   await tk.inv("riskcards.decide", { matter_id: m, card_id: b.card_id, decision: "accept" });
+  endRuns(tk, m);
   const red = await tk.inv("riskcards.redline", { matter_id: m, document_version_id: main.document_version_id });
   assert.equal(red.status, "applied", JSON.stringify(red));
   const buf = Buffer.from((await tk.inv("artifacts.download", { artifact_version_id: red.artifact_version_id })).data_base64, "base64");

@@ -31,7 +31,7 @@
  * - 舍入：每段四舍五入到分，合计为各段之和；金额内部按“分”的整数算，利率按整数比例算，不经过浮点。
  */
 import { DomainError } from "@zr-legal/domain";
-import { LPR_1Y, LPR_CHECKED_THROUGH } from "./calc.ts";
+import { addDays, daysBetween, LPR_1Y, LPR_CHECKED_THROUGH } from "./calc.ts";
 
 export type LedgerRate =
   | { kind: "daily"; per_10k: number }
@@ -211,12 +211,9 @@ export interface LedgerResult {
 }
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
-const MS_DAY = 86_400_000;
 const RATE_SCALE = 1_000_000n; // 利率数值放大到整数的倍数
 
 const validDay = (d: unknown): d is string => typeof d === "string" && DAY_RE.test(d) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
-const addDays = (d: string, n: number): string => new Date(Date.parse(`${d}T00:00:00Z`) + n * MS_DAY).toISOString().slice(0, 10);
-const daysBetween = (a: string, b: string): number => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / MS_DAY);
 
 /** 元（至多两位小数）转成“分”的整数；超过两位小数或不是有限数的拒收。 */
 function cents(v: unknown, name: string): bigint {
@@ -249,10 +246,17 @@ function lprAt(date: string): { effective: string; pct: number } {
   return chosen;
 }
 
+/** 日利率按文书里的写法：日万分之五、日万分之一点七五、日千分之一 */
+export function dailyText(per10k: number): string {
+  const cn = (n: number): string => trim(n).replace(/\d/g, (d) => "零一二三四五六七八九"[Number(d)]!).replace(".", "点");
+  if (per10k >= 10 && per10k < 100 && Number.isInteger(per10k / 10)) return `日千分之${cn(per10k / 10)}`;
+  return `日万分之${per10k < 10 ? cn(per10k) : trim(per10k)}`;
+}
+
 function rateAt(spec: LedgerRate, date: string, yearDays: number): RateAt | null {
   if (spec.kind === "none") return null;
   if (spec.kind === "daily") {
-    return { num: scaled(spec.per_10k), den: 10_000n * RATE_SCALE, text: `日万分之${trim(spec.per_10k)}`, daily: spec.per_10k / 10_000 };
+    return { num: scaled(spec.per_10k), den: 10_000n * RATE_SCALE, text: dailyText(spec.per_10k), daily: spec.per_10k / 10_000 };
   }
   if (spec.kind === "fixed") {
     return { num: scaled(spec.annual_pct), den: 100n * RATE_SCALE * BigInt(yearDays), text: `年利率 ${trim(spec.annual_pct)}%（年 ${yearDays} 日）`, daily: spec.annual_pct / 100 / yearDays };
@@ -266,7 +270,7 @@ function rateAt(spec: LedgerRate, date: string, yearDays: number): RateAt | null
 /** 利率口径的说法（参数表与说明用；LPR 按各期报价，不写某一期的数）。 */
 export function rateLabel(r: LedgerRate | undefined): string {
   if (!r || r.kind === "none") return "不计息";
-  if (r.kind === "daily") return `日万分之${trim(r.per_10k)}`;
+  if (r.kind === "daily") return dailyText(r.per_10k);
   if (r.kind === "fixed") return `年利率 ${trim(r.annual_pct)}%`;
   if (r.kind === "lpr_plus") return `一年期 LPR 加 ${trim(r.plus_bp)} 基点（按各期报价）`;
   return `一年期 LPR 的 ${trim(r.multiple)} 倍（按各期报价）`;
@@ -319,7 +323,7 @@ interface Line {
 }
 
 const ALLOCATION_TEXT = {
-  cost_interest_principal: "实现债权的有关费用 → 利息 → 本金（民法典第五百六十一条）；数笔本金之间已到期的先冲、按到期先后（第五百六十条第二款；各笔担保或负担轻重不同的，另行判断）",
+  cost_interest_principal: "实现债权的有关费用 → 利息 → 本金（民法典第五百六十一条）；数笔本金之间已到期的先冲、按到期先后（民法典第五百六十条第二款；各笔担保或负担轻重不同的，另行判断）",
   principal_only: "只冲本金；利息、违约金不因付款减少，另行全额计",
   principal_first: "本金 → 利息 → 违约金 → 费用",
 } as const;
@@ -328,7 +332,7 @@ const PENALTY_AFTER = "违约金排在本金之后冲抵（付款先冲本金，
 const PENALTY_AS_INTEREST = "违约金与利息同序、先于本金冲抵：这是有争议的口径——民法典第五百六十一条没有列违约金，违约金是否当然适用该顺序实务有争议，采用前应有当事人约定或其他依据";
 
 /** 合同编通则解释第六十五条（条文经法规库核对）。 */
-const ART65 = "违约金调减参照：《最高人民法院关于适用〈中华人民共和国民法典〉合同编通则若干问题的解释》第六十五条第二款——约定的违约金超过造成损失的百分之三十的，人民法院一般可以认定为过分高于造成的损失。这是“一般可以认定”的参照，不是确定结论：法院以民法典第五百八十四条规定的损失为基础，兼顾合同主体、交易类型、合同的履行情况、当事人的过错程度、履约背景等因素衡量（第一款）；恶意违约的一方请求减少的，一般不予支持（第三款）；违约方主张过高的，应当承担举证责任（第六十四条第二款）";
+const ART65 = "违约金调减参照：《最高人民法院关于适用〈中华人民共和国民法典〉合同编通则若干问题的解释》第六十五条第二款——约定的违约金超过造成损失的百分之三十的，人民法院一般可以认定为过分高于造成的损失。这是“一般可以认定”的参照，不是确定结论：法院以民法典第五百八十四条规定的损失为基础，兼顾合同主体、交易类型、合同的履行情况、当事人的过错程度、履约背景等因素衡量（第一款）；恶意违约的一方请求减少的，一般不予支持（第三款）；违约方主张过高的，应当承担举证责任（该解释第六十四条第二款）";
 const LOSS_NEEDS = [
   "违约造成损失的证据（民法典第五百八十四条：实际损失与可以获得的利益）：如资金占用损失的计算依据、为补救或替代采购支出的费用、转售差价、停工损失等",
   "或者确定损失的计算标准（如资金占用损失按一年期 LPR 计），按违约金的同一基数与期间测算",
@@ -726,8 +730,8 @@ export function calcLedger(p: LedgerParams): LedgerResult {
         reference_yuan: yuan(ref),
         exceeds,
         conclusion: exceeds
-          ? `违约金 ${fmt(compared)} 元超过损失 ${fmt(loss)} 元的 130%（${fmt(ref)} 元）：对方请求调减的，按第六十五条第二款一般可以认定为过分高于造成的损失，存在被调减的风险（参照，不是确定结论）`
-          : `违约金 ${fmt(compared)} 元未超过损失 ${fmt(loss)} 元的 130%（${fmt(ref)} 元）：按第六十五条第二款的参照，一般不认定为过分高于造成的损失`,
+          ? `违约金 ${fmt(compared)} 元超过损失 ${fmt(loss)} 元的 130%（${fmt(ref)} 元）：付款方请求调减的，按合同编通则解释第六十五条第二款一般可以认定为过分高于造成的损失——收款方有被调减的风险，付款方可以据此请求调减（按我方立场写其中一句；参照，不是确定结论）`
+          : `违约金 ${fmt(compared)} 元未超过损失 ${fmt(loss)} 元的 130%（${fmt(ref)} 元）：按合同编通则解释第六十五条第二款的参照，一般不认定为过分高于造成的损失`,
         needs: [],
       };
     }

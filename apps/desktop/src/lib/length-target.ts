@@ -5,7 +5,7 @@ export const LENGTH_PRESETS = [1000, 2000, 3000, 5000] as const;
 export const LENGTH_MIN = 100;
 export const LENGTH_MAX = 100_000;
 
-export const n = (x: number): string => x.toLocaleString("en-US").replace(/,/g, " ");
+export const n = (x: number): string => x.toLocaleString("en-US");
 
 export const targetText = (t: LengthTarget | null | undefined): string => (!t ? "篇幅不限" : t.keep ? "别再变长" : `不超过 ${n(t.max ?? 0)} 字`);
 
@@ -21,11 +21,13 @@ export function customTarget(raw: string): { target: LengthTarget } | { error: s
   return { target: { max: k } };
 }
 
-/** “1 240 字，比上一版少 320 字”。没有上一版只写字数；数不出来（不是 Word）不写。 */
-export function lengthText(l: VersionLength | null | undefined, o: { short?: boolean } = {}): string {
+/** “1,240 字，比上一版少 320 字”。没有上一版只写字数；数不出来（不是 Word）不写。 */
+export function lengthText(l: VersionLength | null | undefined, o: { short?: boolean; since?: number | null } = {}): string {
   if (!l || l.chars === null) return "";
   const d = l.delta;
-  const diff = d === null ? "" : d === 0 ? (o.short ? "字数没变" : "，和上一版一样长") : `${o.short ? "" : "，比上一版"}${d > 0 ? "多" : "少"} ${n(Math.abs(d))} 字`;
+  // 一件任务里助手会存好几版：和律师上次看的那一版比时，写明是第几版
+  const than = o.since ? `第 ${o.since} 版` : o.short ? "上版" : "上一版";
+  const diff = d === null ? "" : `${o.short ? "" : "，"}${d === 0 ? `和${than}一样长` : `比${than}${d > 0 ? "多" : "少"} ${n(Math.abs(d))} 字`}`;
   return o.short ? `${n(l.chars)} 字${diff ? ` · ${diff}` : ""}` : `${n(l.chars)} 字${diff}`;
 }
 

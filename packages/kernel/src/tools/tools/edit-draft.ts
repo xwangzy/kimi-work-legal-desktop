@@ -11,16 +11,21 @@
  * - 任一处找不到或有歧义：整体不写，逐条返回原因；改后对新版本重做交付前检查。
  */
 import { DomainError, sha256Hex } from "@zr-legal/domain";
-import { applyRevisionsToDocx, extractParagraphs, keepHouseMark, locateAnchorInDocx, mapParagraphs, readZipText, sanitizeDocx, type AnchorLocation, type AnchorMatch, type RevisionOp } from "@zr-legal/docx-engine";
+import { applyRevisionsToDocx, editBlockText, extractParagraphs, findInParagraph, insertBlocksAfter, keepHouseMark, locateAnchorInDocx, mapParagraphs, projectDocx, type BlockChange, readZipText, refitTables, sanitizeDocx, splitWrittenBreaks, type AnchorLocation, type AnchorMatch, type RevisionOp } from "@zr-legal/docx-engine";
 import { findTokens } from "@zr-legal/tokenizer";
 import type { InvokeCtx } from "../registry.ts";
 import { registerToolArtifact } from "./review.ts";
 import { lengthNote } from "./length-note.ts";
+import { styleNote } from "../../services/style-check.ts";
+import { insideTalkNote } from "../../services/inside-talk.ts";
 import { assertPlaceholdersKept, carryDraftRefs, marksInPatches } from "./issues.ts";
+import { asWritten, closeGaps, tidyParagraph } from "../../services/text-tidy.ts";
 import { factRefNos, isInternalDocument, scrubQualityLine, type DeliverableSection } from "../../services/deliverable-check.ts";
 import { factTableRows, syncFactSection } from "../../services/fact-refs.ts";
 import { slog } from "@zr-legal/safe-log";
 import { latestOfLineage, sameFollowUpChain } from "../../services/artifact-lineage.ts";
+import { aiEditOver } from "../../services/doc-page.ts";
+import { AI_REVISION_AUTHOR } from "../../services/structured-patch.ts";
 
 /** 结果分布留痕（V13 第 38 批）：只记计数，不记文字。 */
 function logOutcome(status: "applied" | "partial" | "not_applied" | "preview", patches: number, applied: number, conflicts: readonly { reason: Reason }[]): void {
@@ -67,7 +72,7 @@ const HEADING_MAX = 60;
 const SECTION_LINE_RE = /^(?:[一二三四五六七八九十]{1,3}、|[（(][一二三四五六七八九十]{1,3}[）)])\S/;
 const HEADING_STYLE_RE = /<w:pStyle w:val="(?:Kwl(?:Title|Heading[1-3])|Heading[1-9]|Title)"/;
 
-type Reason = "anchor_empty" | "anchor_not_found" | "anchor_ambiguous" | "hint_mismatch" | "occurrence_out_of_range" | "unknown_token" | "overlap" | "apply_failed" | "quality_line" | "heading_overflow" | "heading_in_replace";
+type Reason = "anchor_empty" | "anchor_not_found" | "anchor_ambiguous" | "hint_mismatch" | "occurrence_out_of_range" | "unknown_token" | "overlap" | "apply_failed" | "quality_line" | "heading_overflow" | "heading_in_replace" | "pending_change";
 
 const FIX: Record<Reason, string> = {
   anchor_empty: "anchor 不能为空；新增段落用 insert_after，锚点写插入位置前一段里的原文",
@@ -78,6 +83,7 @@ const FIX: Record<Reason, string> = {
   unknown_token: "含有本事项不存在的代号：代号只能照抄材料或草稿里出现过的",
   overlap: "与另一条修改的原文重叠：合并成一条",
   apply_failed: "写入失败：通常是两条修改落在同一处，拆开或合并后重试",
+  pending_change: "这几个字上有律师还没处理的修改，叠着写会分不清谁改的，没有写入：这一处不要再交，在答复里写明建议改哪一句、改成什么，请律师先接受或拒绝那一处",
   heading_overflow: "锚点在标题里，改完的标题不是一行标题（超过 60 字或带换行），没有写入：标题只改标题文字；要改这一项的正文，锚点写正文段落里的原文；要在标题后加段落，用 insert_after（锚点写标题原文）",
   heading_in_replace:
     "新文字从第二行起有另起一节的标题（“五、……”“（一）……”），没有写入：替换只改这一段里的文字，换行写进去只是段内折行，标题会排成正文、和上一段粘在一起。分两步交：段内要改的文字单独一条替换（不带换行和标题）；新的一节用 insert_after: true，锚点写插入位置前一段里的原文，一个标题一条、style 写 heading1（“五、”）或 heading2（“（一）”），本节正文写在该条标题行之后的各行",
@@ -92,7 +98,7 @@ function classify(msg: string): Reason {
 }
 
 const textOfParagraph = (inner: string): string =>
-  [...inner.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((t) => t[1]).join("").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+  [...inner.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((t) => t[1]).join("").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&").replace(/\u00a0/g, " ");
 
 /**
  * 按文书引擎的样式还原“节”（一级、二级、三级标题起节），供改后重做交付前检查（条款编号与互引按节标题判断）。
@@ -161,9 +167,54 @@ export function newlyRepeatedSentences(before: readonly string[], after: readonl
   return out;
 }
 
-function parseDraftInfo(manifest: string | null): { form?: string } | null {
+/**
+ * 律师自己改过的稿子：改动带修订痕迹写进去，他还没处理的修订原样留着。从后往前一处一处写，前面的位置不变；
+ * 助手在这一段更早留下的修订由引擎先撤回再合成一处，律师看到的不是改上叠改。
+ */
+function writeTracked(buf: Buffer, placed: readonly { index: number; op: RevisionOp; match: AnchorMatch }[], authors: Record<string, string>, userId: string): { docx: Buffer; failed: { index: number; op: RevisionOp; reason: Reason; detail?: string }[]; merged: BlockChange[] } {
+  const merged: BlockChange[] = [];
+  let docx = buf;
+  const failed: { index: number; op: RevisionOp; reason: Reason; detail?: string }[] = [];
+  const who = { author: AI_REVISION_AUTHOR };
+  const LEVEL: Readonly<Record<string, "body" | "heading1" | "heading2" | "heading3">> = { KwlBody: "body", KwlHeading1: "heading1", KwlHeading2: "heading2", KwlHeading3: "heading3" };
+  const mapped = mapParagraphs(readZipText(buf, "word/document.xml") ?? "");
+  const spans = placed.map((p) => ({ ...p, at: p.match.paragraphIndex, span: findInParagraph(mapped[p.match.paragraphIndex]!, p.op.anchor.originalText, p.match.inParagraph)! }));
+  // 段后插入排在同一段的改字之前写；同一处插几次的倒着写，落地仍按提交的先后
+  spans.sort((a, b) => b.at - a.at || Number(!!b.op.insertAfter) - Number(!!a.op.insertAfter) || (a.op.insertAfter ? b.index - a.index : b.span.start - a.span.start));
+  let [lastAt, lastFrom] = [-1, 0];
+  for (const { at, span, ...p } of spans) {
+    const lines = p.op.newText!.split(/\r?\n/);
+    try {
+      if (p.op.insertAfter) {
+        const style = p.op.insertStyles ? LEVEL[p.op.insertStyles.first] : undefined;
+        docx = insertBlocksAfter(docx, at, lines.filter((l) => l.trim()), { ...who, ...(style ? { style } : {}) });
+        continue;
+      }
+      if (lastAt === at && span.end > lastFrom) {
+        failed.push({ index: p.index, op: p.op, reason: "overlap" });
+        continue;
+      }
+      docx = aiEditOver(docx, at, authors, userId, (b) => {
+        const text = projectDocx(b).blocks[at]!.text;
+        // 新文字里换行就是另起一段：第一行留在原段，其余各起新段。段里本来就有的换行（开户行、户名、账号一行一个）不拆
+        const [head, tail] = [text.slice(0, span.start), text.slice(span.end)];
+        const first = lines.length > 1 ? head + lines[0]! : head + lines[0]! + tail;
+        const more = lines.length > 1 ? (lines.slice(1).join("\n") + tail).split("\n").filter((l) => l.trim()) : [];
+        const one = editBlockText(b, at, first, who);
+        return more.length > 0 ? insertBlocksAfter(one, at, more, who) : one;
+      }, { merged });
+      [lastAt, lastFrom] = [at, span.start];
+    } catch (e) {
+      const pending = e instanceof DomainError && e.code === "pending_change";
+      failed.push({ index: p.index, op: p.op, reason: pending ? "pending_change" : "apply_failed", ...(pending ? {} : { detail: (e as Error).message.slice(0, 200) }) });
+    }
+  }
+  return { docx, failed, merged };
+}
+
+function parseDraftInfo(manifest: string | null): { form?: string; authors?: Record<string, string> } | null {
   try {
-    return (JSON.parse(manifest ?? "{}") as { draft?: { form?: string } }).draft ?? null;
+    return (JSON.parse(manifest ?? "{}") as { draft?: { form?: string; authors?: Record<string, string> } }).draft ?? null;
   } catch {
     return null;
   }
@@ -182,10 +233,9 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
   if (!art) throw new DomainError("not_found", "找不到这份文书：artifact_version_id 用 docx.render_report 返回的那个", 404);
   // 追问可以在此前各轮的草稿上改（D-185）：同一条追问链上的算本任务的文书；别的任务的仍不能动
   if (!sameFollowUpChain(ctx.db, art.run_id, rid)) throw new DomainError("validation", "只能修改本任务（含它所追问的此前各轮）里生成的文书草稿；律师上传的材料用 docx.revise 出修订稿", 422);
-  if (art.run_id !== rid) {
-    const latest = latestOfLineage(ctx.db, mid, art.kind, art.lineage);
-    if (latest && latest !== id) throw new DomainError("validation", `这份文书已有更新的版本：此前各轮的文书只能在最新版上改，否则其后的修改会丢。请改用成果编号 ${latest}`, 422, { latest_artifact_version_id: latest });
-  }
+  // 同一次任务里也一样：上下文压缩以后，助手会从记得的旧版接着改，把后来照复核意见改好的几段退回旧话（真实尽调报告退回 9 段，架构第十三轮 I3）
+  const latest = latestOfLineage(ctx.db, mid, art.kind, art.lineage);
+  if (latest && latest !== id) throw new DomainError("validation", `这份文书已有更新的版本：只能在最新版上改，否则其后的修改会丢。请改用成果编号 ${latest}；要改的地方在最新版里已经不一样的，先读一下再改`, 422, { latest_artifact_version_id: latest });
   if (art.kind !== "agent_report" || !art.filename.toLowerCase().endsWith(".docx")) {
     throw new DomainError("validation", "只能修改 docx.render_report 生成的 Word 文书；修订稿要改的，在原件上用 docx.amend_revision 补交", 422);
   }
@@ -194,12 +244,12 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
   if (!EDITABLE_TOOLS.has(manifestTool(art.manifest))) {
     throw new DomainError("validation", "这份文书不是 docx.render_report 生成的（例如修改对照表由 docx.revise 按原件生成）：不能用本工具改；要改修订内容，在原件上用 docx.revise 补交", 422);
   }
-  // V55：律师在成果页直接改过的版本是真名原文、带着还没处理的修订。本工具会接受全部修订再改写，等于替律师把待确认的修改都点了接受
-  if ((parseDraftInfo(art.manifest)?.form ?? "") === "original")
-    throw new DomainError("validation", "律师已经在成果页直接修改过这份文书，里面有要他逐处确认的修订，不能用本工具改写。在答复里逐条写明建议改哪一段、改成什么，由律师在成果页点“让 AI 改”", 422, { reason: "lawyer_edited" });
+  // 律师在稿子里直接改过的版本存的是真名原文，可能带着还没处理的修订。照样能改，但写法不同：换回真名、留下修订痕迹、由律师逐处确认，
+  // 不接受也不碰别人的修订（V57 第八轮界面评审必改 2：以前一律退回，律师补一个银行账号，后面的追问就全白跑）
+  const byHand = (parseDraftInfo(art.manifest)?.form ?? "") === "original";
   const given = Array.isArray(p.patches) ? (p.patches as EditPatchInput[]) : [];
   // V55 B2a：新文字段首的〖回应 N〗标记，处理与 docx.render_report 相同
-  const marks = marksInPatches(ctx, given.map((x) => String(x?.proposed_text ?? "")));
+  const marks = marksInPatches(ctx, given.map((x) => String(x?.proposed_text ?? "")), art.filename);
   const raw = given.map((x, i) => (x?.proposed_text === undefined ? x : { ...x, proposed_text: marks.texts[i]! }));
   if (raw.length === 0) throw new DomainError("validation", "patches 至少一条", 422);
   if (raw.length > EDIT_DRAFT_MAX_PATCHES) throw new DomainError("validation", `一次最多 ${EDIT_DRAFT_MAX_PATCHES} 处修改；改动更多时说明这份文书要重写，用 docx.render_report 重新生成`, 422);
@@ -226,8 +276,11 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
       ...(extra.matches && extra.matches.length > 0 ? { matches: extra.matches.slice(0, 10).map((m) => ({ occurrence: m.occurrence, where: m.where, context: m.context })) } : {}),
     });
   /** 定位不成时写给模型的改法：带上命中各处的位置，给出 occurrence 的具体写法。 */
-  const locateFix = (loc: Extract<AnchorLocation, { ok: false }>, occurrence: number | undefined, hint: string | undefined): string => {
+  const locateFix = (loc: Extract<AnchorLocation, { ok: false }>, occurrence: number | undefined, hint: string | undefined, index: number): string => {
     const ms = loc.matches;
+    // 以为有两处、其实只有一处，而那一处同一次已经交了：只说“没有第 2 处”，助手会当成两处都改掉了，答复里照两处写（V57 真实追问）
+    const covered = new Set(raw.filter((y, j) => j !== index && y?.anchor === raw[index]?.anchor && Number(y?.occurrence) >= 1 && Number(y?.occurrence) <= ms.length).map((y) => Number(y.occurrence)));
+    if (loc.reason === "occurrence_out_of_range" && ms.length > 0 && covered.size === ms.length) return `这段文字全文一共只有 ${ms.length} 处，没有第 ${occurrence} 处；这 ${ms.length} 处你在同一次里已经交了。这一条不用再交，答复里只说改了 ${ms.length} 处，不要说别处也改了`;
     if (loc.reason === "ambiguous") {
       const eg = ms[1] ?? ms[0]!;
       return `${FIX.anchor_ambiguous}。例如改第 ${eg.occurrence} 处（${eg.where}）就写 occurrence: ${eg.occurrence}`;
@@ -255,12 +308,13 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
   raw.forEach((x, index) => {
     const anchor = String(x?.anchor ?? "");
     // 质量说明（第 42 批）：新文字里独立成段的质量说明直接删掉；删完什么都不剩的这一条不写（否则“替换成空”会把锚点原文删掉）
-    const scrub = scrubQualityLine(String(x?.proposed_text ?? ""));
-    const proposed = scrub.text;
+    const scrub = scrubQualityLine(tidyParagraph(String(x?.proposed_text ?? "")));
+    let proposed = scrub.text;
+    const real = (t: string): string => findTokens(t).reduce((x, tok) => (valueOf.has(tok) ? x.split(tok).join(valueOf.get(tok)!) : x), t);
     if (scrub.removed > 0 && proposed.trim() === "") return push(index, anchor, "quality_line");
     if (!anchor) return push(index, anchor, "anchor_empty");
     // 新文字里的代号须是本事项的（导出时按令牌表还原；不认识的代号会原样留在文书里）
-    const unknown = findTokens(proposed).filter((t) => !known.has(t) && !anchor.includes(t));
+    const unknown = findTokens(proposed).filter((t) => !known.has(t) && (byHand || !anchor.includes(t)));
     if (unknown.length > 0) return push(index, anchor, "unknown_token", { detail: [...new Set(unknown)].join("、") });
     // occurrence（第 57 批）：全文（含表格格子）按先后第几处，从 1 起；0、负数、小数不猜，退回说明
     const occurrence = x?.occurrence === undefined || x?.occurrence === null ? undefined : (x.occurrence as number);
@@ -272,19 +326,24 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
     if (!loc.ok && loc.reason === "not_found") {
       // 草稿里是原字、助手看到的回读里却是代号：令牌表后来学进的值（V14 第 39 批真实走查 A：法条“当事人一方明确表示”让“方明”进了令牌表，
       // 助手早先写进草稿的“卖方明知”在回读里成了“卖〔自然人·…〕知”，照抄回读的锚点 9 次都定位不到）。锚点里的代号换回原字再找一次
-      const restored = findTokens(anchor).reduce((t, tok) => (valueOf.has(tok) ? t.split(tok).join(valueOf.get(tok)!) : t), anchor);
-      if (restored !== anchor) {
-        const again = locateAnchorInDocx(buf, restored, { occurrence, hint });
-        if (again.ok || again.reason !== "not_found") {
-          text = restored;
-          loc = again;
-        }
+      const restored = real(anchor);
+      // 成文时汉字与数字之间的空格已经去掉，照着自己写的原话来找的锚点还带着空格
+      const texts = paraMaps.map((m) => m.text);
+      for (const t of new Set([restored, asWritten(anchor, texts), asWritten(restored, texts)])) {
+        if (t === null || t === anchor) continue;
+        const again = locateAnchorInDocx(buf, t, { occurrence, hint });
+        if (!again.ok && again.reason === "not_found") continue;
+        text = t;
+        loc = again;
+        break;
       }
     }
     if (!loc.ok) {
       const reason: Reason = loc.reason === "not_found" ? "anchor_not_found" : loc.reason === "ambiguous" ? "anchor_ambiguous" : loc.reason;
-      return push(index, anchor, reason, { fix: locateFix(loc, occurrence, hint), matches: loc.matches });
+      return push(index, anchor, reason, { fix: locateFix(loc, occurrence, hint, index), matches: loc.matches });
     }
+    // 换上去的半句单看不成句，落在成句的段落里也照样不留空格
+    if (/[，。；]/.test(paraMaps[loc.match.paragraphIndex]?.text ?? "")) proposed = closeGaps(proposed);
     if (x?.insert_after !== true && isHeading(loc.match.paragraphIndex)) {
       const old = paraMaps[loc.match.paragraphIndex]!.text;
       const at = old.indexOf(text);
@@ -300,6 +359,7 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
       const later = proposed.split(/\r?\n/).slice(1).map((l) => l.trim()).find((l) => SECTION_LINE_RE.test(l));
       if (later) return push(index, anchor, "heading_in_replace", { detail: `第二行起的标题“${clip(later)}”` });
     }
+    if (byHand) proposed = real(proposed);
     const op: RevisionOp = {
       opId: `e${index}`,
       anchor: { originalText: text, occurrence: loc.match.inParagraph, paragraphIndex: loc.match.paragraphIndex },
@@ -309,8 +369,13 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
       // 新段落样式：给了 style 的按它（标题样式只给第一行，其余各行是正文）；没给的，插在标题之后时按正文，插在正文之后沿用锚点段落
       ...(x?.insert_after === true && typeof x?.style === "string" && INSERT_STYLE[x.style] ? { insertStyles: INSERT_STYLE[x.style] } : {}),
       ...(x?.insert_after === true ? { insertAfterHeading: { headingStyles: KWL_HEADINGS, style: "KwlBody" } } : {}),
-      author: "AI 起草",
+      author: byHand ? AI_REVISION_AUTHOR : "AI 起草",
     };
+    if (byHand) {
+      ops.push(op);
+      placed.push({ index, op, match: loc.match });
+      return;
+    }
     try {
       applyRevisionsToDocx(buf, { baselineHash: art.sha256, ops: [op] });
       ops.push(op);
@@ -323,11 +388,16 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
   });
   // 同一段里同一锚点出现几次、又有别的修改落在这一段的：段内次序会被前面的修改打乱（前一处删掉后“第 2 次出现”就成了原来的第 3 次），
   // 不冒险写错位置，退回请合并成一条
-  for (const p of placed) {
+  for (const p of byHand ? [] : placed) {
     if (p.match.inParagraph === 0 || p.op.insertAfter) continue;
     if (!placed.some((q) => q !== p && !q.op.insertAfter && q.match.paragraphIndex === p.match.paragraphIndex)) continue;
     ops.splice(ops.indexOf(p.op), 1);
     push(p.index, String(raw[p.index]?.anchor ?? ""), "overlap", { fix: "这段文字在同一段落里出现了几次，这一段又有别的修改：把这一段里的几处修改合并成一条（锚点写成包含这几处的一整句）后重交" });
+  }
+  const tracked = byHand && ops.length > 0 ? writeTracked(buf, placed.filter((p) => ops.includes(p.op)), parseDraftInfo(art.manifest)?.authors ?? {}, String(ctx.claims.uid ?? "")) : null;
+  for (const f of tracked?.failed ?? []) {
+    ops.splice(ops.indexOf(f.op), 1);
+    push(f.index, String(raw[f.index]?.anchor ?? ""), f.reason, f.detail ? { detail: f.detail } : {});
   }
   conflicts.sort((a, b) => a.index - b.index);
   const appliedNos = placed.filter((p) => ops.includes(p.op)).map((p) => p.index + 1);
@@ -338,11 +408,12 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
     return { status: "not_applied" as const, written: false, conflicts, note: `没有写入任何修改：conflicts 里 patch_no 是你提交的 patches 中的第几处（从 1 起，按提交顺序），anchor 是那一处的原文；按逐条原因改正后重新提交${p.dry_run === true ? "（这是试写）" : ""}` };
   }
   let out: Buffer;
-  try {
+  if (tracked) out = tracked.docx;
+  else try {
     // 段后插入先写（与 docx.revise 同一顺序），再接受全部修改：草稿是助手自己的文字，不留修订痕迹
     const ordered = [...ops.filter((o) => o.insertAfter), ...ops.filter((o) => !o.insertAfter)];
     // 本产品生成的草稿保留版式标记（下载与导出照旧套函头），见 keepHouseMark
-    out = keepHouseMark(buf, sanitizeDocx(applyRevisionsToDocx(buf, { baselineHash: art.sha256, ops: ordered }).docx).docx);
+    out = refitTables(buf, keepHouseMark(buf, splitWrittenBreaks(sanitizeDocx(applyRevisionsToDocx(buf, { baselineHash: art.sha256, ops: ordered }).docx).docx, ops.map((o) => o.newText ?? ""))));
   } catch (e) {
     logOutcome("not_applied", raw.length, 0, [{ reason: "apply_failed" }]);
     return { status: "not_applied" as const, written: false, conflicts: [{ index: 0, reason: "apply_failed" as const, fix: FIX.apply_failed, detail: (e as Error).message.slice(0, 200) }], note: "逐条都能定位，合并写入失败：通常是两条修改落在同一处，合并后重新提交" };
@@ -365,7 +436,7 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
   }
   // 事实对照（V16 第 41 批）：内部文书改动后，文末系统附的“事实对照”按改后正文引用的序号重新生成（不重复追加；不再引用时整节去掉）
   let factSynced = false;
-  if (isInternalDocument(art.filename.replace(/\.docx$/i, ""))) {
+  if (!byHand && isInternalDocument(art.filename.replace(/\.docx$/i, ""))) {
     try {
       const synced = syncFactSection(out, (body) => {
         const nos = factRefNos(body);
@@ -392,7 +463,7 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
     filename: art.filename,
     sha256: stored.sha256,
     storage_uri: stored.storage_uri,
-    manifest: { tool: "docx.edit_draft", edited_from: id, patches: ops.length, note: "在本任务的文书草稿上逐处修改后的新版本（旧版本保留）" },
+    manifest: { tool: "docx.edit_draft", edited_from: id, patches: ops.length, note: "在本任务的文书草稿上逐处修改后的新版本（旧版本保留）", ...(byHand ? { draft: { form: "original", authors: parseDraftInfo(art.manifest)?.authors ?? {} } } : {}) },
   });
   carryDraftRefs(ctx, id, reg.artifact_version_id, marks.marked);
   const name = art.filename.replace(/\.docx$/i, "");
@@ -403,11 +474,14 @@ export function docxEditDraft(ctx: InvokeCtx, p: { artifact_version_id?: unknown
     ...(conflicts.length > 0 ? { conflicts } : {}),
     ...reg,
     ...lengthNote(ctx, reg.artifact_version_id),
+    ...styleNote(ctx.db, typeof ctx.claims.rid === "string" ? ctx.claims.rid : null, () => extractParagraphs(out).map((x) => x.text)),
+    ...insideTalkNote(art.filename, () => ops.map((o) => o.newText ?? "")),
     edited_from: id,
     ...(factSynced ? { fact_table: "文末的“事实对照”已按改后正文引用的事实序号重新生成（系统附的，不要手工改这一节）" } : {}),
     ...(repeated.length > 0
       ? { repeated_sentences: repeated, repeated_note: "这次修改后，上面这些句子在文书里出现了两次以上（修改前没有这么多）：多半是新文字和原有的句子重复了。逐处核对，重复的用 docx.edit_draft 删掉一处（用这次返回的 artifact_version_id）" }
       : {}),
+    ...(byHand ? { tracked: `律师自己改过这份文书，这 ${ops.length} 处带着修订痕迹写进新版本，等律师在稿子里逐处接受或拒绝，正文还没有定。答复里照这样说，不要说“已经改好”${tracked && tracked.merged.length > 0 ? `。其中 ${tracked.merged.length} 处压在律师自己还没接受的修改上，已把他那几处并进正文，答复里写明：${tracked.merged.slice(0, 5).map((c) => `“${clip(c.before, 20)}”改成“${clip(c.after, 20)}”`).join("；")}` : ""}` } : {}),
     note:
       conflicts.length > 0
         ? `已在《${name}》上改好 ${ops.length} 处，登记为新版本；已写入第 ${appliedNos.join("、")} 处；另有 ${conflicts.length} 处没有写入（见 conflicts：patch_no 是你提交的 patches 中的第几处，从 1 起，按提交顺序；anchor 是那一处的原文）：按原因改正后，用这次返回的 artifact_version_id 只重交这几处，已写入的不要重复提交`

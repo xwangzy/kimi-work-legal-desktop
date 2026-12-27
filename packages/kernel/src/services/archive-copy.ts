@@ -6,6 +6,7 @@
  * - 写之前算一次摘要、落位之后读回来再算一次，不一致就删掉刚写的那份并报失败；
  * - 全部走异步文件操作并限时：网络盘断了会一直不回应，不能把整个后台服务卡住。
  */
+import { within } from "./matter-folder.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { access, copyFile, link, lstat, mkdir, open, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
@@ -55,11 +56,6 @@ function faultOf(e: unknown): ArchiveError {
 }
 
 const sha256 = (b: Uint8Array): string => createHash("sha256").update(b).digest("hex");
-const within = (p: string, root: string): boolean => {
-  const fold = (x: string): string => (process.platform === "win32" || process.platform === "darwin" ? x.toLowerCase() : x);
-  const r = relative(fold(root), fold(p));
-  return r === "" || (!r.startsWith("..") && !isAbsolute(r));
-};
 
 /** 一层文件夹或文件名：去掉各系统不许用的字符、收尾的点和空格、Windows 保留名，限长。 */
 export function safeSegment(name: string, max = 60): string {
@@ -386,7 +382,7 @@ export function createArchiveApi(d: ArchiveApiDeps): Record<string, Handler> {
 }
 
 /** Word 两种都存；别的格式没有对外版。 */
-const formsOf = (a: { filename: string }): ArchiveForm[] => (/\.docx$/i.test(a.filename) ? ["internal", "external"] : ["internal"]);
+const formsOf = (a: { filename: string }): ArchiveForm[] => (/\.(?:docx|xlsx)$/i.test(a.filename) ? ["internal", "external"] : ["internal"]);
 
 async function stillThere(p: string, want: string, ms = 30_000): Promise<boolean> {
   return timed(ms, async () => {

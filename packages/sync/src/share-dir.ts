@@ -18,10 +18,6 @@ export function emptyWarnings(): ShareWarnings {
   return { tmpFiles: [], conflictCopies: [] };
 }
 
-export function mergeWarnings(a: ShareWarnings, b: ShareWarnings): ShareWarnings {
-  return { tmpFiles: [...a.tmpFiles, ...b.tmpFiles], conflictCopies: [...a.conflictCopies, ...b.conflictCopies] };
-}
-
 function classifyName(name: string): "tmp" | "conflict" | null {
   if (name.startsWith(".tmp-")) return "tmp";
   if (name.includes(".sync-conflict-") || /conflicted copy/i.test(name) || name.includes("冲突副本")) return "conflict";

@@ -2,7 +2,7 @@
  * 合同审查工作台（UIUX P0-3；v9 第 03 篇 §6.1“风险卡与替代条款 → 律师接受/修改/拒绝 → 文书引擎写原生修订”）。
  *
  * 左：合同原文，风险卡引用的条款高亮（点击定位到卡）；右：风险卡（重大 → 一般 → 提示，同级按条款顺序），
- * 每张卡“接受 / 修改后接受 / 不采纳”，已决定的可撤回；顶部：进度与“生成修订稿”。
+ * 每张卡“接受 / 改后接受 / 拒绝”，已决定的可撤回；顶部：进度与“生成修订稿”。
  * 卡片文字是事项令牌形态，这里按事项令牌表还原显示（只在本机界面）；律师改写的条款按原文保存。
  * 修订稿由内核按已接受的卡在原件副本上写原生修订——有卡定位不到时整体不写，列出是哪几张，律师可跳过后再生成。
  */
@@ -11,12 +11,14 @@ import { nav } from "../App.tsx";
 import { scrollBehavior } from "../lib/ui-prefs.ts";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { kernelPreview, localPreview, type AcceptPreview } from "../lib/accept-preview.ts";
-import { agreementParts, batchEligible, firstOpenCard, restoreOursText, nextOpenCard, stepCard } from "../lib/workbench.ts";
+import { agreementParts, batchEligible, shortIssue, firstOpenCard, restoreOursText, nextOpenCard, stepCard } from "../lib/workbench.ts";
 import { api, type RiskCard, type RiskProgress, type TemplateMatch } from "../api.ts";
 import { CITE_STATE_LABELS } from "../lib/labels.ts";
-import { restoredPlain, restoreTokens } from "../lib/tokens.ts";
-import { adoptedText, KIND_LABEL, kindOf, ladderRows, NATURE_LABEL, NATURE_PILL, natureOf, natureText, RELATION_LABEL, RULE_SOURCE_LABEL, type RiskNature } from "../lib/risk-ladder.ts";
+import { restoredPlain, restoreTokens, hasTokens } from "../lib/tokens.ts";
+import { acceptWord, writtenOther, adoptedText, carriedText, revisionNote, KIND_LABEL, kindOf, ladderRows, NATURE_LABEL, NATURE_PILL, natureOf, natureText, RELATION_LABEL, RULE_SOURCE_LABEL, type RiskNature } from "../lib/risk-ladder.ts";
 import { Select } from "./Select.tsx";
+import { Caret } from "./Icons.tsx";
+import { useDismiss } from "./useDismiss.ts";
 import { BusyLabel, WaitBlock } from "./Loading.tsx";
 
 const SEVERITY: Record<RiskCard["severity"], { label: string; cls: string }> = {
@@ -24,7 +26,7 @@ const SEVERITY: Record<RiskCard["severity"], { label: string; cls: string }> = {
   mid: { label: "一般", cls: "sev-mid" },
   low: { label: "提示", cls: "sev-low" },
 };
-const STATUS_LABEL: Record<RiskCard["status"], string> = { proposed: "待处理", accepted: "已接受", modified: "已修改后接受", rejected: "不采纳" };
+const STATUS_LABEL: Record<RiskCard["status"], string> = { proposed: "待处理", accepted: "已接受", modified: "改后接受", rejected: "拒绝" };
 const CATEGORY_LABEL: Record<RiskCard["category"], string> = { legal: "法律风险", commercial: "商业条件", both: "法律 + 商业" };
 type Filter = "all" | "open" | "accepted" | "rejected";
 
@@ -53,13 +55,23 @@ interface Props {
   onRedline?: (artifactVersionId: string) => void;
   /** 协议条（Z3 #22、D-2）：我方立场、审查要点（方法模板与版本）、法域；已显示为中文。 */
   agreement?: { stance?: string | null; method?: string | null; jurisdiction?: string | null };
+  /** 任务走到哪一步：变了就重新读一次（任务刚结束，修订稿出来了） */
+  stage?: string;
 }
 
-export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly = false, backLabel = "← 返回任务", onClose, onRedline, agreement }: Props) {
+const noteOf = (c: RiskCard): string | null => revisionNote(c.in_revision, { took: adoptedText(c) });
+
+export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly = false, backLabel = "← 返回任务", onClose, onRedline, agreement, stage }: Props) {
   const [onlyRun, setOnlyRun] = useState(false);
   const runFilter = onlyRun && runId ? runId : undefined;
   const [cards, setCards] = useState<RiskCard[]>([]);
   const [progress, setProgress] = useState<RiskProgress | null>(null);
+  /** 助手已经出的修订稿：意见和它是一件事，在哪边定都一样 */
+  const [linked, setLinked] = useState<{ artifact_version_id: string; version?: number; own_draft?: { artifact_version_id: string; version: number } | null } | null>(null);
+  /** 这份合同已经出过的修订稿（助手出的、这里生成的都算） */
+  const [revision, setRevision] = useState<{ artifact_version_id: string; filename: string; version: number; status: string } | null>(null);
+  /** 助手还在写修订稿：是哪一次任务 */
+  const [writing, setWriting] = useState<string | null>(null);
   const [doc, setDoc] = useState<{ filename: string; paragraphs: string[] } | null>(null);
   const [map, setMap] = useState<Map<string, string | null>>(new Map());
   const [filter, setFilter] = useState<Filter>("all");
@@ -85,7 +97,8 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [lastBatch, setLastBatch] = useState<{ batch: string; ids: string[] } | null>(null);
   const [falsePos, setFalsePos] = useState<{ id: string; term: string } | null>(null);
-  const [tableFormat, setTableFormat] = useState<"xlsx" | "docx">("xlsx");
+  const [exportOpen, setExportOpen] = useState(false);
+  const exportBox = useDismiss<HTMLSpanElement>(exportOpen, () => setExportOpen(false));
   // 对方改动模式（C1 §2.2 第 7 条）：有基线（本次回稿审查任务的我方上一稿）时可切到“只看对方改动”
   const [cardsView, setCardsView] = useState<"all" | "changes">("all");
   const [counter, setCounter] = useState<Awaited<ReturnType<typeof api.counterChanges>> | null>(null);
@@ -102,18 +115,28 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
   }, [active, matterId, tpl]);
 
   const load = useCallback(async (): Promise<RiskCard[]> => {
-    const r = await api.riskCards(matterId, { document_version_id: documentVersionId, ...(runFilter ? { run_id: runFilter } : {}) });
+    const ask = () => api.riskCards(matterId, { document_version_id: documentVersionId, ...(runFilter ? { run_id: runFilter } : {}) });
+    let r = await ask();
+    // 任务还没结束时在这里定过的几条：修订稿出来了，先照进去
+    if ((r.early ?? 0) > 0 && !readOnly && documentVersionId) {
+      const { done, left = [] } = await api.carryRiskCards(matterId);
+      if (done + left.length > 0) setMsg({ tone: left.length > 0 ? "warn" : "ok", text: carriedText(done, left) });
+      r = await ask();
+    }
+    setLinked(r.linked?.[0] ?? null);
+    setWriting(r.writing ?? null);
     setCards(r.cards);
     setProgress(r.progress);
+    setRevision(r.revision ?? null);
     if (!autoOpened.current) {
       autoOpened.current = true;
       const first = firstOpenCard(r.cards);
       if (first) setActive(first);
     }
     const all = r.cards.flatMap((c) => [c.anchor_text, c.issue, c.suggestion ?? "", c.fallback ?? "", c.bottom_line ?? "", c.assumptions ?? "", c.rule_ref ?? "", c.rule_text?.topic ?? "", c.rule_text?.standard ?? "", c.rule_text?.fallback ?? "", c.rule_text?.red_line ?? "", c.rule_text?.title ?? "", ...(c.searched_terms ?? []), ...(c.searched_docs ?? []), ...(c.related ?? []).map((x) => x.quote)]).join("\n");
-    if (all.includes("〔")) setMap(await restoreTokens(matterId, all));
+    if (hasTokens(all)) setMap(await restoreTokens(matterId, all));
     return r.cards;
-  }, [matterId, documentVersionId, runFilter]);
+  }, [matterId, documentVersionId, runFilter, readOnly]);
 
   useEffect(() => {
     if (!documentVersionId || !runId) return setCounter(null);
@@ -123,7 +146,7 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
         setCounter(r);
         if (r.available) {
           const all = r.changes.flatMap((c) => [c.base_text, c.cur_text]).join("\n");
-          if (all.includes("〔")) {
+          if (hasTokens(all)) {
             const more = await restoreTokens(matterId, all);
             setMap((m0) => new Map([...m0, ...more]));
           }
@@ -132,6 +155,12 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
       .catch(() => setCounter(null));
   }, [matterId, documentVersionId, runId]);
 
+  // 助手还在写：隔一会儿看一眼做完没有，做完了把先定的照进去、按钮换回来
+  useEffect(() => {
+    if (!writing || readOnly) return;
+    const t = setInterval(() => void load().catch(() => {}), 10_000);
+    return () => clearInterval(t);
+  }, [writing, readOnly, load]);
   useEffect(() => {
     void load().catch((e) => setMsg({ tone: "err", text: (e as Error).message }));
     if (!documentVersionId) {
@@ -142,7 +171,7 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
       .materialText(documentVersionId)
       .then(setDoc)
       .catch(() => setDoc(null));
-  }, [load, documentVersionId]);
+  }, [load, documentVersionId, stage]);
 
   const plain = useCallback((s: string | null | undefined) => (s ? restoredPlain(s, map) : ""), [map]);
   const visible = cards.filter((c) => (filter === "all" ? true : filter === "open" ? c.status === "proposed" : filter === "accepted" ? c.status === "accepted" || c.status === "modified" : c.status === "rejected"));
@@ -209,13 +238,14 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
       setBusy(false);
     }
   };
-  const decide = async (card: RiskCard, decision: "accept" | "modify" | "reject" | "reset", finalText?: string, level?: "fallback") => {
+  const decide = async (card: RiskCard, decision: "accept" | "modify" | "reject" | "reset", finalText?: string, level?: "suggestion" | "fallback") => {
     setBusy(true);
     setMsg(null);
     try {
-      await api.decideRiskCard(matterId, card.card_id, decision, finalText, level);
+      const { carried } = await api.decideRiskCard(matterId, card.card_id, decision, finalText, level);
       setEditing(null);
       const fresh = await load();
+      if (carried) setMsg({ tone: carried.left.length > 0 ? "warn" : "ok", text: carriedText(carried.done, carried.left) });
       // 处理完自动展开下一张未处理的卡（W-1）；用刷新后的卡片集合，且只在当前过滤可见的卡里找（复核 S6B-11）
       if (decision !== "reset") {
         const shown = new Set(visible.map((c) => c.card_id));
@@ -231,6 +261,21 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
       setBusy(false);
     }
   };
+
+  /** 已经定过的一条：还在这一稿里的能撤回；存成新一版的到修订稿里改 */
+  const placeIn = (c: RiskCard): string => `/doc/${linked?.artifact_version_id ?? ""}${c.in_revision?.block ? `?block=${encodeURIComponent(c.in_revision.block)}` : ""}`;
+  const undoEl = (c: RiskCard): ReactNode =>
+    linked && c.in_revision && !c.in_revision.undo ? (
+      <button className="btn-link" onClick={() => nav(placeIn(c))}>在修订稿里看这一处</button>
+    ) : c.in_revision?.unwritten ? (
+      <>
+        <button className="btn-primary" disabled={busy} onClick={() => void decide(c, c.status === "modified" ? "modify" : "accept", c.final_text ?? undefined, c.chosen_level === "fallback" ? "fallback" : undefined)}>写进修订稿</button>
+        <button className="btn-ghost" disabled={busy} onClick={() => setEditing({ id: c.card_id, text: c.final_text || plain(adoptedText(c)) })}>改一改再写</button>
+        <button className="btn-link" disabled={busy} onClick={() => void decide(c, "reset")}>撤回决定</button>
+      </>
+    ) : (
+      <button className="btn-link" disabled={busy} onClick={() => void decide(c, "reset")}>撤回决定</button>
+    );
 
   const redline = async (skip: string[] = []): Promise<string | null> => {
     if (!documentVersionId) return null;
@@ -271,6 +316,8 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
 
   /** 对外版（V55 06 §5.8）：卡片全部决定完，先生成修订稿，再到导出页——处理完修改、签发、过检查才能导出。 */
   const toExternal = async () => {
+    // 修订稿已经出了：直接去那一稿的导出页，不在这里再出一份
+    if (linked) return nav(exportPath(linked.artifact_version_id));
     const left = cardsLeftText(openCount);
     if (left) {
       setMsg({ tone: "warn", text: left });
@@ -282,12 +329,12 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
     if (id) nav(exportPath(id));
   };
 
-  const exportTable = async () => {
+  const exportTable = async (format: "xlsx" | "docx") => {
     setBusy(true);
     setDoing("export");
     setMsg(null);
     try {
-      const r = await api.exportReviewTable(matterId, documentVersionId, { ...(runFilter ? { run_id: runFilter } : {}), format: tableFormat });
+      const r = await api.exportReviewTable(matterId, documentVersionId, { ...(runFilter ? { run_id: runFilter } : {}), format });
       // 不带“查看修订稿”按钮（那是修订稿的入口，打开就是成果页）：意见表在成果里下载
       setMsg({ tone: "ok", text: `已导出《${r.filename}》：${r.rows} 项意见，在成果里下载。` });
       onRedline?.(r.artifact_version_id);
@@ -344,12 +391,18 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
   const accepted = progress?.accepted ?? 0;
   const allDecided = !!progress && progress.total > 0 && progress.decided === progress.total;
   const openCount = cards.filter((c) => c.status === "proposed").length;
+  /** 接受了、修订稿里还没有的 */
+  const unwritten = cards.filter((c) => c.in_revision?.unwritten).length;
   // 跨文件审查（v9.4 第 21 批）：卡片引用到的其他文件
   const otherFiles = [...new Set(cards.flatMap((c) => (c.related ?? []).map((x) => x.filename)))];
   // 顶部按类型计数（C1 §2.2：缺失 n · 偏离规则 n），只列有的类型
   const kindCounts = (["missing", "deviation", "consistency"] as const).map((k) => [k, cards.filter((c) => kindOf(c) === k).length] as const).filter(([, n]) => n > 0);
 
-  // 键盘（W-1）：J/K 切换卡片，A 接受，E 修改后接受，N 不采纳；在输入框里不响应
+  // 助手出了修订稿以后，意见和修订稿是一件事（V57 产品负责人评审：同一批意见要处理两遍、不知道哪份算数）：
+  // 在这里定一条，修订稿里那一处跟着定；在修订稿里定了，这里也跟着变。不再另出一份
+  const locked = readOnly;
+
+  // 键盘（W-1）：J/K 切换卡片，A 接受，E 改后接受，N 拒绝；在输入框里不响应
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -363,7 +416,7 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
         e.preventDefault();
         return;
       }
-      if (readOnly || busy || !active || editing) return;
+      if (locked || busy || !active || editing) return;
       // 只对当前看得见的卡生效（复核 S6B-11）
       const c = visible.find((x) => x.card_id === active);
       if (!c || c.status !== "proposed") return;
@@ -390,7 +443,7 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
     !progress || progress.total === 0 || allDecided
       ? null
       : accepted === 0
-        ? { short: `还有 ${openCount} 项未处理`, full: `先接受或修改后接受至少一项（还有 ${openCount} 项未处理）` }
+        ? { short: `还有 ${openCount} 项未处理`, full: `先接受或改后接受至少一项（还有 ${openCount} 项未处理）` }
         : { short: `还有 ${openCount} 项未处理`, full: `还有 ${openCount} 项未处理 · 现在生成也可以，未处理的不写入修订稿` };
 
   return (
@@ -410,7 +463,7 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
           )}
         </div>
         <div className="wb-bar">
-          <div className="wb-meta muted" title={[agreement?.method ? `方法：${agreement.method}` : null, otherFiles.length > 0 ? `涉及文件：${otherFiles.join("、")}` : null].filter(Boolean).join("\n") || undefined}>
+          <div className="wb-meta muted" title={[agreement?.method ? `技能：${agreement.method}` : null, otherFiles.length > 0 ? `涉及文件：${otherFiles.join("、")}` : null].filter(Boolean).join("\n") || undefined}>
             {metaParts.join(" · ")}
             {readOnly && <span className="wb-ro"> · 事项已结案（只读）</span>}
           </div>
@@ -422,47 +475,59 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
               </label>
             )}
             {!readOnly && cards.length > 0 && (
-              <span className="wb-split" role="group" aria-label="导出审查意见表">
-                <Select
-                  className="select-sm"
-                  aria-label="审查意见表格式"
-                  value={tableFormat}
-                  disabled={busy}
-                  onChange={(v) => setTableFormat(v === "docx" ? "docx" : "xlsx")}
-                  options={[
-                    { value: "xlsx", label: "意见表 Excel" },
-                    { value: "docx", label: "意见表 Word" },
-                  ]}
-                />
-                <button className="btn-ghost btn-sm" disabled={busy} aria-busy={doing === "export"} onClick={() => void exportTable()} title="条款、问题、类型、等级、规则、依据、建议与你的决定，一行一项">
-                  <BusyLabel busy={doing === "export"} busyText="正在导出…">导出审查意见表</BusyLabel>
+              <span className="dl-menu-wrap" ref={exportBox}>
+                <button type="button" className="btn-ghost btn-sm" disabled={busy} aria-haspopup="menu" aria-expanded={exportOpen} aria-busy={doing === "export"} title="条款、问题、类型、级别、规则、依据、建议与你的决定，一行一项" onClick={() => setExportOpen((v) => !v)}>
+                  <BusyLabel busy={doing === "export"} busyText="正在导出…">导出意见表 <Caret open={exportOpen} /></BusyLabel>
                 </button>
+                {exportOpen && (
+                  <span className="dl-menu" role="menu" aria-label="意见表格式">
+                    {(["xlsx", "docx"] as const).map((f) => (
+                      <button key={f} type="button" role="menuitem" className="dl-menu-item" onClick={() => { setExportOpen(false); void exportTable(f); }}>
+                        <span className="dl-menu-label">{f === "xlsx" ? "Excel 表格" : "Word 文档"}</span>
+                      </button>
+                    ))}
+                  </span>
+                )}
               </span>
             )}
             {/* 全部处理完直达修订说明（V9.4 主文 §3.2）：已接受的修改整理成给客户或对方的说明与谈判要点 */}
-            {!readOnly && allDecided && accepted > 0 && (
+            {!readOnly && !writing && allDecided && accepted > 0 && (
               <button className="btn-ghost btn-sm" onClick={() => nav(`/start/redline-notes/${matterId}`)} title="把已接受的修改整理成修订说明与谈判要点">
                 写修订说明
               </button>
             )}
-            {documentVersionId && !readOnly && (
+            {/* 助手还没做完：修订稿由它写，这时另出一份就有两份了（V57 产品负责人第三轮） */}
+            {documentVersionId && !readOnly && writing && (
+              <span className="wb-why muted" role="status">
+                助手还没做完，可能还要出修订稿；你先定的都留着，做完会照进去。
+                <button type="button" className="btn-link" onClick={() => nav(`/run/${writing}/${matterId}`)}>看进度</button>
+              </span>
+            )}
+            {documentVersionId && !readOnly && !writing && (
               <>
                 <Tip label="修订稿说明" text="生成的是内部修订稿：修改以 Word 修订写入，批注里带理由与规则，供所内复核。发给对方的版本和清洁稿，在成果页处理完修改并签发后导出" />
                 <button className="btn-ghost btn-sm" disabled={busy || (allDecided && accepted === 0)} title={cardsLeftText(openCount) ?? "生成修订稿并打开导出页：处理完修改、签发、通过检查后导出"} onClick={() => void toExternal()}>
-                  出对外版…
+                  导出对外版
                 </button>
-                {redlineWhy && <span className="wb-why muted" title={redlineWhy.full}>{redlineWhy.short}</span>}
-                <button className="btn-primary btn-sm" disabled={busy || accepted === 0} aria-busy={doing === "redline"} onClick={() => void redline()} title={redlineWhy?.full}>
+                {redlineWhy && !linked && <span className="wb-why muted" title={redlineWhy.full}>{redlineWhy.short}</span>}
+                {!linked && <button className="btn-primary btn-sm" disabled={busy || accepted === 0} aria-busy={doing === "redline"} onClick={() => void redline()} title={redlineWhy?.full}>
                   {/* 勾选“只看本次任务”时修订稿也只含本次任务的卡（复核 C-B06）：文案写明 */}
                   <BusyLabel busy={doing === "redline"} busyText="正在生成修订稿…">
                     生成修订稿{accepted > 0 ? `（${runFilter ? "本次任务 " : ""}${accepted} 项）` : ""}
                   </BusyLabel>
-                </button>
+                </button>}
               </>
             )}
           </div>
         </div>
       </div>
+      {linked && revision && (
+        <div className="wb-rev" role="status">
+          <span>{linked.own_draft ? `你在第 ${linked.own_draft.version} 版上还有没保存的改动，后来又出了第 ${revision.version} 版：下面写的是第 ${revision.version} 版的情况。` : allDecided && unwritten > 0 ? `每一条都定了，其中 ${unwritten} 条你接受了、修订稿里还没有：写进去，或者撤回，再送签发。` : allDecided ? `修订稿（第 ${revision.version} 版）里每一处都定了：打开看一遍，再送签发。` : `修订稿已经出了（第 ${revision.version} 版）。在这里定一条，修订稿里那一处跟着定；在修订稿里定了，这里也跟着变。`}</span>
+          {linked.own_draft && <button className="btn-ghost btn-sm" onClick={() => nav(`/doc/${linked.own_draft!.artifact_version_id}`)}>看我没保存的</button>}
+          <button className="btn-primary btn-sm" onClick={() => nav(`/doc/${linked.artifact_version_id}`)}>打开修订稿</button>
+        </div>
+      )}
       {msg && (
         <div className={`banner ${msg.tone === "err" ? "banner-red" : msg.tone === "warn" ? "banner-orange" : "banner-green"}`}>
           {msg.text}
@@ -496,10 +561,12 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
         <section className="wb-doc" aria-label="合同原文">
           {!documentVersionId && <p className="muted">这些意见没有关联到具体合同（例如条款来自任务说明或聊天内容）：可以逐张决定，不参与修订稿。</p>}
           {documentVersionId && !doc && <WaitBlock variant="inline" title="正在载入合同原文…" />}
-          {doc && preview && (
-            <div className="wb-doc-view" role="group" aria-label="文档显示">
-              <button aria-pressed={view === "original"} className={`wb-view-btn${view === "original" ? " active" : ""}`} onClick={() => setView("original")}>原文</button>
-              <button aria-pressed={view === "after"} className={`wb-view-btn${view === "after" ? " active" : ""}`} onClick={() => setView("after")}>接受后{preview.applied > 0 ? `（${preview.applied} 处修改）` : ""}</button>
+          {doc && preview && !linked && (
+            <div className="wb-doc-view">
+              <span className="seg" role="group" aria-label="文档显示">
+                <button type="button" aria-pressed={view === "original"} className={`seg-btn${view === "original" ? " on" : ""}`} onClick={() => setView("original")}>原文</button>
+                <button type="button" aria-pressed={view === "after"} className={`seg-btn${view === "after" ? " on" : ""}`} onClick={() => setView("after")}>接受后{preview.applied > 0 ? `（${preview.applied} 处修改）` : ""}</button>
+              </span>
               {view === "after" && (
                 <span className="wb-view-note">
                   {kernelView?.status === "not_docx"
@@ -594,9 +661,9 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
                       <div key={cid} className="wb-change-card">
                         <span className="rc-issue">{plain(c.issue)}</span>
                         <span className={`rc-status rc-status-${c.status}`}>{STATUS_LABEL[c.status]}</span>
-                        {!readOnly && c.status === "proposed" && (
+                        {!locked && c.status === "proposed" && (
                           <span className="rc-actions">
-                            <button className="btn-ghost" disabled={busy} title="接受对方的改动：这条意见不采纳，合同按对方改稿" onClick={() => void decide(c, "reject")}>接受对方</button>
+                            <button className="btn-ghost" disabled={busy} title="接受对方的改动：这条意见拒绝，合同按对方改稿" onClick={() => void decide(c, "reject")}>接受对方</button>
                             {(() => {
                               const ours = restoreOursText(ch.cur_text, ch.base_text, c.anchor_text);
                               return ours ? (
@@ -609,7 +676,7 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
                             <button className="btn-link" onClick={() => { setCardsView("all"); focusCard(c.card_id); }}>看整张卡</button>
                           </span>
                         )}
-                        {!readOnly && c.status !== "proposed" && <button className="btn-link" disabled={busy} onClick={() => void decide(c, "reset")}>撤回决定</button>}
+                        {!readOnly && c.status !== "proposed" && undoEl(c)}
                       </div>
                     );
                   })}
@@ -624,7 +691,7 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
                 ["all", `全部 ${cards.length}`],
                 ["open", `待处理 ${cards.filter((c) => c.status === "proposed").length}`],
                 ["accepted", `已接受 ${accepted}`],
-                ["rejected", `不采纳 ${cards.filter((c) => c.status === "rejected").length}`],
+                ["rejected", `拒绝 ${cards.filter((c) => c.status === "rejected").length}`],
               ] as [Filter, string][]
             ).map(([k, l]) => (
               <button key={k} role="tab" aria-selected={filter === k} className={`chip${filter === k ? " active" : ""}`} onClick={() => setFilter(k)}>
@@ -633,7 +700,7 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
             ))}
             {/* 快捷键收成筛选条右端一个小入口（V18 A5；v9.4 U1 #14 起不再常驻一行） */}
             {!readOnly && cards.length > 0 && (
-              <Tip className="wb-keys" label="键盘快捷键" text="J / K 切换上一张、下一张 · A 接受 · E 修改后接受 · N 不采纳（在输入框里不响应）">
+              <Tip className="wb-keys" label="键盘快捷键" text="J / K 切换上一张、下一张 · A 接受 · E 改后接受 · N 拒绝（在输入框里不响应）">
                 <span aria-hidden="true" className="wb-keys-k">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><rect x="3" y="6" width="18" height="12" rx="2" /><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10" /></svg>
                   快捷键
@@ -641,8 +708,8 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
               </Tip>
             )}
           </div>
-          {/* 批量接受（C1 §2.2 第 5 条）：只对提示级和前后不一致类开放；重大、必须修改、缺失、需客户决定的不能勾 */}
-          {!readOnly && (cards.some((c) => batchEligible({ ...c, nature: natureOf(c) })) || (lastBatch?.ids.length ?? 0) > 0) && (
+          {/* 批量接受（C1 §2.2 第 5 条）：只对提示级和前后不一致类开放；重大、必须改、缺失、需客户决定的不能勾 */}
+          {!locked && !linked && (cards.some((c) => batchEligible({ ...c, nature: natureOf(c) })) || (lastBatch?.ids.length ?? 0) > 0) && (
             <div className="wb-batch">
               {!batchMode ? (
                 cards.some((c) => batchEligible({ ...c, nature: natureOf(c) })) && <button className="btn-link" onClick={() => { setBatchMode(true); setPicked(new Set(cards.filter((c) => batchEligible({ ...c, nature: natureOf(c) })).map((c) => c.card_id))); }}>
@@ -650,7 +717,7 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
                 </button>
               ) : (
                 <>
-                  <span className="muted">勾选要一起接受的；重大、必须修改、缺失和需客户决定的不能勾</span>
+                  <span className="muted">勾选要一起接受的；重大、必须改、缺失和需客户决定的不能勾</span>
                   <button className="btn-primary" disabled={busy || picked.size === 0} onClick={() => void acceptBatch()}>接受所选 {picked.size} 项</button>
                   <button className="btn-ghost" disabled={busy} onClick={() => { setBatchMode(false); setPicked(new Set()); }}>取消</button>
                 </>
@@ -688,10 +755,8 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
                 {/* 卡头两行（V18 A5）：第一行 严重度、性质、条款位置、处理状态；问题判断单独一行占满卡宽，收起时最多两行 */}
                 <button className="rc-head" aria-expanded={open} onClick={() => setActive(open ? null : c.card_id)}>
                   <span className="rc-meta">
-                    <span className={`rc-sev ${sev.cls}`}>{sev.label}</span>
-                    <span className={`pill ${NATURE_PILL[natureOf(c)]}`} title={c.nature_inferred ? "按类别与严重程度推定，可在展开后修改" : undefined}>
-                      {natureText(c)}
-                    </span>
+                    {/* 一个标签：字写要不要改，颜色写轻重（V57 界面评审 16） */}
+                    <span className={`rc-sev ${sev.cls}`} title={`${sev.label}${c.nature_inferred ? "；按类别与轻重推定，展开后可以改" : ""}`}>{natureText(c)}</span>
                     {kindOf(c) !== "risk" && <span className="pill pill-gray">{KIND_LABEL[kindOf(c)]}</span>}
                     {(c.searched_found?.length ?? 0) > 0 && <span className="pill pill-orange" title="查过的说法在材料里出现过，可能已有约定">可能误报</span>}
                     {(c.related?.length ?? 0) > 0 && <span className="pill pill-gray" title={c.related!.map((x) => x.filename).join("、")}>涉及 {new Set(c.related!.map((x) => x.document_version_id)).size + 1} 份文件</span>}
@@ -700,11 +765,11 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
                         {[c.clause_ref ? clauseLabel(c.clause_ref) : null, c.page ? `第 ${c.page} 页` : null, c.cell ?? null].filter(Boolean).join(" · ")}
                       </span>
                     )}
-                    <span className={`rc-status rc-status-${c.status}`}>
-                      {c.status === "accepted" && !adoptedText(c).trim() ? "已知悉" : c.status === "accepted" && c.chosen_level === "fallback" ? "已接受（可退让）" : STATUS_LABEL[c.status]}
+                    <span className={`rc-status rc-status-${c.in_revision?.unwritten ? "unwritten" : c.status}`}>
+                      {c.in_revision?.unwritten ? `${STATUS_LABEL[c.status]}，还没写进稿子` : c.status === "accepted" && !adoptedText(c).trim() ? "已知悉" : c.status === "accepted" && c.chosen_level === "fallback" ? "已接受（可退让）" : STATUS_LABEL[c.status]}
                     </span>
                   </span>
-                  <span className="rc-title">{plain(c.issue)}</span>
+                  <span className="rc-title">{open ? plain(c.issue) : shortIssue(plain(c.issue))}</span>
                 </button>
                 {open && (
                   <div className="rc-body">
@@ -717,7 +782,7 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
                       </span>
                     </div>
                     {/* 性质可由律师改（复核 RB16B-03）：推定的或 Agent 判错的 */}
-                    {!readOnly && (
+                    {!locked && (
                       <div className="rc-row">
                         <span className="rc-k">性质</span>
                         <span>
@@ -811,17 +876,50 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
                           {row.key === "mine" ? row.text : plain(row.text)}
                           {row.chosen && <span className="tag tag-gray"> 写进修订稿的是这一级</span>}
                           {/* 梯度可选（C-05）：可退让也能一键接受；底线只供参考、不写进修订稿 */}
-                          {!readOnly && c.status === "proposed" && row.key === "fallback" && (
+                          {!locked && c.status === "proposed" && (row.key === "fallback" || (row.key === "first" && writtenOther(c))) && (
                             <>
                               {" "}
-                              <button className="btn-link" disabled={busy} onClick={() => void decide(c, "accept", undefined, "fallback")}>
-                                用这一级
+                              <button className="btn-link" disabled={busy} onClick={() => void decide(c, "accept", undefined, row.key === "first" ? "suggestion" : "fallback")}>
+                                {row.key === "first" ? "换成这一句" : "用这一级"}
                               </button>
                             </>
                           )}
                         </span>
                       </div>
                     ))}
+                    {/* 助手写进修订稿的和上面的首选不一样时，写出来：接受的是修订稿里的这一处 */}
+                    {c.in_revision?.now && (
+                      <div className="rc-row">
+                        <span className="rc-k">修订稿里写的</span>
+                        <span className="rc-suggest rc-now">{c.in_revision.now}</span>
+                      </div>
+                    )}
+                    {noteOf(c) && (
+                      <div className="rc-row">
+                        <span className="rc-k">修订稿</span>
+                        <span className={c.in_revision?.along && !c.in_revision.before && !c.in_revision.unwritten && !c.in_revision.turned ? "muted" : "rc-warn"}>{plain(noteOf(c))}</span>
+                      </div>
+                    )}
+                    {c.in_revision?.before?.text && (
+                      <div className="rc-row">
+                        <span className="rc-k">你先前写的</span>
+                        <span className="rc-suggest">
+                          {c.in_revision.before.text}
+                          {!locked && (
+                            <>
+                              {" "}
+                              <button className="btn-link" disabled={busy} onClick={() => void decide(c, "modify", c.in_revision!.before!.text!)}>用这一句</button>
+                            </>
+                          )}
+                        </span>
+                      </div>
+                    )}
+                    {c.in_revision?.state === "absent" && c.status === "proposed" && adoptedText(c).trim() && (
+                      <div className="rc-row">
+                        <span className="rc-k">修订稿</span>
+                        <span className="muted">还没有写这一条，接受后补进去</span>
+                      </div>
+                    )}
                     {/* 本所范本（C1 #23）：律师放入的范本里相近的条款；明确是“本所范本”，不是市场惯例，也不是依据 */}
                     {(tpl.get(c.card_id) ?? []).length > 0 && (
                       <div className="rc-row">
@@ -844,8 +942,8 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
                                   m.body
                                 )}
                               </span>
-                              {!readOnly && c.status === "proposed" && (
-                                <button className="btn-link" disabled={busy} aria-label={`照《${m.title}》${m.heading}改`} title="把这一条放进修改框，删改成适合本合同的写法后保存并接受" onClick={() => setEditing({ id: c.card_id, text: m.body })}>
+                              {!locked && c.status === "proposed" && (
+                                <button className="btn-link" disabled={busy} aria-label={`照《${m.title}》${m.heading}改`} title="把这一条放进修改框，删改为适合本合同的写法后保存并接受" onClick={() => setEditing({ id: c.card_id, text: m.body })}>
                                   照这条改
                                 </button>
                               )}
@@ -873,7 +971,7 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
                         <span className="muted">{plain(c.assumptions)}</span>
                       </div>
                     )}
-                    {readOnly ? null : editing?.id === c.card_id ? (
+                    {locked ? null : editing?.id === c.card_id ? (
                       <div className="rc-edit">
                         <textarea rows={4} value={editing.text} onChange={(e) => setEditing({ id: c.card_id, text: e.target.value })} aria-label="修改后的条款文本" />
                         {/* 照本所范本改时带进来的占位符（复核 Q6-12）：换成本合同的写法前不能保存，免得【当事人】进修订稿 */}
@@ -883,15 +981,25 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
                           <button className="btn-ghost" disabled={busy} onClick={() => setEditing(null)}>取消</button>
                         </div>
                       </div>
+                    ) : c.status === "proposed" && c.in_revision?.state === "changed" ? (
+                      <div className="rc-actions">
+                        <button className="btn-primary" onClick={() => nav(placeIn(c))}>在修订稿里看这一处</button>
+                        <button className="btn-ghost" disabled={busy} title="修订稿不动，这一条记成已接受" onClick={() => void decide(c, "accept")}>就按现在写的</button>
+                      </div>
                     ) : c.status === "proposed" ? (
                       <div className="rc-actions">
                         {c.suggestion ? (
-                          <button className="btn-primary" disabled={busy} onClick={() => void decide(c, "accept")}>{c.fallback?.trim() ? "接受首选" : kindOf(c) === "missing" ? "接受（补上这一条）" : "接受"}</button>
+                          <button className="btn-primary" disabled={busy} onClick={() => void decide(c, "accept")}>{acceptWord(c)}</button>
                         ) : (
-                          <button className="btn-primary" disabled={busy} title="这项没有建议文本：知悉、合同不改动（不写进修订稿）" onClick={() => void decide(c, "accept")}>知悉（不改动）</button>
+                          // 没有建议文本：要改就自己写，这是主按钮；合同不动的放在后面
+                          <button className="btn-primary" disabled={busy} onClick={() => setEditing({ id: c.card_id, text: plain(c.anchor_text) })}>写上修改</button>
                         )}
-                        <button className="btn-ghost" disabled={busy} onClick={() => setEditing({ id: c.card_id, text: plain(c.suggestion) || plain(c.anchor_text) })}>修改后接受</button>
-                        <button className="btn-ghost" disabled={busy} onClick={() => void decide(c, "reject")}>不采纳</button>
+                        {c.suggestion ? (
+                          <button className="btn-ghost" disabled={busy} onClick={() => setEditing({ id: c.card_id, text: plain(c.suggestion) || plain(c.anchor_text) })}>改后接受</button>
+                        ) : (
+                          <button className="btn-ghost" disabled={busy} title="合同不改动，不写进修订稿" onClick={() => void decide(c, "accept")}>知道了，合同不改</button>
+                        )}
+                        <button className="btn-ghost" disabled={busy} onClick={() => void decide(c, "reject")}>拒绝</button>
                         {kindOf(c) === "missing" && falsePos?.id !== c.card_id && (
                           <button className="btn-link" disabled={busy} onClick={() => setFalsePos({ id: c.card_id, term: "" })} title="材料里其实有：驳回，并把材料里的说法记下来，以后一起找">
                             误报：其实有
@@ -909,7 +1017,7 @@ export function ReviewWorkbench({ matterId, documentVersionId, runId, readOnly =
                       </div>
                     ) : (
                       <div className="rc-actions">
-                        <button className="btn-link" disabled={busy} onClick={() => void decide(c, "reset")}>撤回决定</button>
+                        {undoEl(c)}
                       </div>
                     )}
                   </div>

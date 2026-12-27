@@ -147,6 +147,9 @@ export function liveTaskIdentity(
   return { tid: tk.kernel.identity.tenantId, uid: tk.kernel.identity.userId, mid: matterId, rid, aid, fence: 1 };
 }
 
+/** 这件事项里在跑的任务都算做完：助手还在写的时候，工作台不另出修订稿。 */
+export const endRuns = (tk: Pick<TestKernel, "kernel">, matterId: string): void => void tk.kernel.db.run(`UPDATE runs SET status = 'succeeded' WHERE matter_id = ? AND status = 'running'`, [matterId]);
+
 /**
  * 等任务结束，期间按 decide 回答确认卡与提问卡（W1：测试扮演律师；不回答的卡片会一直等待，直到有效期过期按拒绝处理）。
  * decide 返回 null = 本轮不处理该卡（例如等另一张卡）；answer 不给出时提问一律跳过。

@@ -101,34 +101,3 @@ test("修订定位：多段命中时条款提示按 Word 显示的编号比对�
   assert.deepEqual(after, ["甲方应于验收合格后三十日内支付。", "甲方应于验收合格后十五日内支付。"], "提示“3.2”命中第二段");
 });
 
-test("导出 PDF 的打印页（第 29 批）：按样式排版、写出自动编号、取文件的页边距；带修订痕迹的拒绝", async () => {
-  const { renderDocxPrintHtml, createStyledDocx } = await import("../src/index.ts");
-  const docx = createStyledDocx(
-    [
-      { kind: "title", text: "律师函" },
-      { kind: "p", runs: [{ text: "贵司应于收到本函之日起七日内付款。" }] },
-      { kind: "table", rows: [[[{ text: "收款账户" }], [{ text: "【待填】" }]]] },
-    ],
-    undefined,
-    null,
-    { mark: false },
-  );
-  const html = renderDocxPrintHtml(docx, "律师函<测试>");
-  assert.match(html, /<title>律师函&lt;测试&gt;<\/title>/, "标题转义");
-  assert.match(html, /@page\{size:595\.3pt 841\.9pt;margin:/, "A4 与文件页边距");
-  assert.match(html, /<p style="text-align:center;[^"]*font-weight:bold">律师函<\/p>/, "标题居中加粗");
-  assert.match(html, /text-indent:2em[^"]*">贵司应于收到本函之日起七日内付款。/, "正文首行缩进两字");
-  assert.match(html, /<td><p [^>]*>(?:<span style="font-weight:bold">)?收款账户/, "表格（首行加粗照原件）");
-  assert.equal(/<script|https?:/.test(html.replace(/xmlns[^"]*"[^"]*"/g, "")), false, "不带脚本与外部地址");
-  // 自动编号写进打印页
-  const files = readZipEntries(docx);
-  const body = [para("服务费用", num(0)), para("甲方应于验收合格后三十日内支付。", num(1))].join("");
-  files.set("word/document.xml", Buffer.from(files.get("word/document.xml")!.toString("utf8").replace(/<w:body>[\s\S]*?(<w:sectPr)/, `<w:body>${body}$1`)));
-  files.set("word/numbering.xml", Buffer.from(NUMBERING));
-  const numbered = renderDocxPrintHtml(writeZip([...files.entries()].map(([name, data]) => ({ name, data }))), "合同");
-  assert.match(numbered, />第一条 服务费用</);
-  assert.match(numbered, />1\.1 甲方应于验收合格后三十日内支付。</);
-  // 修订稿拒绝
-  const revised = applyRevisionsToDocx(docx, { baselineHash: sha256Hex(docx), ops: [{ opId: "r", anchor: { originalText: "七日" }, originalHash: sha256Hex("七日"), newText: "十日", author: "测试" }] }).docx;
-  assert.throws(() => renderDocxPrintHtml(revised, "律师函"), /修订痕迹/);
-});

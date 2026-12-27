@@ -42,6 +42,10 @@ class FakeAuthority implements GateAuthority {
   current: MatterEgressContext | null = ctx();
   readonly records: GateEgressRecord[] = [];
   readonly newTokens: TokenEntry[] = [];
+  readonly sent: { runId: string; requestId: string; parts: { seq: number; sha: string; role: string; text: string }[] }[] = [];
+  sentTexts(p: FakeAuthority["sent"][number]): void {
+    this.sent.push(p);
+  }
   async authorize(req: { token: string; matterId: string; purpose: GatePurpose }): Promise<AuthorizeResult> {
     if (req.token !== "task-token-ok") return { ok: false, status: 401, reason: "token_invalid" };
     if (!this.current) return { ok: false, status: 403, reason: "run_not_live" };
@@ -122,6 +126,31 @@ describe("出站闸门服务", () => {
     await gate.close();
     model.server.close();
     search.server.close();
+  });
+
+  test("发出的文字留给内核存：是换成代号之后的，同一任务里重复的只交一次，问答不交（D-529）", async () => {
+    authority.current = ctx({ runId: "r-texts" });
+    authority.sent.length = 0;
+    const m1 = { role: "user", content: "孙悦的借款是多少？" };
+    await call(socket, "/m/m1/v1/chat/completions", { model: "kimi-k3", stream: true, messages: [{ role: "system", content: "你是律师助理" }, m1] });
+    const paths = model.bodies.at(-1);
+    assert.ok(paths, "转发到上游");
+    assert.equal(authority.sent.length, 1);
+    assert.deepEqual(authority.sent[0]!.parts.map((p) => p.role), ["system", "user"]);
+    assert.doesNotMatch(JSON.stringify(authority.sent), /孙悦/);
+    assert.match(authority.sent[0]!.parts[1]!.text, /〔自然人·/);
+    await call(socket, "/m/m1/v1/chat/completions", { model: "kimi-k3", stream: true, messages: [{ role: "system", content: "你是律师助理" }, m1, { role: "assistant", content: "十万元。" }, { role: "user", content: "利息呢？" }] });
+    assert.deepEqual(authority.sent[1]!.parts.map((p) => p.text), ["十万元。", "利息呢？"], "前面发过的不再交");
+    assert.equal(authority.sent[1]!.requestId, authority.records.at(-1)!.requestId, "和去向记录对得上");
+    // 内核没写成：整份再交一次；模型前面的思考也随请求再发，单列一段
+    authority.sent.length = 0;
+    gate.forgetTexts("r-texts");
+    await call(socket, "/m/m1/v1/chat/completions", { model: "kimi-k3", stream: true, messages: [m1, { role: "assistant", content: "", reasoning_content: "先核本金，再看利率。" }, { role: "user", content: "还差多少？" }] });
+    assert.deepEqual(authority.sent[0]!.parts.map((p) => p.role), ["user", "thinking", "user"]);
+    authority.sent.length = 0;
+    authority.current = ctx({ runId: "qar_1", qa: true } as never);
+    await call(socket, "/m/m1/v1/chat/completions", { model: "kimi-k3", stream: true, messages: [{ role: "user", content: "利息上限是多少？" }] });
+    assert.equal(authority.sent.length, 0, "问答不存");
   });
 
   test("/v1：请求体令牌化后转发（自然人姓名、手机号替换为代号，机构名称保留），带匿名事项编号与席位凭据；响应流逐字节原样返回", async () => {

@@ -4,12 +4,11 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
-import { buildCatalog, catalogCounts, catalogLineOf, matchesQuery, unplacedCards } from "../src/lib/method-catalog.ts";
+import { AREAS, buildCatalog, cardForLine, catalogCounts, defaultArea, matchesQuery, SAME_WORK, topCards, TWINS, unplacedCards } from "../src/lib/method-catalog.ts";
 import { BRIEF_MIN_CHARS, SCENARIOS, briefFilename, briefGoalLine, buildGoal, caseGap, numbered, skillArgsOf, startPanelBrief, startPanelInitial } from "../src/lib/scenarios.ts";
-import { goalPreview, goalRows } from "../src/lib/goal-brief.ts";
-import { foldDoneSteps, type Step, type TimelineItem } from "../src/lib/timeline.ts";
+import { goalRows } from "../src/lib/goal-brief.ts";
 import { sortFactsByDate } from "../src/lib/facts.ts";
 import { reviewSteps } from "../src/lib/deliverables.ts";
 import { deviceLine } from "../src/lib/account.ts";
@@ -17,24 +16,38 @@ import { deviceLine } from "../src/lib/account.ts";
 const src = (p: string) => readFileSync(fileURLToPath(new URL(`../src/${p}`, import.meta.url)), "utf8");
 const card = (id: string) => SCENARIOS.find((c) => c.id === id)!;
 
-test("方法库目录：每张卡都排进了某个阶段；各线数量之和等于总数；通用卡归“通用”", () => {
-  assert.deepEqual(unplacedCards(), [], "新加的场景卡要排进 lib/method-catalog.ts 的阶段表");
-  const n = catalogCounts();
-  assert.equal(n.litigation + n.transactional + n.inhouse + n.general, SCENARIOS.length);
-  assert.equal(n.all, SCENARIOS.length);
+test("方法目录（V56 按六类法律工作）：每张卡都有去处；看全部时同一张卡只出现一次；律所与企业法务的同类卡按事项业务线换", () => {
+  assert.deepEqual(unplacedCards(), [], "新加的场景卡要排进 lib/method-catalog.ts");
   const all = buildCatalog();
-  assert.equal(all.reduce((s, x) => s + x.count, 0), SCENARIOS.length, "目录里一张不多、一张不少");
   const ids = all.flatMap((s) => s.groups.flatMap((g) => g.cards.map((c) => c.id)));
-  assert.equal(new Set(ids).size, ids.length, "同一张卡不出现两次");
-  assert.equal(catalogLineOf(card("research-lit")), "general");
-  assert.equal(catalogLineOf(card("pleading")), "litigation");
-  // 诉讼线第一段是接案，起诉状在“起诉与应诉”
-  const lit = buildCatalog({ line: "litigation" })[0]!;
-  assert.equal(lit.groups[0]!.stage, "接案与案情");
-  assert.ok(lit.groups.find((g) => g.stage === "起诉与应诉")!.cards.some((c) => c.id === "pleading"));
+  assert.equal(new Set(ids).size, ids.length);
+  assert.equal(catalogCounts().all, ids.length);
+  assert.equal(ids.length, SCENARIOS.length - TWINS.length - SAME_WORK.length, "除了企业法务的同类卡和同一件事的另一张，一张不少");
+  for (const [shown, other] of SAME_WORK) {
+    assert.deepEqual(card(shown).gets, card(other).gets, `${shown} 与 ${other} 交出的东西相同`);
+    assert.ok(ids.includes(shown) && !ids.includes(other));
+    assert.ok(AREAS.some((a) => buildCatalog({ area: a })[0]!.groups.some((g) => g.cards.some((c) => c.id === other))), `${other} 在自己的分类里照旧`);
+    assert.ok(buildCatalog({ query: card(other).title }).length > 0, "按另一张的名字也搜得到");
+  }
+  for (const a of AREAS) {
+    assert.ok(topCards(a).length >= 4, `${a} 首页至少四张`);
+    const own = new Set(buildCatalog({ area: a })[0]!.groups.flatMap((g) => g.cards.map((c) => c.id)));
+    for (const c of topCards(a)) assert.ok(own.has(c.id), `${a} 首页的 ${c.id} 在这一类里找得到`);
+  }
+  // 起诉状既在“诉讼仲裁”也在“文书起草”
+  for (const a of ["dispute", "drafting"] as const) assert.ok(buildCatalog({ area: a })[0]!.groups.some((g) => g.cards.some((c) => c.id === "pleading")), a);
+  for (const [firm, inhouse] of TWINS) {
+    assert.equal(card(firm).skill, card(inhouse).skill, `${firm} 与 ${inhouse} 是同一个方法`);
+    assert.equal(cardForLine(card(firm), "inhouse", SCENARIOS).id, inhouse);
+    assert.equal(cardForLine(card(inhouse), "litigation", SCENARIOS).id, firm);
+  }
+  assert.equal(cardForLine(card("pleading"), "inhouse", SCENARIOS).id, "pleading", "没有另一张的不换");
+  assert.equal(defaultArea([], null), "contract");
+  assert.equal(defaultArea([], "litigation"), "dispute");
+  assert.equal(defaultArea(["dd-findings-report", card("dd-findings").skill], "litigation"), "diligence", "先看最近做过的");
 });
 
-test("方法库搜索：标题、交付件、材料、常用说法都能搜；多个词都要命中；搜不到返回空目录", () => {
+test("方法搜索：标题、交付件、材料、常用说法都能搜；多个词都要命中；搜不到返回空目录", () => {
   assert.ok(matchesQuery(card("pleading"), "起诉状"));
   assert.ok(matchesQuery(card("redraft"), "回稿"));
   assert.ok(matchesQuery(card("amount"), "利息"), "意图关键词");
@@ -42,13 +55,8 @@ test("方法库搜索：标题、交付件、材料、常用说法都能搜；�
   assert.equal(matchesQuery(card("pleading"), "起诉 尽调"), false);
   assert.ok(matchesQuery(card("pleading"), "  "), "空词不筛");
   assert.deepEqual(buildCatalog({ query: "不存在的方法名字" }), []);
-  const hit = buildCatalog({ query: "答辩" });
-  assert.ok(hit.some((s) => s.line === "litigation") && hit.some((s) => s.line === "inhouse"), "搜索跨业务线");
-  // 没列进阶段表的卡落到该线末尾的“其他”，不会丢
-  const extra = { ...card("pleading"), id: "brand-new-card", title: "新方法" };
-  const withExtra = buildCatalog({ line: "litigation" }, [...SCENARIOS, extra])[0]!;
-  assert.equal(withExtra.groups.at(-1)!.stage, "其他");
-  assert.deepEqual(withExtra.groups.at(-1)!.cards.map((c) => c.id), ["brand-new-card"]);
+  const extra = { ...card("pleading"), id: "brand-new-card" };
+  assert.deepEqual(unplacedCards([...SCENARIOS, extra]), ["brand-new-card"], "漏排的卡会被点名");
 });
 
 test("开始面板：起诉状收案情、逐项诉讼请求；请求自动编号；长文字不进方法参数（当事人信息 D-224 改为事项材料）", () => {
@@ -84,9 +92,11 @@ test("开始面板：没有材料、没有事实、也没写案情时不能开�
 
 test("开始面板：案情存成材料的文件名固定；任务说明里指向它；输入框里的长段话进案情栏、短要求仍是补充要求", () => {
   assert.equal(briefFilename("2026-11-22"), "案情说明（律师口述）2026-11-22.txt");
+  assert.equal(briefFilename("2026-11-22", "律师函 / 催告函"), "案情说明（律师口述）2026-11-22 律师函催告函.txt", "同一天几件任务各写一份，名字分得开");
+  assert.equal(briefFilename("2026-11-22", "起诉状", ["案情说明（律师口述）2026-11-22 起诉状.txt"]), "案情说明（律师口述）2026-11-22 起诉状（2）.txt");
   const p = card("pleading");
   assert.equal(briefGoalLine(p, "  ", "2026-11-22"), "");
-  assert.match(briefGoalLine(p, "案情……", "2026-11-22"), /^案情经过见材料《案情说明（律师口述）2026-11-22\.txt》：这是我对情况的陈述，先读它；其中的事实按“待我确认”处理，不列进证据目录。$/);
+  assert.match(briefGoalLine(p, "案情……", briefFilename("2026-11-22")), /^案情经过见材料《案情说明（律师口述）2026-11-22\.txt》：这是我对情况的陈述，先读它；其中的事实按“待我确认”处理，不列进证据目录。$/);
   assert.equal(briefGoalLine(card("contract-review"), "案情……", "2026-11-22"), "");
   const long = "帮我起草一份民事起诉状。基本事实：甲公司 2025 年 3 月向乙公司供货，乙公司收货后欠货款 100 万元，多次催告不付。";
   assert.equal(startPanelBrief(p, long), long);
@@ -104,23 +114,8 @@ test("任务说明排版：拆成“标签：内容”的行，逐项请求拆�
   assert.deepEqual(rows[1], { label: "诉讼请求", text: "", items: ["支付货款 100 万元", "承担诉讼费"] });
   assert.deepEqual(rows[2], { label: "拟受理法院", text: "杭州市余杭区人民法院" });
   assert.equal(rows.at(-1)!.text, "重点写违约金");
-  assert.equal(goalPreview(goal), "请起草民事起诉状");
-  assert.equal([...goalPreview("很长".repeat(40), 10)].length, 11, "过长截断加省略号");
   // 正文里带冒号的长句不误拆成标签
   assert.deepEqual(goalRows("我确认过的事实照写，材料载明但未确认的正文用附条件写法：列进核对清单。"), [{ text: "我确认过的事实照写，材料载明但未确认的正文用附条件写法：列进核对清单。" }]);
-});
-
-test("时间线：一长串做完的步骤折成一行；失败、等待、联网步骤不折；短的不折", () => {
-  const st = (key: string, icon: Step["icon"] = "ok", title = "读取材料"): TimelineItem => ({ kind: "step", step: { key, title, icon, at: "2026-11-22T00:00:00Z", level: "key" } as Step });
-  const ids = (xs: ReturnType<typeof foldDoneSteps>) => xs.map((x) => (x.kind === "fold" ? `fold(${x.items.length})` : x.kind === "step" ? x.step.key : "sub"));
-  const many = ["a", "b", "c", "d", "e", "f", "g"].map((k) => st(k));
-  assert.deepEqual(ids(foldDoneSteps([...many, st("w", "wait")])), ["a", "fold(4)", "f", "g", "w"]);
-  assert.deepEqual(ids(foldDoneSteps(many.slice(0, 6))), ["a", "b", "c", "d", "e", "f"], "中间不足四步不折（只折两三步省不了地方）");
-  // 失败步骤把一段切开：前后各自判断
-  assert.deepEqual(ids(foldDoneSteps([...many.slice(0, 3), st("x", "fail"), ...many.slice(3)])), ["a", "b", "c", "x", "d", "e", "f", "g"]);
-  // 联网步骤不进折叠（律师要能直接看到实际发出了什么）
-  const net = foldDoneSteps([st("a"), st("b"), st("n", "ok", "联网查资料"), st("c"), st("d")]);
-  assert.ok(ids(net).includes("n"));
 });
 
 test("事实时间线：按日期排，日期不明的在最后，同一天按序号；不改原数组", () => {
@@ -141,7 +136,7 @@ test("入口还在：方法库页挂本所范本；开始面板任何时候都�
   assert.match(m, /buildCatalog\(/);
   const ss = src("components/ScenarioStart.tsx");
   assert.match(ss, /className=\{`ss-drop/);
-  assert.match(ss, /api\.importMaterialText\(matter\.matter_id, briefFilename\(day\), text\)/);
+  assert.match(ss, /api\.importMaterialText\(matter\.matter_id, briefFile, text/);
   assert.doesNotMatch(ss, /card\.minMaterials > 0 \|\| documents\.length > 0\) \? \(/, "上传入口不再只在已有材料或强制材料时才显示");
   const brand = src("components/Brand.tsx");
   assert.match(brand, /export function EditionTag/);
@@ -158,15 +153,12 @@ test("签发页进度：草稿 → 待复核 → 已签发；退回单列；已�
   assert.deepEqual(st("superseded"), ["草稿:todo", "等签发:todo", "已签发:todo"]);
 });
 
-test("第二轮入口还在：事项列表是列表行；概览的最近 AI 记录分三段；材料工具栏并成一行；设置页签带限宽类名", () => {
+test("第二轮入口还在：事项列表是列表行；材料工具栏并成一行；设置页签带限宽类名", () => {
   const m = src("pages/Matters.tsx");
   assert.match(m, /className="mt-row"/);
   assert.doesNotMatch(m, /<table className="data matters-table">/);
-  const b = src("pages/Boards.tsx");
-  assert.match(b, /className="w-run-name">\{runName\(r, 20\)\}</);
-  assert.match(b, /export function runTone/);
   const mt = src("pages/Matter.tsx");
-  assert.match(mt, /<div className="mat-toolbar">/);
+  assert.match(mt, /<div className=\{`mat-toolbar/);
   assert.equal(mt.split("<MaterialFolderBar").length - 1, 1, "案卷文件夹只渲染一处");
   assert.match(src("pages/Connections.tsx"), /main-wide set-page set-\$\{tab\}/);
   assert.match(src("pages/Review.tsx"), /reviewSteps\(data\.status\)/);

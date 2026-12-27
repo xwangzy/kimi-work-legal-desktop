@@ -62,6 +62,8 @@ export interface ExecDomainContext {
   workDir: string;
   /** 只读挂载：材料快照、（可选）可信区。 */
   readOnlyRoots: string[];
+  /** 目录 → 发给模型看的短名（path-names.ts）：命令里两个名字都能用。 */
+  aliases?: Readonly<Record<string, string>>;
   /** 落盘加密（审计 S3 第 2 步）：工作区与只读挂载（按根目录）的区密钥；执行域读层据此解封。 */
   sealed?: { work?: ZoneKeysOfPurpose; readOnly?: Record<string, ZoneKeysOfPurpose>; strict: boolean };
   /** 引擎 homeDir（宿主私有；执行域的任务临时目录放在这里）。 */

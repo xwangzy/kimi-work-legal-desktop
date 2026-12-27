@@ -3,7 +3,7 @@
  * 经 broker 遍历与解封执行检索，输出按约 64 KiB 一批送回宿主主线程。宿主 kill 即 terminate 本线程（硬终止）；
  * 堆上限由宿主的 resourceLimits 约束，超限只终止本线程。结束时清零区密钥。
  */
-import { parentPort, workerData } from "node:worker_threads";
+import { parentPort, resourceLimits, workerData } from "node:worker_threads";
 import { ZoneCodec } from "@zr-legal/at-rest";
 import { FileBroker, type ZoneSpec } from "@zr-legal/file-broker";
 import { runSearch } from "./engine.ts";
@@ -32,6 +32,7 @@ async function main(): Promise<number> {
   return runSearch(args, {
     cwd,
     pathClass,
+    ...(resourceLimits?.maxOldGenerationSizeMb ? { heapBudget: resourceLimits.maxOldGenerationSizeMb * 1024 * 1024 * 0.7 } : {}),
     fs: brokerSearchFs(broker, new Set(zones.map((z) => z.name)), pathClass),
     io: {
       out: (s) => {

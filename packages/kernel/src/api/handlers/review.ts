@@ -1,11 +1,17 @@
 /**
  * 成果：复核、风险卡、引用、导出、交付与待办。
  */
+import { latestRevisionOf } from "../../services/structured-patch.ts";
+import { type Carried, cardSpots, carryDecided, decideInRevision, decideLinked, linkedCards, linkedRevision, noteChanged, ownDraftElsewhere } from "../../services/card-marks.ts";
+import { errFields, slog } from "@zr-legal/safe-log";
+import { writingRun } from "../../services/doc-page.ts";
+import { usedAi } from "../../services/artifact-lineage.ts";
+import { signedChecks } from "../../services/signed-checks.ts";
 import { CITATIONS_CASES_CHECK_KEY, artifactCitationBlock, artifactText } from "../../services/artifact-citations.ts";
 import { DomainError, forbidden, newId, sha256Hex, validation } from "@zr-legal/domain";
 import { TEMPLATE_PLACEHOLDER } from "../../services/firm-templates.ts";
 import { assertNotSample } from "../../services/sample-matter.ts";
-import { assertSignable, returnNote } from "../../services/signoff.ts";
+import { assertSignable, returnNote, signoffView } from "../../services/signoff.ts";
 import { buildRedlineFromCards, cardCells, cardPages, counterChanges, decideBatch, decideRiskCard, exportReviewTable, listRiskCards, previewRedlineFromCards, rejectMissingCard, riskCardProgress, setRiskCardNature } from "../../services/review-cards.ts";
 import { canonicalJson, sha256B64 } from "@zr-legal/keys";
 import { createTodo, deleteTodo, derivedTodos, listTodos, updateTodo } from "../../services/matter-todos.ts";
@@ -15,17 +21,29 @@ import { followUpChain } from "../../executor/executor.ts";
 import { hasExternalExport } from "../../services/external-export.ts";
 import { hasOutlineUnconfirmed, outlineUnconfirmedReason } from "../../services/argument-outlines.ts";
 import { isHeldArtifact } from "../../services/word-import.ts";
-import { latestVersionOf, withFileVersions } from "../../services/artifact-lineage.ts";
-import { markPrintHtml, renderDocxHtml, renderDocxPrintHtml, renderXlsxHtml } from "@zr-legal/docx-engine";
+import { latestVersionOf, runNaming, withFileVersions } from "../../services/artifact-lineage.ts";
 import { markSeen } from "../../services/home-inbox.ts";
-import { materialIdsRead, materialsCheckOf } from "../../services/material-reads.ts";
+import { materialIdsSeen, materialsCheckOf } from "../../services/material-reads.ts";
 import { noteDeliverableApproved, noteDeliverableExported } from "../../services/activity-outbox.ts";
 import { placeholdersOf } from "../../services/placeholders.ts";
 import { redlineAuthorOf } from "../../services/doc-style.ts";
 import { runIsLocal } from "../../services/run-ownership.ts";
 import { writeExportFile } from "../../services/export-file.ts";
+import { NOT_PDF_NOTES, PDF_NOTES_KIND } from "../../services/pdf-notes.ts";
+import { pdfOf } from "../../services/pdf-export.ts";
+import { primaryFileOf } from "../../services/doc-type.ts";
 import { type Handler, artifactCitationsFor, artifactFactsFor, artifactOut, audit, parseJson, requireArtifact, requireMatterAccess } from "../model.ts";
 import type { ApiContext } from "./context.ts";
+
+/** 这份合同的审查意见是哪件任务出的、那件任务（和它的追问）现在还在做没有：在做的，返回正在跑的那一次。 */
+function writingOn(db: ApiContext["db"], matterId: string, doc: unknown): string | null {
+  if (typeof doc !== "string" || !doc) return null;
+  for (const r of db.all<{ run_id: string | null }>(`SELECT DISTINCT run_id FROM risk_cards WHERE matter_id = ? AND document_version_id = ?`, [matterId, doc])) {
+    const going = writingRun({ db }, r);
+    if (going) return going;
+  }
+  return null;
+}
 
 export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
   // ─── 成果（§15.2 artifacts.revisions：冲突返回冲突状态，不静默覆盖） ───
@@ -42,7 +60,7 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
               json_extract(CASE WHEN json_valid(r.input_snapshot) THEN r.input_snapshot ELSE '{}' END, '$.title') AS run_title,
               substr(json_extract(CASE WHEN json_valid(r.input_snapshot) THEN r.input_snapshot ELSE '{}' END, '$.goal'), 1, 60) AS run_goal
          FROM artifact_versions a LEFT JOIN runs r ON r.run_id = a.run_id
-        WHERE a.matter_id = ? ORDER BY a.kind, a.version DESC`,
+        WHERE a.matter_id = ? AND a.${NOT_PDF_NOTES} ORDER BY a.kind, a.version DESC`,
       [matterId],
     );
     // 第 74 批（D-327）：团队共享事项的复核进度（交给谁、谁提交、谁签发；本机按事件推算的缓存）
@@ -50,6 +68,19 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
       ? new Map(cx.db.all<{ artifact_version_id: string; assignee_id: string | null; submitted_by: string | null; approved_by: string | null; sent_by: string | null; sent_at: string | null }>(`SELECT artifact_version_id, assignee_id, submitted_by, approved_by, sent_by, sent_at FROM artifact_review_state WHERE matter_id = ?`, [matterId]).map((f) => [f.artifact_version_id, f]))
       : null;
     const nameOf = (u: string | null) => (u ? (u === id.userId ? "你" : (cx.realNameOf(u, id.tenantId) ?? null)) : null);
+    // 没套方法的任务：律师点名要哪一份，就按那一份命名、排第一（V57 D-697）
+    const asked = new Map<string, string | null>();
+    const primaryOf = (runId: string): string | null => {
+      if (!asked.has(runId)) asked.set(runId, primaryFileOf(cx.db, runId, () => null));
+      return asked.get(runId) ?? null;
+    };
+    // 助手还在写的稿子写明白，不给“打开修改”（V57 产品负责人第三轮）
+    const writes = new Map<string, boolean>();
+    const writingIn = (runId: string): boolean => {
+      if (!writes.has(runId)) writes.set(runId, writingRun({ db: cx.db }, { run_id: runId }) !== null);
+      return writes.get(runId)!;
+    };
+    const naming = runNaming(cx.db, matterId, cx.tokens ? (s) => cx.tokens!.restore(matterId, s).text : undefined);
     // 交付件按内容命名（UIUX 增量评审 D-2）：Markdown/文本成果取第一行标题（令牌形态，界面还原代号）；成果不可变，按版本缓存
     return {
       // version 为这份文件的第几版、is_latest 为是否最新（v9.4 第 25 批：按同一份文件，不按种类）
@@ -57,6 +88,11 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
         const f = flows?.get(String(r.artifact_version_id));
         return {
           ...r,
+          run_primary: r.run_primary ?? (r.run_id ? primaryOf(String(r.run_id)) : null),
+          ...(r.run_id && r.status === "draft" && writingIn(String(r.run_id)) ? { writing: true } : {}),
+          run_about: r.run_id ? (naming(String(r.run_id)).about ?? null) : null,
+          // 追问和它接着的那次是同一件事：成果页列在一组里
+          run_thread: r.run_id ? naming(String(r.run_id)).thread : null,
           title: cx.artifactTitle(String(r.artifact_version_id), String(r.filename), String(storage_uri)),
           ...(f ? { review: { assignee_name: nameOf(f.assignee_id), assignee_is_me: f.assignee_id === id.userId, submitted_by_name: nameOf(f.submitted_by), approved_by_name: nameOf(f.approved_by), sent_by_name: nameOf(f.sent_by), sent_at: f.sent_at } } : {}),
         };
@@ -67,14 +103,18 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
    * 下载（导出）成果：先核对登记的字节 hash（令牌形态），再按事项令牌表还原代号（第 02 篇 §8.4“导出时还原”；export-restore.ts）。
    * 返回的是还原后的文件；登记 hash 仍指令牌形态的字节，还原后的 hash 另行给出。导出记审计（只记次数与条数）。
    */
-  "artifacts.download": (p, id) => {
+  "artifacts.download": async (p, id) => {
     const art = requireArtifact(cx.db, String(p?.artifact_version_id ?? ""), id);
     markSeen(cx.db, art as any, id.userId);
     const restore = p?.restore !== false;
     // 应用内预览（restore:false，只显示代号形态）照常；还原真名的导出在被停用的电脑上不再提供（复核 R15A-04）
-    if (restore) cx.assertNotRevokedForExport("下载成果");
-    const f = cx.exportFileOf(art, id, { restore, asDocx: p?.as === "docx" });
-    const { bytes: out, filename } = restore ? cx.internalCopy(art, id, f) : f;
+    if (restore) cx.assertMayTakeOut(art.matter_id, "下载成果");
+    // PDF（V57）：与下载的 Word、Excel 同一份内部稿，排成 PDF；修订与标识都在
+    const pdf = p?.as === "pdf";
+    if (pdf && !restore) throw validation("PDF 只在导出时生成");
+    const f = cx.exportFileOf(art, id, { restore, asDocx: pdf || p?.as === "docx" });
+    const inner = restore ? cx.internalCopy(art, id, f) : f;
+    const { bytes: out, filename } = pdf ? await pdfOf(cx.deps.documentEngine, inner, usedAi(cx.db, art.artifact_version_id)) : inner;
     const changed = !out.equals(f.stored);
     // 桌面客户端：导出直写到律师选定的位置（还原真名的明文只落在那里；Y5 P1-4）；预览（restore:false）不接受保存位置
     const saved = p?.save_path && restore ? writeExportFile(String(p.save_path), out, cx.config.workspaceDir) : null;
@@ -88,49 +128,6 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
       size_bytes: out.length,
       ...(saved ? { saved: true } : { data_base64: out.toString("base64") }),
     };
-  },
-  /**
-   * 导出 PDF 用的打印页（第 29 批：律师指定要 PDF）。与“下载 Word”同一份文件——还原真名、套本机文书版式（递交法院的文书不套函头）——
-   * 再按文书版式排成打印页；桌面端主进程交给 Chromium 打印成 PDF 并写到律师选定的位置。只收 Word 成果；每页带内部稿标识（V55 G0③）。
-   * 只给可信界面（与下载同一口径）：被停用的电脑不提供；记审计。
-   */
-  "artifacts.print_html": (p, id) => {
-    const art = requireArtifact(cx.db, String(p?.artifact_version_id ?? ""), id);
-    if (!/\.docx$/i.test(String(art.filename))) throw new DomainError("unsupported_file", "只有 Word 成果可以导出 PDF；表格请下载 Excel", 422);
-    if (art.kind === "revision_draft") throw new DomainError("unsupported_file", "修订稿带修订痕迹，不能直接导出 PDF：在成果页处理完修改并签发后，导出清洁稿的 PDF", 422);
-    cx.assertNotRevokedForExport("导出 PDF");
-    const d = cx.exportFileOf(art, id, { restore: true, asDocx: false });
-    const name = d.filename.replace(/\.docx$/i, "");
-    let html: string;
-    try {
-      html = markPrintHtml(renderDocxPrintHtml(d.bytes, name));
-    } catch (e) {
-      throw new DomainError("unsupported_file", `这份文件导出不了 PDF：${(e as Error).message.slice(0, 80)}`, 422);
-    }
-    audit(cx.db, id, "artifact.print_pdf", "artifact", art.artifact_version_id, sha256Hex(html), cx.keyctx);
-    return { filename: `${name}.pdf`, html };
-  },
-  /** Office 成果的应用内预览（UIUX P0-3）：内核渲染为白名单 HTML（修订显示为插入/删除，批注列在文末）；代号由界面在隔离框架内还原。 */
-  "artifacts.render_html": (p, id) => {
-    const art = requireArtifact(cx.db, String(p?.artifact_version_id ?? ""), id);
-    markSeen(cx.db, art as any, id.userId);
-    const buf = cx.blobs.read(String(art.storage_uri));
-    if (sha256Hex(buf) !== art.sha256) throw new DomainError("hash_mismatch", "成果文件 hash 与登记不符（完整性校验失败）", 500);
-    const name = String(art.filename).toLowerCase();
-    try {
-      if (name.endsWith(".docx")) {
-        const r = renderDocxHtml(buf);
-        return { filename: art.filename, kind: "docx", html: r.html, summary: { paragraphs: r.paragraphs, revisions: r.revisions, comments: r.comments, truncated: r.truncated } };
-      }
-      if (name.endsWith(".xlsx")) {
-        const r = renderXlsxHtml(buf);
-        // V41 第 67 批：html 里每张表一个 section.kwl-sheet（界面据此做表签）；summary 加表名与隐藏表数（只加字段，旧界面照常）
-        return { filename: art.filename, kind: "xlsx", html: r.html, summary: { sheets: r.sheets, truncated: r.truncated, sheet_names: r.sheetNames, hidden_sheets: r.hiddenSheets } };
-      }
-    } catch (e) {
-      throw new DomainError("unsupported_file", `文件无法预览（${(e as Error).message.slice(0, 80)}），请下载后用 Word 或 Excel 打开`, 422);
-    }
-    throw new DomainError("unsupported_file", "该格式不支持应用内预览", 422);
   },
   "artifacts.revisionOps": (p, id) => {
     const art = artifactOut(requireArtifact(cx.db, String(p?.artifact_version_id ?? ""), id));
@@ -150,7 +147,8 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
   "review.submit": (p, id) => {
     const art = requireArtifact(cx.db, String(p?.artifact_version_id ?? ""), id);
     cx.requireMatterWriter(cx.db, art.matter_id, id);
-    if (art.status !== "draft") throw new DomainError("conflict", `当前状态 ${art.status} 不能提交复核`, 409);
+    if (art.kind === PDF_NOTES_KIND) throw validation("批注稿是材料上的批注，不用送签发");
+    if (art.status !== "draft") throw new DomainError("conflict", `当前状态 ${art.status} 不能送签发`, 409);
     if (isTeamMatter(cx.db, art.matter_id) && isHeldArtifact({ db: cx.db }, art.artifact_version_id)) throw new DomainError("conflict", "这一版来自外部回稿，还只在你的电脑上。先点“给同事看”，再交复核", 409, { reason: "held" });
     // 第 74 批（D-327）：团队共享事项“交给谁复核”——写一条设备签名的提交事件，随事项同步；对方电脑按事件推算出“等你复核”
     if (isTeamMatter(cx.db, art.matter_id)) {
@@ -162,7 +160,7 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
       });
       audit(cx.db, id, "artifact.submit_review", "artifact", art.artifact_version_id, sha256Hex(JSON.stringify({ assignee })), cx.keyctx);
       const who = assignee === id.userId ? "你自己" : (cx.realNameOf(assignee, id.tenantId) ?? "同事");
-      return { artifact_version_id: art.artifact_version_id, status: "pending_review", assignee, assignee_name: cx.realNameOf(assignee, id.tenantId), lawyer_note: `已交给${who}复核：同步后会出现在${assignee === id.userId ? "你的" : "他的"}待办里` };
+      return { artifact_version_id: art.artifact_version_id, status: "pending_review", assignee, assignee_name: cx.realNameOf(assignee, id.tenantId), lawyer_note: `已送${who}签发：同步后会出现在${assignee === id.userId ? "你" : "对方"}的待办里` };
     }
     cx.db.run(`UPDATE artifact_versions SET status = 'pending_review' WHERE artifact_version_id = ? AND status = 'draft'`, [art.artifact_version_id]);
     audit(cx.db, id, "artifact.submit_review", "artifact", art.artifact_version_id, undefined, cx.keyctx);
@@ -172,10 +170,10 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
   "review.assign": (p, id) => {
     const art = requireArtifact(cx.db, String(p?.artifact_version_id ?? ""), id);
     cx.requireMatterWriter(cx.db, art.matter_id, id);
-    if (!isTeamMatter(cx.db, art.matter_id)) throw validation("只有团队共享事项能改交给同事复核", { reason: "not_team" });
+    if (!isTeamMatter(cx.db, art.matter_id)) throw validation("只有团队共享事项能改交给同事签发", { reason: "not_team" });
     if (art.status !== "pending_review") throw new DomainError("conflict", "这份成果现在不在等签发：不能改交给别人", 409);
     const flow = deriveReviewFlow(cx.chainDeps(id), art);
-    if (flow.submitted_by !== id.userId && !cx.issuerNow(art.matter_id, id)) throw forbidden("只有提交复核的人、负责人或可签发的同事能改交给别人");
+    if (flow.submitted_by !== id.userId && !cx.issuerNow(art.matter_id, id)) throw forbidden("只有送签发的人、负责人或可签发的同事能改交给别人");
     const assignee = cx.reviewAssignee(art.matter_id, p?.assignee, id);
     cx.db.tx(() => {
       writeReviewEvent(cx.chainDeps(id), { matterId: art.matter_id, artifactVersionId: art.artifact_version_id, sha256: art.sha256, kind: "assign", author: id.userId, assignee });
@@ -188,10 +186,10 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
   "review.withdraw": (p, id) => {
     const art = requireArtifact(cx.db, String(p?.artifact_version_id ?? ""), id);
     cx.requireMatterWriter(cx.db, art.matter_id, id);
-    if (!isTeamMatter(cx.db, art.matter_id)) throw validation("只有团队共享事项能撤回复核", { reason: "not_team" });
+    if (!isTeamMatter(cx.db, art.matter_id)) throw validation("只有团队共享事项能撤回送签", { reason: "not_team" });
     if (art.status !== "pending_review") throw new DomainError("conflict", "这份成果现在不在等签发：没有可撤回的提交", 409);
     const flow = deriveReviewFlow(cx.chainDeps(id), art);
-    if (flow.submitted_by !== id.userId && !cx.issuerNow(art.matter_id, id)) throw forbidden("只有提交复核的人、负责人或可签发的同事能撤回");
+    if (flow.submitted_by !== id.userId && !cx.issuerNow(art.matter_id, id)) throw forbidden("只有送签发的人、负责人或可签发的同事能撤回");
     cx.db.tx(() => {
       writeReviewEvent(cx.chainDeps(id), { matterId: art.matter_id, artifactVersionId: art.artifact_version_id, sha256: art.sha256, kind: "withdraw", author: id.userId });
       cx.db.run(`UPDATE artifact_versions SET status = 'draft' WHERE artifact_version_id = ? AND status = 'pending_review'`, [art.artifact_version_id]);
@@ -233,7 +231,7 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
         const mine = runBy === id.userId;
         materials = { on_demand: true, tracked: false, elsewhere: { by_name: mine ? null : cx.personNameOf(runBy, id.tenantId), mine } };
       } else if (loadedPayload) {
-        const readIds = Number(loadedPayload.requested ?? 0) > 0 ? new Set<string>() : materialIdsRead(cx.db, followUpChain(cx.db, String(art.run_id)));
+        const readIds = materialIdsSeen(cx.db, art.matter_id, followUpChain(cx.db, String(art.run_id)));
         materials = materialsCheckOf(loadedPayload, readIds, (docId) => cx.db.get<{ filename: string }>(`SELECT filename FROM document_versions WHERE document_version_id = ? AND matter_id = ?`, [docId, art.matter_id])?.filename ?? null);
       }
     }
@@ -251,8 +249,9 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
     const latest = { v: latestVersionOf(cx.db, art) }; // 同一份文件的最新版（v9.4 第 25 批：原来按种类，别的任务的同类成果会把它算成旧版）
     const egressSummary = art.run_id ? cx.egressSummaryOf(art.run_id) : null;
     // “你来核对”（v9.2 §4.4；Y4 §5 D-3）：取本任务所用方法模板的质量自检清单；勾选只记录人工核对，不代表系统验证
-    const { skillId, items: lawyerChecklist } = cx.lawyerChecklistOf(art.run_id);
+    const { skillId, items: lawyerChecklist } = cx.lawyerChecklistOf(art.run_id, art);
     const artCitations = artifactCitationsFor(cx.db, cx.blobs, cx.lawdb, art as any);
+    const stage = /\.docx$/i.test(String(art.filename)) ? null : signoffView(cx.matterPageDeps(id), art, id.userId).review;
     return {
       artifact_version_id: art.artifact_version_id,
       matter_id: art.matter_id,
@@ -271,8 +270,10 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
         citations,
         open_items: openItems,
         file_integrity: fileOk ? "ok" : "FAILED",
-        audience_check: art.audience === "internal" ? "内部稿（不得外发）" : "受众净化待确认",
-        ai_marking: "显式（文档属性含 AI 辅助起草标识）",
+        /** 律师在编辑器里存的一版（不是助手生成的） */
+        saved_by_hand: !!art.manifest?.saved_by,
+        audience_check: art.audience === "internal" ? "所内用。要交给对方或客户，从“对外版”导出，会去掉批注、内部标记和隐藏内容" : "给外部看的稿",
+        ai_marking: usedAi(cx.db, art.artifact_version_id) ? "文件属性里标明由 AI 辅助起草" : "没有用 AI，不带标识",
         egress: egressSummary,
         // 成果文件自身的引用核验（第 13 批）：签发门禁同一判定
         artifact_citations: artCitations,
@@ -288,11 +289,11 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
       partial_pages: cx.partialPages(cx.db, art.run_id ?? null),
       read_truncated: cx.truncatedReads(cx.db, art.run_id ?? null),
       // 复核人（Astra M-2）：签发区显示“复核人：{姓名}”——这台电脑的本人（本人没有签发权时不显示）；已签发、已退回的显示签发人、退回人。
-      // 姓名不认识时为 null（界面写“本所其他成员”），不回落成成员编号（复核 RB16B-06/09）
+      // 姓名不认识时为 null（界面写“本所律师”），不回落成成员编号（复核 RB16B-06/09）
       reviewer: (() => {
         try {
           cx.requireIssuerRole(cx.db, art.matter_id, id);
-          return { name: cx.displayNameOf(id.userId, null) };
+          return { name: cx.personNameOf(id.userId, id.tenantId) };
         } catch {
           return null;
         }
@@ -302,8 +303,9 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
       approved_by: (() => {
         const a = cx.db.get<{ approver_id: string; created_at: string; checklist: string | null }>(`SELECT approver_id, created_at, checklist FROM approvals WHERE artifact_version_id = ? AND decision = 'approved' ORDER BY created_at DESC LIMIT 1`, [art.artifact_version_id]);
         // 不确认论点就签发的理由（10-23 拍板“理由进签发记录”；v9.4 第 25 批走查：记下了却没处显示）
-        const reason = parseJson<Record<string, unknown>>(a?.checklist ?? null, {})?.outline_unconfirmed_reason;
-        return a ? { name: cx.personNameOf(a.approver_id, id.tenantId), at: a.created_at, outline_unconfirmed_reason: typeof reason === "string" && reason ? reason : null } : null;
+        const c = parseJson<Record<string, unknown>>(a?.checklist ?? null, {}) ?? {};
+        const reason = c.outline_unconfirmed_reason;
+        return a ? { name: cx.personNameOf(a.approver_id, id.tenantId), at: a.created_at, outline_unconfirmed_reason: typeof reason === "string" && reason ? reason : null, checks: signedChecks(c) } : null;
       })(),
       rejected_by: (() => {
         if (art.status !== "rejected") return null;
@@ -319,7 +321,10 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
       outline_unconfirmed: hasOutlineUnconfirmed(openItems),
       // 待补占位（第 28 批）：【待填】【待确认】等还在文件里——签发须勾选“已知悉，发出前补齐”
       placeholders,
+      // 任务还没跑完：Word 稿在签发页拦，其余的在这一页拦（V57 产品负责人评审）
+      review_stage: stage,
       blockers: [
+        ...(stage?.state === "running" && !stage.waived ? ["独立复核还没做完：意见还没出来，这一稿可能还要改"] : []),
         ...(fileOk ? [] : ["文件完整性校验失败"]),
         ...(openItems.length > 0 ? ["存在未决项，签发人须逐项确认"] : []),
         ...(hasOutlineUnconfirmed(openItems) ? ["论点与依据没经你确认就产出了这份成果：须写一句不确认就签发的理由（会写进签发记录），或回任务页确认论点后重新生成"] : []),
@@ -329,8 +334,8 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
         ...(artCitations && artCitations.unverified_offline > 0 ? [`成果里有 ${artCitations.unverified_offline} 个案号系统离线无法核实，须逐个核对并勾选后才能签发`] : []),
         ...(artCitations && artCitations.outside_registry > 0 ? [`成果里有 ${artCitations.outside_registry} 条引用系统没法核对（不在本机法规库里，或款项、适用版本对不上），须逐条人工核对并勾选后才能签发`] : []),
         ...(artCitations && !artCitations.checked ? ["这份文件的引用系统没有核对（格式不认识或读取出错），须人工核对并勾选后才能签发"] : []),
-        ...(artCitations && (artCitations.unsupported ?? 0) > 0 ? [`成果里有 ${artCitations.unsupported} 条引用你标为不支持，改正后再签发`] : []),
-        ...(artCitations && (artCitations.support_pending ?? 0) > 0 ? [`成果里有 ${artCitations.support_pending} 条引用的支持性待你逐条确认（确认支持或我已知悉）`] : []),
+        ...(artCitations && (artCitations.unsupported ?? 0) > 0 ? [`成果里有 ${artCitations.unsupported} 条引用你标为不合用，改正后再签发`] : []),
+        ...(artCitations && (artCitations.support_pending ?? 0) > 0 ? [`成果里有 ${artCitations.support_pending} 处引用还没定合不合用（合用，或只作已知悉）`] : []),
         ...(artCitations && (artCitations.timing ?? 0) > 0 ? [`成果里有 ${artCitations.timing} 条引用要按事件时点或地域核对，须逐条核对并勾选后才能签发`] : []),
         ...(art.version === latest.v ? [] : ["已有更新版本，本版不得签发（批准不跨版本）"]),
       ],
@@ -343,30 +348,44 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
   "artifacts.citations": (p, id) => {
     const art = requireArtifact(cx.db, String(p?.artifact_version_id ?? ""), id);
     // 第 74 批（D9）：事实的确认人按姓名（团队事项里同事确认的，作者电脑上显示“某某确认”）
-    const facts = artifactFactsFor(cx.db, cx.blobs, art as any).map((m) => ({ ...m, facts: m.facts.map((f) => ({ ...f, decided_by_name: f.decided_by ? cx.personNameOf(f.decided_by, id.tenantId) : null, decided_by_me: f.decided_by === id.userId })) }));
-    return { citations: artifactCitationsFor(cx.db, cx.blobs, cx.lawdb, art as any), facts };
+    // 复核意见本来就在说哪里不对，不再往它的句子中间插“未确认”“清单里没有”（V57 产品负责人评审）
+    const facts = (art.kind === "a1_review_note" ? [] : artifactFactsFor(cx.db, cx.blobs, art as any)).map((m) => ({ ...m, facts: m.facts.map((f) => ({ ...f, decided_by_name: f.decided_by ? cx.personNameOf(f.decided_by, id.tenantId) : null, decided_by_me: f.decided_by === id.userId })) }));
+    return { citations: artifactCitationsFor(cx.db, cx.blobs, cx.lawdb, art as any), facts, blanks: placeholdersOf(artifactText(art.filename, cx.blobs.read(String(art.storage_uri)))).total };
   },
-  /** 律师逐条决定一处引用的支持性（确认支持 / 标为不支持 / 我已知悉；decision 为 null 即撤回）。只对未签发的版本；审计不记引用原文。 */
+  /** 律师逐条决定一处引用的支持性（合用 / 标为不合用 / 只作已知悉；decision 为 null 即撤回）。只对未签发的版本；审计不记引用原文。 */
   "citations.decide": (p, id) => {
     const art = requireArtifact(cx.db, String(p?.artifact_version_id ?? ""), id);
     cx.requireMatterWriter(cx.db, art.matter_id, id);
     if (!["draft", "pending_review", "pending_verification"].includes(String(art.status))) throw new DomainError("conflict", "这份成果已签发或已退回，不能再改引用的决定", 409);
-    const key = String(p?.cite_key ?? "");
+    // 同一节里逐条看完的几处一起确认：每一处照样各记一条
+    const keys = Array.isArray(p?.cite_keys) ? [...new Set((p.cite_keys as unknown[]).map(String))].slice(0, 200) : [String(p?.cite_key ?? "")];
     const decision = p?.decision ?? null;
     if (decision !== null && !["supported", "unsupported", "acknowledged"].includes(decision)) throw validation("decision 须为 supported / unsupported / acknowledged 或 null");
     const ac = artifactCitationsFor(cx.db, cx.blobs, cx.lawdb, art as any);
-    const item = ac?.items.find((i) => i.key === key);
-    if (!item) throw new DomainError("not_found", "这份成果里没有这处引用（文件可能已更新）", 404);
-    if (item.kind !== "ok") throw new DomainError("conflict", "这处引用系统没有核到来源与版本：先按上面的提示处理", 409);
-    if (decision === null) cx.db.run(`DELETE FROM citation_decisions WHERE artifact_version_id = ? AND cite_key = ?`, [art.artifact_version_id, key]);
-    else
-      cx.db.run(
-        `INSERT INTO citation_decisions (artifact_version_id, cite_key, decision, decided_by, decided_at) VALUES (?,?,?,?,?)
-         ON CONFLICT (artifact_version_id, cite_key) DO UPDATE SET decision = excluded.decision, decided_by = excluded.decided_by, decided_at = excluded.decided_at`,
-        [art.artifact_version_id, key, decision, id.userId, new Date().toISOString()],
-      );
-    // 第 74 批（D-327）：团队共享事项里改过的确认照常经同步发给同事（经同步收下的同一行原本不再发出）
-    if (isTeamMatter(cx.db, art.matter_id)) markLocalWrite(cx.db, "citation_decisions", `${art.artifact_version_id}|${key}`);
+    for (const key of keys) {
+      const item = ac?.items.find((i) => i.key === key);
+      if (!item) throw new DomainError("not_found", "这份成果里没有这处引用（文件可能已更新）", 404);
+      if (item.kind !== "ok") throw new DomainError("conflict", "这处引用系统没有核到来源与版本：先按上面的提示处理", 409);
+    }
+    cx.db.tx(() => {
+      for (const key of keys) {
+        // 比眼前这一条的时刻晚：同事的钟快几分钟时，后来的决定也压得过先前的
+        const prev = cx.db.get<{ at: string }>(`SELECT MAX(at) AS at FROM (SELECT decided_at AS at FROM citation_decisions WHERE artifact_version_id = ? AND cite_key = ? UNION ALL SELECT at FROM citation_reopened WHERE artifact_version_id = ? AND cite_key = ?)`, [art.artifact_version_id, key, art.artifact_version_id, key])?.at;
+        const at = new Date(Math.max(Date.now(), prev ? Date.parse(prev) + 1 : 0)).toISOString();
+        if (decision === null) {
+          cx.db.run(`DELETE FROM citation_decisions WHERE artifact_version_id = ? AND cite_key = ?`, [art.artifact_version_id, key]);
+          // 撤回的不再从前一版沿用（D-622）
+          cx.db.run(`INSERT OR REPLACE INTO citation_reopened (artifact_version_id, cite_key, at, by_user) VALUES (?,?,?,?)`, [art.artifact_version_id, key, at, id.userId]);
+        } else
+          cx.db.run(
+            `INSERT INTO citation_decisions (artifact_version_id, cite_key, decision, decided_by, decided_at) VALUES (?,?,?,?,?)
+             ON CONFLICT (artifact_version_id, cite_key) DO UPDATE SET decision = excluded.decision, decided_by = excluded.decided_by, decided_at = excluded.decided_at`,
+            [art.artifact_version_id, key, decision, id.userId, at],
+          );
+        // 第 74 批（D-327）：团队共享事项里改过的确认照常经同步发给同事（经同步收下的同一行原本不再发出）
+        if (isTeamMatter(cx.db, art.matter_id)) markLocalWrite(cx.db, "citation_decisions", `${art.artifact_version_id}|${key}`);
+      }
+    });
     audit(cx.db, id, "citation.decided", "artifact_version", art.artifact_version_id, sha256Hex(JSON.stringify({ decision })), cx.keyctx);
     return { citations: artifactCitationsFor(cx.db, cx.blobs, cx.lawdb, art as any) };
   },
@@ -380,7 +399,7 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
     if (p?.expected_sha256 !== art.sha256) {
       throw new DomainError("approval_invalidated", "批准未绑定当前文件 hash（内容已变化或版本不符）", 409);
     }
-    if (art.status !== "pending_review") throw new DomainError("conflict", `当前状态 ${art.status} 不能批准（须先提交复核）`, 409);
+    if (art.status !== "pending_review") throw new DomainError("conflict", `当前状态 ${art.status} 不能批准（须先送签发）`, 409);
     const latest = { v: latestVersionOf(cx.db, art) }; // 同一份文件的最新版（v9.4 第 25 批：原来按种类，别的任务的同类成果会把它算成旧版）
     if (art.version !== latest.v) {
       throw new DomainError("approval_invalidated", "已有更新版本：批准 A 版不能用于 B 版（§4.4）", 409);
@@ -390,13 +409,13 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
     const checklistObj = (p?.checklist ?? {}) as Record<string, unknown>;
     // “你来核对”的勾选写进签发记录时用条目原文（v9.4 第 21 批；评审 S1 §4“律师勾选项写入签发记录未核实”）：
     // 界面只交序号，内核按本任务方法的自检清单换成原文；序号越界或重复的拒绝——记录里写的是律师当时看到、勾上的那几句话
-    const lc = cx.lawyerChecklistOf(art.run_id);
+    const lc = cx.lawyerChecklistOf(art.run_id, art);
     const rawTicks = Array.isArray(checklistObj.lawyer_checked) ? checklistObj.lawyer_checked : [];
     if (rawTicks.some((n) => !Number.isInteger(n) || (n as number) < 0 || (n as number) >= lc.items.length) || new Set(rawTicks).size !== rawTicks.length)
-      throw validation("“你来核对”的勾选与本任务方法的自检清单对不上：请刷新复核页后重新勾选");
+      throw validation("“你来核对”的勾选与本任务技能的自检清单对不上：请刷新签发页后重新勾选");
     // 勾了的，清单须是律师看到的那一份（复核 Q3-06：复核页打开后方法包更新、条目顺序变了，序号会对上另一句话）
     if (rawTicks.length > 0 && checklistObj.lawyer_checklist_sha256 !== sha256Hex(JSON.stringify(lc.items)))
-      throw validation("“你来核对”的清单在你打开复核页后变了（方法模板已更新）：请刷新复核页后重新勾选");
+      throw validation("“你来核对”的清单在你打开签发页后变了（技能已更新）：请刷新签发页后重新勾选");
     const lawyerTicked = (rawTicks as number[]).slice().sort((a, b) => a - b).map((n) => lc.items[n]!);
     checklistObj.lawyer_checked_items = lawyerTicked;
     checklistObj.lawyer_items = lc.items.length;
@@ -415,7 +434,7 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
       if (so) checklistObj.signoff = so;
       const gaps = cx.materialGapCount(cx.db, art.run_id);
       if (gaps > 0 && checklistObj.gaps_disclosed !== true) {
-        throw new DomainError("material_gaps_undisclosed", `本次任务有 ${gaps} 份材料没有读到：请在复核页勾选“缺口已保留在报告中，已向客户说明”后再签发`, 409, { material_gaps: gaps });
+        throw new DomainError("material_gaps_undisclosed", `本次任务有 ${gaps} 份材料没有读到：请在签发页勾选“缺口已保留在报告中，已向客户说明”后再签发`, 409, { material_gaps: gaps });
       }
       // 待补占位（第 28 批）：须律师知悉；文件不可读时由下面的字节核对拦下
       const ph = (() => {
@@ -427,11 +446,11 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
         }
       })();
       if (ph > 0 && checklistObj.placeholders_acknowledged !== true)
-        throw new DomainError("placeholders_open", `文件里还有 ${ph} 处待补占位（【待填】【待确认】等）：请在复核页勾选“已知悉，发出前补齐”后再签发`, 409, { placeholders: ph });
+        throw new DomainError("placeholders_open", `文件里还有 ${ph} 处待补占位（【待填】【待确认】等）：请在签发页勾选“已知悉，发出前补齐”后再签发`, 409, { placeholders: ph });
       if (outlineOpen && !outlineReason) throw new DomainError("outline_unconfirmed", "这份成果产出时论点与依据没经你确认：请写一句不确认就签发的理由（至少 4 个字），或回任务页确认论点后重新生成", 409);
       const unverified = cx.unverifiedOfflineCount(cx.db, art.run_id);
       if (unverified > 0 && checklistObj[CITATIONS_CASES_CHECK_KEY] !== true) {
-        throw new DomainError("unverified_citations", `材料里有 ${unverified} 个案号系统离线无法核实：请逐个在裁判文书网等官方来源核对，在复核页勾选“已逐个核对案号”后再签发`, 409, {
+        throw new DomainError("unverified_citations", `材料里有 ${unverified} 个案号系统离线无法核实：请逐个在裁判文书网等官方来源核对，在签发页勾选“已逐个核对案号”后再签发`, 409, {
           unverified_offline: unverified,
         });
       }
@@ -474,7 +493,7 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
         assurance_level: "device_signature",
         // 系统核验结果摘要（复核 A-12）：签进签发记录的是内核自己算的计数，不是界面提交的核对单；律师勾选了哪些人工核对见 completeness_hash
         citation_check: ac
-          ? { checked: ac.checked, total: ac.total, verified: ac.verified, wrong: ac.wrong, case_offline: ac.unverified_offline, outside_registry: ac.outside_registry, event_time: ac.timing ?? 0, event_date: ac.event_date ?? null, support_confirmed: ac.items.filter((i) => i.decision === "supported").length, support_acknowledged: ac.items.filter((i) => i.decision === "acknowledged").length, registry_coverage: ac.registry_coverage }
+          ? { checked: ac.checked, total: ac.total, verified: ac.verified, wrong: ac.wrong, case_offline: ac.unverified_offline, outside_registry: ac.outside_registry, event_time: ac.timing ?? 0, event_date: ac.event_date ?? null, support_confirmed: ac.items.filter((i) => i.decision === "supported").length, support_acknowledged: ac.items.filter((i) => i.decision === "acknowledged").length, ...(ac.items.some((i) => i.carried) ? { support_carried: ac.items.filter((i) => i.carried).length } : {}), registry_coverage: ac.registry_coverage }
           : null,
         // 律师人工核对的“你来核对”（v9.4 第 21 批）：方法、清单条数与勾上的条目原文；不代表系统验证
         lawyer_checklist: { skill: lc.items.length ? lc.skillId : null, items: lc.items.length, checked: lawyerTicked },
@@ -498,6 +517,12 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
         noteDeliverableApproved(cx.db, cx.deps.activity, art.artifact_version_id);
       });
       audit(cx.db, id, `artifact.${decision}`, "artifact", art.artifact_version_id, art.sha256, cx.keyctx);
+      // V57：签发时没改过的稿子也计入“改了多少”；统计出错不影响已经签好的这一份
+      try {
+        cx.learned.hooks.onApproved(id, art.artifact_version_id);
+      } catch (e) {
+        slog.event("KERNEL_LEARNED_EFFECT", { ok: false, ...errFields(e) });
+      }
       return {
         approval_id: approvalId,
         decision,
@@ -609,14 +634,24 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
   // 文字为令牌形态，界面按 matters.tokens.restore 还原显示；律师改写的条款为原文
   "riskcards.list": (p, id) => {
     const matter = requireMatterAccess(cx.db, String(p?.matter_id ?? ""), id);
-    const cards = listRiskCards(cx.db, matter.matter_id, { run_id: p?.run_id, document_version_id: p?.document_version_id, status: p?.status });
+    const own = listRiskCards(cx.db, matter.matter_id, { run_id: p?.run_id, document_version_id: p?.document_version_id, status: p?.status });
+    // 助手已经出了修订稿的：定没定、怎么定的，照修订稿写（V57 产品负责人评审：同一批意见不处理两遍）
+    const linked = cx.tokens ? linkedCards({ ...cx.pageDeps(id), tokens: cx.tokens }, matter.matter_id, own, id.userId) : null;
+    const cards = linked?.cards ?? own;
+    const early = [...(linked?.early.values() ?? [])].reduce((a, b) => a + b, 0);
     // 按页解析的材料（PDF 等）给出页码，卡片显示“第 x 条 · 第 y 页”（余项续复核 RC-B-18）
     const pages = typeof p?.document_version_id === "string" && p.document_version_id ? cardPages({ db: cx.db, blobs: cx.blobs, ...(cx.tokens ? { tokens: cx.tokens } : {}) }, matter.matter_id, p.document_version_id, cards) : new Map<string, number>();
     // Word 表格里的条款（v9.4 第 21 批，C1 §2 第 8 项）：卡片显示“表 2 第 3 行第 2 列（单价）”
     const cells = typeof p?.document_version_id === "string" && p.document_version_id ? cardCells({ db: cx.db, blobs: cx.blobs, ...(cx.tokens ? { tokens: cx.tokens } : {}) }, matter.matter_id, p.document_version_id, cards) : new Map<string, string>();
     return {
+      // 助手还没做完：修订稿由它写，这时另出一份会有两份修订稿（V57 产品负责人第三轮）
+      writing: writingOn(cx.db, matter.matter_id, p?.document_version_id),
       cards: pages.size || cells.size ? cards.map((c) => ({ ...c, ...(pages.has(c.card_id) ? { page: pages.get(c.card_id) } : {}), ...(cells.has(c.card_id) ? { cell: cells.get(c.card_id) } : {}) })) : cards,
       progress: riskCardProgress(cards),
+      // 助手审查时常常一并出了修订稿：逐处取舍在修订稿里做，工作台要指过去，不能只写“已处理 0/22”（V57 界面评审第二轮第 7 条）
+      revision: typeof p?.document_version_id === "string" && p.document_version_id ? latestRevisionOf(cx.db, matter.matter_id, p.document_version_id) : null,
+      // 意见和修订稿是一件事：在这里定的就写进修订稿。early = 任务还没结束时定过的，还没照进去的条数
+      ...(linked && linked.revisions.size > 0 ? { linked: [...linked.revisions].map(([document_version_id, r]) => ({ document_version_id, artifact_version_id: r.art.artifact_version_id, filename: r.art.filename, status: r.art.status, version: r.art.version, own_draft: ownDraftElsewhere(cx.pageDeps(id), r, id.userId) })), early } : {}),
     };
   },
   "riskcards.decide": (p, id) => {
@@ -626,15 +661,47 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
     if (p?.decision === "modify" && typeof p?.final_text === "string" && TEMPLATE_PLACEHOLDER.test(p.final_text)) {
       throw validation(`修改后的文字里还有${TEMPLATE_PLACEHOLDER.exec(p.final_text)![0]}这类范本占位符：请换成本合同的写法后再保存`);
     }
-    const card = decideRiskCard(cx.db, matter.matter_id, id.userId, { card_id: p?.card_id, decision: p?.decision, final_text: p?.final_text, level: p?.level });
+    const was = listRiskCards(cx.db, matter.matter_id, {}).find((c) => c.card_id === p?.card_id);
+    const deps = cx.tokens ? { ...cx.pageDeps(id), tokens: cx.tokens } : null;
+    const rev = deps && was?.document_version_id ? linkedRevision(deps, matter.matter_id, was.document_version_id) : null;
+    const batch = was ? (cx.db.get<{ b: string | null }>(`SELECT decided_batch AS b FROM risk_cards WHERE card_id = ?`, [was.card_id])?.b ?? null) : null;
+    const linked = rev ? decideLinked(deps!, rev, was!, id.userId, p ?? {}) : null;
+    const card = linked?.card ?? decideRiskCard(cx.db, matter.matter_id, id.userId, { card_id: p?.card_id, decision: p?.decision, final_text: p?.final_text, level: p?.level });
+    if (!rev && was) noteChanged(cx, was, { reset: p?.decision === "reset", userId: id.userId, batch });
     // 审计只记卡号与决定（不记条款文字）
     audit(cx.db, id, "riskcard.decided", "risk_card", card.card_id, sha256Hex(JSON.stringify({ decision: card.status, level: card.status === "accepted" ? card.chosen_level : null })), cx.keyctx);
-    return { card };
+    // 定这一条之前，把先前定过的别的几条也照进去了：照了几条、哪几条没照进去，一起说
+    const { done = 0, left = [] } = linked?.carried ?? {};
+    return { card, ...(done + left.length > 0 ? { carried: { done, left } } : {}) };
+  },
+  /** 任务还没结束时在工作台定过的几条：修订稿出来以后照进去（本人定的、修订稿还没人动过）。 */
+  "riskcards.carry": (p, id) => {
+    const matter = requireMatterAccess(cx.db, String(p?.matter_id ?? ""), id);
+    cx.requireMatterWriter(cx.db, matter.matter_id, id);
+    if (!cx.tokens) throw new DomainError("provider_unavailable", "令牌化工作区未启用", 503);
+    const deps = { ...cx.pageDeps(id), tokens: cx.tokens };
+    const cards = listRiskCards(cx.db, matter.matter_id, {});
+    let done = 0;
+    const left: Carried["left"] = [];
+    for (const doc of new Set(cards.map((c) => c.document_version_id).filter((x): x is string => !!x))) {
+      const rev = linkedRevision(deps, matter.matter_id, doc);
+      if (!rev) continue;
+      const r = carryDecided(deps, rev, cards.filter((c) => c.document_version_id === doc), id.userId);
+      done += r.done;
+      left.push(...r.left);
+    }
+    if (done > 0) audit(cx.db, id, "riskcard.batch_decided", "matter", matter.matter_id, sha256Hex(JSON.stringify({ action: "carry", accepted: done })), cx.keyctx);
+    return { done, left };
   },
   // 批量接受与撤回本批（v9.4 第 20 批，C1 §2.2 第 5 条）：边界由内核把关（只收提示级与前后不一致类）；审计只记卡数
   "riskcards.decide_batch": (p, id) => {
     const matter = requireMatterAccess(cx.db, String(p?.matter_id ?? ""), id);
     cx.requireMatterWriter(cx.db, matter.matter_id, id);
+    // 修订稿已经出了的，一条就是修订稿里的一处：AI 的修改一处一处接受，不能一批接受
+    if (cx.tokens) {
+      const picked = listRiskCards(cx.db, matter.matter_id, {}).filter((c) => Array.isArray(p?.card_ids) && p.card_ids.includes(c.card_id));
+      if (picked.some((c) => c.document_version_id && linkedRevision(cx.pageDeps(id), matter.matter_id, c.document_version_id))) throw new DomainError("conflict", "修订稿已经出了，请一条一条定：定一条，修订稿里那一处跟着定", 409);
+    }
     const r = decideBatch(cx.db, matter.matter_id, id.userId, { card_ids: p?.card_ids, action: p?.action, batch: p?.batch });
     audit(cx.db, id, "riskcard.batch_decided", "matter", matter.matter_id, sha256Hex(JSON.stringify({ action: p?.action, accepted: r.accepted.length, undone: r.undone.length, refused: r.refused.length })), cx.keyctx);
     return r;
@@ -649,7 +716,11 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
   "riskcards.reject_missing": (p, id) => {
     const matter = requireMatterAccess(cx.db, String(p?.matter_id ?? ""), id);
     cx.requireMatterWriter(cx.db, matter.matter_id, id);
+    const was = listRiskCards(cx.db, matter.matter_id, {}).find((c) => c.card_id === p?.card_id);
     const r = rejectMissingCard({ db: cx.db, blobs: cx.blobs, ...(cx.tokens ? { tokens: cx.tokens } : {}), lawdb: cx.lawdb }, { tenantId: matter.tenant_id, matterId: matter.matter_id, userId: id.userId }, { card_id: p?.card_id, term: p?.term });
+    const deps = cx.tokens ? { ...cx.pageDeps(id), tokens: cx.tokens } : null;
+    const rev = deps && was?.document_version_id ? linkedRevision(deps, matter.matter_id, was.document_version_id) : null;
+    if (rev && cardSpots(deps!, rev, [was!], id.userId).get(was!.card_id)?.state === "open") cx.db.tx(() => decideInRevision(deps!, rev, was!, id.userId, { decision: "reject" }));
     audit(cx.db, id, "riskcard.decided", "risk_card", r.card.card_id, sha256Hex(JSON.stringify({ decision: "rejected", remembered: !!r.remembered })), cx.keyctx);
     return r;
   },
@@ -672,6 +743,7 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
     cx.requireMatterWriter(cx.db, matter.matter_id, id);
     if (!cx.tokens) throw new DomainError("provider_unavailable", "令牌化工作区未启用", 503);
     // V55 G0③、06 §5.8：工作台出的一律是内部版；清洁稿与对外版走成果页同一个导出流程（卡片全部决定完、修改全部处理、签发之后）
+    if (writingOn(cx.db, matter.matter_id, p?.document_version_id)) throw new DomainError("conflict", "助手还没做完这件事，可能还要出修订稿；你先定的都留着，做完会照进去。想现在就自己出一份，先停下那件任务", 409, { reason: "writing" });
     if (p?.audience === "external") throw new DomainError("validation", "对外版不在这里生成：先生成修订稿，再到成果页签发后导出对外版（可选清洁稿，或带修订痕迹的稿）", 422, { reason: "export_flow" });
     const r = buildRedlineFromCards(
       { db: cx.db, blobs: cx.blobs, tokens: cx.tokens, lawdb: cx.lawdb },
@@ -705,6 +777,7 @@ export const reviewHandlers = (cx: ApiContext): Record<string, Handler> => ({
         created_by: id.userId,
         format: p?.format === "docx" ? "docx" : "xlsx",
       },
+      (cards) => linkedCards({ ...cx.pageDeps(id), tokens: cx.tokens! }, matter.matter_id, cards, id.userId).cards,
     );
     audit(cx.db, id, "riskcards.table_exported", "artifact_version", r.artifact_version_id, sha256Hex(JSON.stringify({ rows: r.rows })), cx.keyctx);
     return r;

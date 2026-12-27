@@ -1,11 +1,11 @@
 /**
  * 风险卡的建议性质与谈判梯度（v9.3 P2 / Astra M-1，评审 Z3 §6.2）。纯函数，供工作台与用例共用。
- * 非诉律师最要紧的是分清“必须改”（法律硬伤、律所红线）与“可以谈”（商业条件）：卡片标题行给性质胶囊，正文按“首选 → 可退让 → 底线”三行。
+ * 给律师和客户看的只有这一套分级（V57 D-705）：必须改（无效或违法、碰到底线、不改会丢主要投入）/ 尽量争 / 可以让；卡片标题行给级别胶囊，正文按“首选 → 可退让 → 底线”三行。
  */
 export type RiskNature = "must" | "should" | "negotiable";
 
-export const NATURE_LABEL: Readonly<Record<RiskNature, string>> = { must: "必须修改", should: "建议修改", negotiable: "可谈判" };
-/** 胶囊配色：必须修改红、建议修改橙、可谈判蓝。 */
+export const NATURE_LABEL: Readonly<Record<RiskNature, string>> = { must: "必须改", should: "尽量争", negotiable: "可以让" };
+/** 胶囊配色：必须改红、尽量争橙、可以让蓝。 */
 export const NATURE_PILL: Readonly<Record<RiskNature, string>> = { must: "pill-red", should: "pill-orange", negotiable: "pill-blue" };
 
 /** 卡的类型（v9.4 第 19 批 C-02，评审 C1 §2.2）：风险卡不另标胶囊，其余三类在标题行标出。 */
@@ -23,7 +23,52 @@ export function adoptedText(c: { suggestion: string | null; fallback: string | n
   return (c.chosen_level === "fallback" && c.fallback?.trim() ? c.fallback : c.suggestion) ?? "";
 }
 
-/** 内核已按类别推定好（nature_inferred 标明）；旧版本内核没给性质时按同一口径推定（没有建议文本的不推定为“必须修改”）。 */
+const DONE_WORD = { accepted: "接受了", modified: "改写过", rejected: "拒绝了" } as const;
+/** 两句话差在哪几个字：去掉一样的头和尾。差得多、说不清的返回空串。文字是代号形态，不把代号切开。 */
+export function apart(was: string, now: string): string {
+  const cut = (t: string): string[] => t.trim().match(/〔[^〕]*〕|[\s\S]/gu) ?? [];
+  const [a, b] = [cut(was), cut(now)];
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  let j = 0;
+  while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+  const [x, y] = [a.slice(i, a.length - j), b.slice(i, b.length - j)];
+  if (i + j === 0 || x.length > 40 || y.length > 40 || x.length + y.length === 0) return "";
+  if (x.length === 0) return `多了“${y.join("")}”`;
+  return y.length === 0 ? `少了“${x.join("")}”` : `“${x.join("")}”写成了“${y.join("")}”`;
+}
+/**
+ * 这一条和修订稿的关系里，要先跟律师说清楚的那一句（V57 架构第二十六轮）：没写进去、另改过、要重看，都不能只显示一个“已接受”。
+ * card：这张卡现在定的是什么、你接受的是哪一句。
+ */
+export function revisionNote(m: { state: string; now?: string | null; unwritten?: true; turned?: "accepted" | "modified" | "rejected"; before?: { status: "accepted" | "modified" | "rejected"; text: string | null }; along?: string[] } | undefined, card?: { took: string | null }): string | null {
+  if (!m) return null;
+  if (m.turned) return `你后来${{ modified: "改了写法", accepted: "改成了接受", rejected: "改成了拒绝" }[m.turned]}，修订稿里还是原来定的：要改就到修订稿里改；点“撤回”就照原来定的`;
+  if (m.unwritten) return "你接受了，修订稿里还没有这一条";
+  if (m.state === "changed") return "这一句在修订稿里后来另改过，和当初那处修改对不上了，请到修订稿里看";
+  if (m.before) {
+    // 助手复核时又动了几个字：写明是哪几个，不用律师自己逐字对（V57 产品负责人第三轮）
+    const took = m.before.text ?? card?.took ?? "";
+    const why = m.before.status !== "rejected" && m.now && took ? apart(took, m.now) : "";
+    return `你先前${DONE_WORD[m.before.status]}这一条，这一稿里还没有照着定${why ? `：和你定的比，修订稿里${why}` : ""}`;
+  }
+  return m.along?.length ? `和“${m.along.join("”“")}”说的是同一处修改，定这一条，那${m.along.length > 1 ? "几" : "一"}条一起定` : null;
+}
+type Written = { kind?: RiskKind | null; fallback: string | null; in_revision?: { state: string; now?: string | null } | undefined };
+/** 助手写进修订稿的和首选不是同一句。 */
+export const writtenOther = (c: Pick<Written, "in_revision">): boolean => c.in_revision?.state === "open" && !!c.in_revision.now;
+/**
+ * “接受”按钮上的字：收下的是哪一句就写哪一句（V57 产品负责人第四轮必须改：首选写十五日付款，点“接受首选”，稿子里定下的是修订稿写的三十日）。
+ */
+export const acceptWord = (c: Written): string => (writtenOther(c) ? "接受修订稿里写的" : c.fallback?.trim() ? "接受首选" : kindOf(c) === "missing" ? "接受（补上这一条）" : "接受修改");
+/** 先前定过的照进修订稿以后，说一声照了几条、哪几条没照、为什么。 */
+export function carriedText(done: number, left: readonly { name: string; why: string }[] = [], here = "已照进修订稿"): string {
+  const a = done > 0 ? `你先前定过的 ${done} 条，${here}` : "";
+  const b = left.length > 0 ? `${a ? "；另有" : "你先前定过的"} ${left.length} 条没有照进去：${left.slice(0, 3).map((x) => `${x.name}（${x.why}）`).join("、")}${left.length > 3 ? "等" : ""}，请再定一次` : "";
+  return a + b ? `${a}${b}。` : "";
+}
+
+/** 内核已按类别推定好（nature_inferred 标明）；旧版本内核没给性质时按同一口径推定（没有建议文本的不推定为“必须改”）。 */
 export function natureOf(c: { nature?: RiskNature | null; category: string; severity: string; suggestion?: string | null }): RiskNature {
   if (c.nature === "must" || c.nature === "should" || c.nature === "negotiable") return c.nature;
   if (c.category === "commercial") return "negotiable";

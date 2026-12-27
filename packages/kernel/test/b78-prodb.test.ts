@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { KernelDb } from "../src/db.ts";
 import { ProdbService, type ProdbDeps } from "../src/services/prodb.ts";
 import { prodbLine } from "../src/executor/executor.ts";
-import { externalNoticeCovered, noticeCovered } from "../src/services/ai-authorization.ts";
+import { caseNumberNoticeCovered, externalNoticeCovered, noticeCovered } from "../src/services/ai-authorization.ts";
 import type { GateProdbRequest, GateProdbResult } from "../src/egress/gate-host.ts";
 
 const TASK = { tid: "t1", uid: "u1", mid: "m1", rid: "r1" };
@@ -155,6 +155,8 @@ test("提示词：没连接时明说不要调用（盲评 T2：不写时 Agent �
   assert.match(prodbLine([]), /（原文待核）/);
   assert.match(prodbLine([]), /不写“法规库”“工具”“连接”/);
   assert.equal(prodbLine(null), "");
+  // V57 D-694：开通了华宇元典时先去取原文，取回的不标待核
+  assert.match(prodbLine([], ["yuandian_law"]), /articles 取；取回了原文就是查到了.*不标“（原文待核）”.*两处都查不到的/);
   assert.match(prodbLine(["pkulaw", "wkinfo"]), /北大法宝（pkulaw）、威科先行（wkinfo）.*prodb\.query.*积分/);
 });
 
@@ -165,6 +167,7 @@ test("次处理者清单 sp-2026-12：旧清单 sp-2026-11 仍覆盖模型推理
   assert.equal(externalNoticeCovered("sp-2026-11-team"), false);
   assert.equal(externalNoticeCovered("sp-2026-12"), true, "只是把 MaaS 并在一项里，服务方一个不少");
   assert.equal(noticeCovered("sp-2026-12b") && externalNoticeCovered("sp-2026-12b"), true);
+  assert.deepEqual(["sp-2026-12c", "sp-2026-12b", "sp-2026-12", null].map(caseNumberNoticeCovered), [true, false, false, false], "按案号查，要按写明了案号的清单记过");
 });
 
 test("开始前确认的可选说明：依据齐、L2 及以上、清单旧、有可用数据库才给；L3b/L4、新清单、没有数据库都不给", async () => {

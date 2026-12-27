@@ -7,7 +7,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { DomainError } from "@zr-legal/domain";
-import type { KernelDb } from "./db.ts";
+import { nowIso, type KernelDb } from "./db.ts";
 import type { BlobStore } from "./blobs.ts";
 import { appendAuditEvent, type LedgerSigner } from "./ledger-signer.ts";
 import { dataLevelOf } from "./egress/gate-host.ts";
@@ -50,10 +50,6 @@ export interface ScheduledJobRow {
   last_run_at: string | null;
   last_result: string | null;
   created_by: string;
-}
-
-function nowIso(): string {
-  return new Date().toISOString();
 }
 
 /** 执行前硬门禁：node_allowed=1 且非当事人限制（L3b：strict 或当事人拒绝云端处理的记录；授权撤销后的队列残留在此被拦）。 */

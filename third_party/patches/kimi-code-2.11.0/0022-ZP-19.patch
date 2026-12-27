@@ -1,0 +1,656 @@
+ZP-19 无端口嵌入入口
+
+diff --git a/packages/agent-core-v2/src/app/composition/defaultFeatures.ts b/packages/agent-core-v2/src/app/composition/defaultFeatures.ts
+index 9f52d45ba1fa6c0f7c0072346168bd91d35a30e3..a5397aee6cc3d2150d247f3eb005f6b05c33a528 100644
+--- a/packages/agent-core-v2/src/app/composition/defaultFeatures.ts
++++ b/packages/agent-core-v2/src/app/composition/defaultFeatures.ts
+@@ -1,14 +1,9 @@
+ import type { ServiceClassRecipe } from '#/_base/di/fiber';
+ import { AuthFeature } from '#/features/auth/authFeature';
+-import { AutoReviewFeature } from '#/features/autoReview/autoReviewFeature';
+-import { BtwFeature } from '#/features/btw/btwFeature';
+ import { CompactionFeature } from '#/features/compaction/compactionFeature';
+ import { CronFeature } from '#/features/cron/cronFeature';
+ import { DateChangeFeature } from '#/features/dateChange/dateChangeFeature';
+-import { DebugFeature } from '#/features/debug/debugFeature';
+-import { DebugEventsFeature } from '#/features/debugEvents/debugEventsFeature';
+ import { ExternalHooksFeature } from '#/features/externalHooks/externalHooksFeature';
+-import { FeedbackFeature } from '#/features/feedback/feedbackFeature';
+ import { FileHistoryFeature } from '#/features/fileHistory/fileHistoryFeature';
+ import { GoalFeature } from '#/features/goal/goalFeature';
+ import { InteractionFeature } from '#/features/interaction/interactionFeature';
+@@ -17,12 +12,8 @@ import { McpFeature } from '#/features/mcp/mcpFeature';
+ import { NotifyFeature } from '#/features/notify/notifyFeature';
+ import { PlanFeature } from '#/features/plan/planFeature';
+ import { PluginFeature } from '#/features/plugin/pluginFeature';
+-import { PromptPredictionFeature } from '#/features/promptPrediction/promptPredictionFeature';
+ import { ProviderCatalogFeature } from '#/features/providerCatalog/providerCatalogFeature';
+ import { ReminderFeature } from '#/features/reminder/reminderFeature';
+-import { SessionExportFeature } from '#/features/sessionExport/sessionExportFeature';
+-import { SessionInitFeature } from '#/features/sessionInit/sessionInitFeature';
+-import { SessionTitleFeature } from '#/features/sessionTitle/sessionTitleFeature';
+ import { SkillFeature } from '#/features/skill/skillFeature';
+ import { SubagentFeature } from '#/features/subagent/subagentFeature';
+ import { SwarmFeature } from '#/features/swarm/swarmFeature';
+@@ -30,25 +21,18 @@ import { TaskFeature } from '#/features/task/taskFeature';
+ import { TodoFeature } from '#/features/todo/todoFeature';
+ import { TokenCountingFeature } from '#/features/tokenCounting/tokenCountingFeature';
+ import { ToolSelectFeature } from '#/features/toolSelect/toolSelectFeature';
+-import { TowerFeature } from '#/features/tower/towerFeature';
+ import { UsageFeature } from '#/features/usage/usageFeature';
+ import { WebFeature } from '#/features/web/webFeature';
+ import { WorktreeFeature } from '#/features/worktree/worktreeFeature';
+ 
+ export const defaultFeatures: readonly ServiceClassRecipe[] = [
+-  TowerFeature,
+-  SessionTitleFeature,
+   ProviderCatalogFeature,
+-  DebugFeature,
+   SkillFeature,
+-  BtwFeature,
+-  PromptPredictionFeature,
+   DateChangeFeature,
+   PlanFeature,
+   PluginFeature,
+   FileHistoryFeature,
+   ExternalHooksFeature,
+-  DebugEventsFeature,
+   SwarmFeature,
+   SubagentFeature,
+   GoalFeature,
+@@ -56,19 +40,15 @@ export const defaultFeatures: readonly ServiceClassRecipe[] = [
+   UsageFeature,
+   ToolSelectFeature,
+   CronFeature,
+-  SessionExportFeature,
+   InteractionFeature,
+   WorktreeFeature,
+   AuthFeature,
+-  FeedbackFeature,
+   WebFeature,
+   ReminderFeature,
+   TokenCountingFeature,
+   InterruptionReminderFeature,
+-  SessionInitFeature,
+   TodoFeature,
+   NotifyFeature,
+-  AutoReviewFeature,
+   CompactionFeature,
+   McpFeature,
+ ];
+diff --git a/packages/kap-server/package.json b/packages/kap-server/package.json
+index 48206a967ddf376a7cc5e66e176ab211a0311237..66dd85b743c041f2f667b0beaf9aceffc9943504 100644
+--- a/packages/kap-server/package.json
++++ b/packages/kap-server/package.json
+@@ -13,6 +13,10 @@
+       "types": "./src/contract.ts",
+       "default": "./src/contract.ts"
+     },
++    "./embed": {
++      "types": "./src/embed.ts",
++      "default": "./src/embed.ts"
++    },
+     "./protocol/*": {
+       "types": "./src/protocol/*.ts",
+       "default": "./src/protocol/*.ts"
+diff --git a/packages/kap-server/src/embed.ts b/packages/kap-server/src/embed.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e3d7e1f3b2aa9b503e28ada45325c28d97b7b16
+--- /dev/null
++++ b/packages/kap-server/src/embed.ts
+@@ -0,0 +1,292 @@
++import { randomBytes, timingSafeEqual } from 'node:crypto';
++
++import {
++  bootstrap,
++  drainLogCloses,
++  drainSessionIndexMirror,
++  drainSessionMetadataWrites,
++  IAgentLoopService,
++  IAgentMcpService,
++  IAgentTaskService,
++  IAppendLogStore,
++  IConfigService,
++  IFlagService,
++  IMcpOAuthService,
++  IProjectService,
++  ISessionActivityView,
++  ISessionIndex,
++  ISessionIndexMirror,
++  ISessionLegacyService,
++  logSeed,
++  NOTIFY_USER_UI_CAPABILITY,
++  resolveConfigPath,
++  resolveKimiHome,
++  resolveLoggingConfig,
++  resumeSessionById,
++  type AgentTaskInfo,
++  type Scope,
++  type ScopeSeed,
++  type SessionActivityState,
++} from '@moonshot-ai/agent-core-v2';
++import { qualifyMcpToolName } from '@moonshot-ai/agent-core-v2/mcpCore/tool-naming';
++import type { GoalSnapshot } from '@moonshot-ai/agent-core-v2/features/goal/types';
++import { createKimiUserAgent } from '@moonshot-ai/kimi-code-account';
++import Fastify, { type FastifyInstance } from 'fastify';
++
++import { installErrorHandler } from './error-handler';
++import { HostEventService, type HostEventListener } from './hostEvents';
++import { createAuthHook } from './middleware/auth';
++import { resolveRequestId } from './request-id';
++import { registerFileHistoryRoutes } from './routes/fileHistory';
++import { heldPromptDispatcher } from './routes/heldPromptDispatcher';
++import { registerInteractionsRoutes } from './routes/interactions';
++import { registerPromptsRoutes } from './routes/prompts';
++import { registerSessionsRoutes } from './routes/sessions';
++import type { IAuthTokenService } from './services/auth/authTokenService';
++import { createCredentialValidator } from './services/auth/credentials';
++import { ConversationService } from './services/conversation/conversationService';
++import {
++  createServerLogger,
++  type ServerLogger,
++  type ServerLogLevel,
++} from './services/pinoLoggerService';
++import { SessionWorktreeService } from './services/worktrees/sessionWorktreeService';
++import type { ServerHostIdentity } from './start';
++import { ensureMainAgent } from './transport/mainAgent';
++
++export type { HostEventEnvelope, HostEventListener } from './hostEvents';
++
++export type EmbeddedMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
++
++export interface EmbeddedServerOptions {
++  readonly homeDir: string;
++  readonly hostIdentity: ServerHostIdentity;
++  readonly env?: NodeJS.ProcessEnv;
++  readonly configPath?: string;
++  readonly skillDirs?: readonly string[];
++  readonly agentFiles?: readonly string[];
++  readonly trustedInstructionsDir?: string;
++  readonly seeds?: ScopeSeed;
++  readonly logger?: ServerLogger;
++  readonly logLevel?: ServerLogLevel;
++}
++
++export interface EmbeddedResponse {
++  readonly statusCode: number;
++  readonly body: unknown;
++}
++
++export interface EmbeddedSessionState extends SessionActivityState {
++  readonly tasks: readonly AgentTaskInfo[];
++  readonly goal: GoalSnapshot | null;
++}
++
++export interface EmbeddedToolServerState {
++  readonly status: string;
++  readonly reconnected: boolean;
++  readonly error?: string;
++}
++
++export interface EmbeddedServer {
++  readonly core: Scope;
++  readonly listening: false;
++  inject(method: EmbeddedMethod, url: string, payload?: unknown): Promise<EmbeddedResponse>;
++  subscribe(sessionId: string, listener: HostEventListener): Promise<() => void>;
++  sessionState(sessionId: string): Promise<EmbeddedSessionState>;
++  ensureToolServer(sessionId: string, name: string): Promise<EmbeddedToolServerState>;
++  registeredRoutes(): readonly string[];
++  close(): Promise<void>;
++}
++
++function createMemoryTokenService(): IAuthTokenService {
++  const token = randomBytes(32).toString('base64url');
++  const expected = Buffer.from(token);
++  return {
++    _serviceBrand: undefined,
++    getToken: () => token,
++    isValid: async (candidate) => {
++      const given = Buffer.from(candidate);
++      return given.length === expected.length && timingSafeEqual(given, expected);
++    },
++  };
++}
++
++export async function createEmbeddedServer(opts: EmbeddedServerOptions): Promise<EmbeddedServer> {
++  const homeDir = resolveKimiHome(opts.homeDir);
++  const configPath = resolveConfigPath({ homeDir, configPath: opts.configPath });
++  const logger = opts.logger ?? createServerLogger({ level: opts.logLevel ?? 'warn' });
++  const authTokenService = createMemoryTokenService();
++  const env = opts.env ?? {};
++  const { app: core } = bootstrap(
++    {
++      homeDir,
++      configPath,
++      env,
++      clientIdentity: opts.hostIdentity,
++      args: {
++        requestHeaders: { 'User-Agent': createKimiUserAgent(opts.hostIdentity) },
++        skillDirs: opts.skillDirs ?? [],
++        agentFiles: opts.agentFiles,
++        trustedInstructionsDir: opts.trustedInstructionsDir,
++        displayName: opts.hostIdentity.displayName,
++        replyRendering: opts.hostIdentity.replyRendering,
++        uiCapabilities: [NOTIFY_USER_UI_CAPABILITY],
++        surface: 'desktop',
++      },
++    },
++    [...logSeed(resolveLoggingConfig({ homeDir, env })), ...(opts.seeds ?? [])],
++  );
++
++  const warn = (message: string) => (error: unknown): void => {
++    logger.warn({ err: error instanceof Error ? error.message : String(error) }, message);
++  };
++  await core.accessor.get(IConfigService).ready;
++  await core.accessor.get(IFlagService).ready;
++  await core.accessor.get(IProjectService).list().catch(warn('workspace catalog sync failed'));
++  await core.accessor.get(ISessionIndex).prepare().catch(warn('session index prepare failed'));
++
++  const worktrees = new SessionWorktreeService(core, {
++    logger,
++    dispatchHeld: heldPromptDispatcher(core),
++  });
++  const conversations = new ConversationService(core);
++  const events = new HostEventService(core);
++
++  const app = Fastify({
++    loggerInstance: logger,
++    disableRequestLogging: true,
++    routerOptions: { maxParamLength: 256 },
++    genReqId: (req) => resolveRequestId(req.headers),
++  }) as unknown as FastifyInstance;
++  app.setValidatorCompiler(() => () => true);
++  app.setSerializerCompiler(() => (data) => JSON.stringify(data));
++  installErrorHandler(app);
++  app.addHook(
++    'onRequest',
++    createAuthHook(authTokenService, {
++      validateCredential: createCredentialValidator(authTokenService),
++    }),
++  );
++
++  const routes: string[] = [];
++  app.addHook('onRoute', (route) => {
++    const methods = Array.isArray(route.method) ? route.method : [route.method];
++    for (const method of methods) {
++      if (method !== 'HEAD') routes.push(`${method} ${route.url}`);
++    }
++  });
++  await app.register(
++    async (apiV1) => {
++      const host = apiV1 as unknown;
++      registerSessionsRoutes(
++        host as Parameters<typeof registerSessionsRoutes>[0],
++        core,
++        conversations,
++        worktrees,
++      );
++      registerPromptsRoutes(host as Parameters<typeof registerPromptsRoutes>[0], core, conversations);
++      registerInteractionsRoutes(host as Parameters<typeof registerInteractionsRoutes>[0], core);
++      registerFileHistoryRoutes(host as Parameters<typeof registerFileHistoryRoutes>[0], core);
++    },
++    { prefix: '/api/v1' },
++  );
++  await app.ready();
++
++  const inject = async (
++    method: EmbeddedMethod,
++    url: string,
++    payload?: unknown,
++  ): Promise<EmbeddedResponse> => {
++    const response = await app.inject({
++      method,
++      url,
++      headers: {
++        authorization: `Bearer ${authTokenService.getToken()}`,
++        ...(payload === undefined ? {} : { 'content-type': 'application/json' }),
++      },
++      payload: payload === undefined ? undefined : JSON.stringify(payload),
++    });
++    let body: unknown = response.body;
++    try {
++      body = JSON.parse(response.body);
++    } catch {}
++    return { statusCode: response.statusCode, body };
++  };
++
++  const sessionState = async (sessionId: string): Promise<EmbeddedSessionState> => {
++    const session = await resumeSessionById(core.accessor, sessionId);
++    if (session === undefined) throw new Error(`session ${sessionId} not found`);
++    const main = await ensureMainAgent(session);
++    return {
++      ...session.accessor.get(ISessionActivityView).state(),
++      tasks: main.accessor.get(IAgentTaskService).list(false),
++      goal: await core.accessor.get(ISessionLegacyService).goal(sessionId),
++    };
++  };
++
++  const ensureToolServer = async (
++    sessionId: string,
++    name: string,
++  ): Promise<EmbeddedToolServerState> => {
++    const session = await resumeSessionById(core.accessor, sessionId);
++    if (session === undefined) throw new Error(`session ${sessionId} not found`);
++    const main = await ensureMainAgent(session);
++    const mcp = main.accessor.get(IAgentMcpService);
++    const find = () => mcp.list().find((entry) => entry.name === name);
++    await mcp.waitForInitialLoad().catch(() => undefined);
++    const refresh = async () => {
++      const connected = mcp.resolved(name);
++      if (connected === undefined) return;
++      const expected = connected.tools
++        .filter((tool) => connected.enabledNames.has(tool.name))
++        .map((tool) => qualifyMcpToolName(name, tool.name));
++      await main.accessor.get(IAgentLoopService).refreshTools(expected);
++    };
++    const before = find();
++    if (before === undefined) return { status: 'missing', reconnected: false };
++    if (before.status === 'connected') {
++      await refresh();
++      return { status: before.status, reconnected: false };
++    }
++    let failure: unknown;
++    await mcp.reconnect(name).catch((error: unknown) => {
++      failure = error;
++    });
++    const after = find();
++    if (after?.status === 'connected') await refresh();
++    const reason = after?.error ?? (failure instanceof Error ? failure.message : undefined);
++    return {
++      status: after?.status ?? 'missing',
++      reconnected: true,
++      ...(reason === undefined ? {} : { error: reason }),
++    };
++  };
++
++  const close = async (): Promise<void> => {
++    await worktrees.close();
++    await app.close();
++    events.dispose();
++    conversations.dispose();
++    await drainSessionMetadataWrites();
++    await core.accessor.get(ISessionIndexMirror).drain();
++    await core.accessor.get(IMcpOAuthService).shutdown();
++    const appendLogStore = core.accessor.get(IAppendLogStore);
++    core.dispose();
++    await core.instantiation.disposeAsync();
++    await appendLogStore.drainRetirements();
++    await drainSessionIndexMirror();
++    await drainSessionMetadataWrites();
++    await drainLogCloses();
++  };
++
++  return {
++    core,
++    listening: false,
++    inject,
++    subscribe: (sessionId, listener) => events.subscribe(sessionId, listener),
++    sessionState,
++    ensureToolServer,
++    registeredRoutes: () => [...routes],
++    close,
++  };
++}
+diff --git a/packages/kap-server/src/hostEvents.ts b/packages/kap-server/src/hostEvents.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b12d41ec348ef7c1c13d61f74110713fa6d24e19
+--- /dev/null
++++ b/packages/kap-server/src/hostEvents.ts
+@@ -0,0 +1,232 @@
++import {
++  IAgentLifecycleService,
++  IEventBus,
++  INTERACTION_TAG_SESSION_ID,
++  interactions,
++  isInteractionCancellation,
++  resumeSessionById,
++  subscribeLegacyTurnEvents,
++  toDisposable,
++  type ApprovalResponse,
++  type Event2,
++  type IAgentScopeHandle,
++  type IDisposable,
++  type Interaction,
++  type InteractionKind,
++  type ISessionScopeHandle,
++  type Scope,
++} from '@moonshot-ai/agent-core-v2';
++import { CoreLoopEvent } from '@moonshot-ai/agent-core-v2/agent/loop/coreLoopEvent';
++
++import { interactionAgentId, toWireApproval } from './services/conversation/interactionWire';
++import { toWireQuestion } from './services/conversation/questionWire';
++
++export interface HostEventEnvelope {
++  readonly type: string;
++  readonly seq: number;
++  readonly session_id: string;
++  readonly timestamp: string;
++  readonly payload: unknown;
++}
++
++export type HostEventListener = (envelope: HostEventEnvelope) => void;
++
++type HostEvent = { readonly type: string; readonly time?: number };
++
++interface SessionFeed {
++  readonly session: ISessionScopeHandle;
++  readonly listeners: Set<HostEventListener>;
++  readonly agents: Map<string, IDisposable>;
++  readonly interactions: Map<string, { readonly kind: InteractionKind; readonly agentId: string }>;
++  readonly watches: IDisposable[];
++  seq: number;
++  queue: Promise<void>;
++}
++
++export class HostEventService implements IDisposable {
++  private readonly feeds = new Map<string, SessionFeed>();
++
++  constructor(private readonly core: Scope) {}
++
++  async subscribe(sessionId: string, listener: HostEventListener): Promise<() => void> {
++    const session = await resumeSessionById(this.core.accessor, sessionId);
++    if (session === undefined) throw new Error(`session ${sessionId} not found`);
++    const feed = this.attach(sessionId, session);
++    feed.listeners.add(listener);
++    return () => {
++      feed.listeners.delete(listener);
++      if (feed.listeners.size === 0) this.detach(sessionId, feed);
++    };
++  }
++
++  dispose(): void {
++    for (const [sessionId, feed] of this.feeds) this.detach(sessionId, feed);
++  }
++
++  private attach(sessionId: string, session: ISessionScopeHandle): SessionFeed {
++    const existing = this.feeds.get(sessionId);
++    if (existing?.session === session) return existing;
++    const feed: SessionFeed = {
++      session,
++      listeners: existing?.listeners ?? new Set(),
++      agents: new Map(),
++      interactions: new Map(),
++      watches: [],
++      seq: existing?.seq ?? 0,
++      queue: existing?.queue ?? Promise.resolve(),
++    };
++    if (existing !== undefined) this.detach(sessionId, existing);
++    this.feeds.set(sessionId, feed);
++    const agents = session.accessor.get(IAgentLifecycleService);
++    const attachAgent = (handle: IAgentScopeHandle | undefined): void => {
++      if (handle === undefined || feed.agents.has(handle.id)) return;
++      feed.agents.set(handle.id, this.watchAgent(sessionId, feed, handle));
++    };
++    for (const agent of agents.list()) attachAgent(agents.handleOf(agent.agentId));
++    feed.watches.push(
++      agents.onDidCreateScope(({ handle }) => attachAgent(handle)),
++      agents.onDidClose(({ agentId }) => {
++        feed.agents.get(agentId)?.dispose();
++        feed.agents.delete(agentId);
++      }),
++      ...this.watchInteractions(sessionId, feed),
++    );
++    return feed;
++  }
++
++  private detach(sessionId: string, feed: SessionFeed): void {
++    for (const watch of feed.watches) watch.dispose();
++    for (const watch of feed.agents.values()) watch.dispose();
++    feed.agents.clear();
++    if (this.feeds.get(sessionId) === feed) this.feeds.delete(sessionId);
++  }
++
++  private watchAgent(sessionId: string, feed: SessionFeed, handle: IAgentScopeHandle): IDisposable {
++    const agentId = handle.id;
++    const bus = handle.accessor.get(IEventBus);
++    const emit = (event: HostEvent): void => {
++      this.emit(sessionId, feed, Object.assign({}, event, { agentId, sessionId }));
++    };
++    const watches = [
++      bus.subscribe((event: Event2<any>) => {
++        if (event.type === CoreLoopEvent.type) return;
++        emit(event);
++        const background = backgroundTaskType(event.type);
++        if (background !== undefined) emit(Object.assign({}, event, { type: background }));
++      }),
++      subscribeLegacyTurnEvents(bus, {
++        agentId,
++        onEvent: (event) => {
++          if (event.type !== 'turn.started') return emit(event);
++          const { promptAttachments: _internal, ...started } = event;
++          emit(started);
++        },
++      }),
++    ];
++    return { dispose: () => watches.forEach((watch) => watch.dispose()) };
++  }
++
++  private watchInteractions(sessionId: string, feed: SessionFeed): IDisposable[] {
++    const announce = (): void => {
++      const pending = interactions.findAll({
++        resolved: false,
++        tags: { [INTERACTION_TAG_SESSION_ID]: sessionId },
++      });
++      for (const interaction of pending) {
++        if (feed.interactions.has(interaction.id)) continue;
++        const agentId = interactionAgentId(interaction);
++        feed.interactions.set(interaction.id, { kind: interaction.kind, agentId });
++        const event = requestedEvent(interaction, sessionId, agentId);
++        if (event !== undefined) this.emit(sessionId, feed, event);
++      }
++    };
++    announce();
++    return [
++      toDisposable(interactions.onDidChangePending(announce)),
++      toDisposable(
++        interactions.onDidResolve(({ id, response }) => {
++          const known = feed.interactions.get(id);
++          if (known === undefined) return;
++          feed.interactions.delete(id);
++          const event = resolvedEvent(known.kind, id, response, sessionId, known.agentId);
++          if (event !== undefined) this.emit(sessionId, feed, event);
++        }),
++      ),
++    ];
++  }
++
++  private emit(sessionId: string, feed: SessionFeed, event: HostEvent): void {
++    feed.seq += 1;
++    const envelope: HostEventEnvelope = {
++      type: event.type,
++      seq: feed.seq,
++      session_id: sessionId,
++      timestamp: new Date(event.time ?? Date.now()).toISOString(),
++      payload: event,
++    };
++    feed.queue = feed.queue.then(() => {
++      for (const listener of feed.listeners) {
++        try {
++          listener(envelope);
++        } catch {}
++      }
++    });
++  }
++}
++
++function backgroundTaskType(type: string): string | undefined {
++  if (type === 'task.started') return 'background.task.started';
++  if (type === 'task.terminated') return 'background.task.terminated';
++  return undefined;
++}
++
++function requestedEvent(
++  interaction: Interaction,
++  sessionId: string,
++  agentId: string,
++): HostEvent | undefined {
++  if (interaction.kind === 'question') {
++    return Object.assign(
++      { type: 'event.question.requested', agentId, sessionId },
++      toWireQuestion(interaction, sessionId, agentId),
++    );
++  }
++  if (interaction.kind === 'approval') {
++    return Object.assign(
++      { type: 'event.approval.requested', agentId, sessionId },
++      toWireApproval(interaction, sessionId),
++    );
++  }
++  return undefined;
++}
++
++function resolvedEvent(
++  kind: InteractionKind,
++  id: string,
++  response: unknown,
++  sessionId: string,
++  agentId: string,
++): HostEvent | undefined {
++  const at = new Date().toISOString();
++  if (kind === 'question') {
++    if (response === null || isInteractionCancellation(response)) {
++      return Object.assign(
++        { type: 'event.question.dismissed', agentId, sessionId },
++        { question_id: id, dismissed_at: at },
++      );
++    }
++    const answers = (response as { answers?: unknown }).answers ?? response;
++    return Object.assign(
++      { type: 'event.question.answered', agentId, sessionId },
++      { question_id: id, answers, resolved_at: at },
++    );
++  }
++  if (kind === 'approval') {
++    const { decision, scope, feedback } = response as Partial<ApprovalResponse>;
++    return Object.assign(
++      { type: 'event.approval.resolved', agentId, sessionId },
++      { approval_id: id, decision: decision ?? 'cancelled', scope, feedback, resolved_at: at },
++    );
++  }
++  return undefined;
++}
+diff --git a/packages/kap-server/src/lib/environmentError.ts b/packages/kap-server/src/lib/environmentError.ts
+index 5e53b1f9693218d1edfa3f4e91c2831459cb46e6..7811bc5bca90825b2db68734013352660d188e30 100644
+--- a/packages/kap-server/src/lib/environmentError.ts
++++ b/packages/kap-server/src/lib/environmentError.ts
+@@ -1,5 +1,5 @@
+ import { EnvironmentError } from '@moonshot-ai/agent-core-v2';
+-import { HandshakeError } from '@moonshot-ai/agent-core-v2/remote';
++import { HandshakeError } from '@moonshot-ai/agent-core-v2/remote/client/connection';
+ 
+ import { errEnvelope } from '../envelope';
+ import { ErrorCode } from '../protocol/error-codes';
+diff --git a/packages/kap-server/src/lib/requestClientKind.ts b/packages/kap-server/src/lib/requestClientKind.ts
+index 176091ac425caaaae9425e1a9c8da79bfaa354c6..8464d16f290cda72be364c88f3edebd1af1b0136 100644
+--- a/packages/kap-server/src/lib/requestClientKind.ts
++++ b/packages/kap-server/src/lib/requestClientKind.ts
+@@ -5,8 +5,8 @@ import {
+   type ClientKind,
+   type Scope,
+ } from '@moonshot-ai/agent-core-v2';
+-import { REMOTE_CONTROL_ACCESS_HEADER } from '@moonshot-ai/remote-control';
+ 
++const REMOTE_CONTROL_ACCESS_HEADER = 'x-kimi-access-channel';
+ export const CALLER_CLIENT_KIND_HEADER = 'x-kimi-caller-client-kind';
+ 
+ export function callerClientKind(

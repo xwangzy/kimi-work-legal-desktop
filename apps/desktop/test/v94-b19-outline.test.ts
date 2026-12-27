@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
 import { basisStateText, confirmAndAnswer, decisionsOf, emptyDraft, keptCount, outlineAnswer, outlineQuestion, type OutlineView } from "../src/lib/outline.ts";
 
@@ -69,4 +69,10 @@ test("任务页源码：单题的确认题并进提纲卡、和别的题同卡�
   assert.match(src, /setOutlineConfirmed\(!list\.some\(\(o\) => o\.status === "proposed"\) && list\.some\(\(o\) => o\.status === "confirmed"\)\)/);
   assert.match(src, /const outlineQ = useMemo\(\(\) => \(outline \|\| outlineConfirmed \? outlineQuestion\(questions\) : null\)/);
   assert.match(src, /confirmAndAnswer\(\{\s*decide: \(\) => api\.decideOutline/);
+});
+
+test("V57 助手第二次问时换了说法，也认得是论点确认题；没确认、只确认了一部分的不算", () => {
+  const ask = (label: string) => outlineQuestion([{ question_id: "q", questions: [{ id: "x", question: "请在任务页将论点逐条确认后选择如何继续。", options: [{ id: "o0", label }, { id: "o1", label: "先不起草" }] }] } as never]);
+  for (const s of ["已确认，按确认的论点起草", "已在任务页确认，继续起草（推荐）", "论点都已逐条确认", "我已经在卡上确认"]) assert.ok(ask(s), s);
+  for (const s of ["还没确认，先看看", "已确认的几条先写", "已确认部分论点", "要改几条再确认"]) assert.equal(ask(s), null, s);
 });

@@ -4,12 +4,14 @@
  * 第 71 批第二轮（区域 2）：有序列表编号全是“1.”——模型常在列表项之间空一行（宽松列表），原先空行就把列表拆成几个，各自从 1 起编；
  * 现在空行后面紧跟的仍是有序列表项就接着算同一个列表，并保留原文的起始编号（`start`）：流式分块时半截文字里的列表、
  * 或正文被段落隔开后从“3.”接着写的列表，都按原文编号显示，不再重置成 1。
+ *
+ * V56：列表项下缩进的内容（下一级列表、补充段落）归到这一项里（kids，与 items 同序），原先会被拆成并列的列表。
  */
 export type Block =
   | { t: "h"; level: number; text: string }
   | { t: "p"; text: string }
-  | { t: "ul"; items: string[] }
-  | { t: "ol"; items: string[]; start: number }
+  | { t: "ul"; items: string[]; kids?: (Block[] | undefined)[] }
+  | { t: "ol"; items: string[]; start: number; kids?: (Block[] | undefined)[] }
   | { t: "quote"; text: string }
   | { t: "code"; text: string }
   | { t: "table"; head: string[]; rows: string[][] }
@@ -18,6 +20,7 @@ export type Block =
 /** 有序列表项：“1. ”“2) ”或中文“1、”（“3.5 万元”这种小数不算）。 */
 const OL = /^\s*(\d+)(?:[.)](?!\d)|、)\s*/;
 const UL = /^\s*[-*+]\s+/;
+const indentOf = (l: string): number => /^\s*/.exec(l.replace(/\t/g, "    "))![0].length;
 
 export function parseBlocks(src: string): Block[] {
   const lines = src.replace(/\r\n?/g, "\n").split("\n");
@@ -33,7 +36,7 @@ export function parseBlocks(src: string): Block[] {
       out.push({ t: "code", text: buf.join("\n") });
       continue;
     }
-    const h = /^(#{1,4})\s+(.*)$/.exec(line);
+    const h = /^(#{1,6})\s+(.*)$/.exec(line);
     if (h) {
       out.push({ t: "h", level: h[1]!.length, text: h[2]! });
       i++;
@@ -59,30 +62,44 @@ export function parseBlocks(src: string): Block[] {
       out.push({ t: "quote", text: buf.join("\n") });
       continue;
     }
-    if (UL.test(line)) {
+    const ul = UL.test(line);
+    const olm = ul ? null : OL.exec(line);
+    if (ul || olm) {
+      const mark = ul ? UL : OL;
+      const own = indentOf(line);
       const items: string[] = [];
-      while (i < lines.length && UL.test(lines[i]!)) items.push(lines[i++]!.replace(UL, ""));
-      out.push({ t: "ul", items });
-      continue;
-    }
-    const olm = OL.exec(line);
-    if (olm) {
-      const items: string[] = [];
+      const kids: (Block[] | undefined)[] = [];
       while (i < lines.length) {
-        if (OL.test(lines[i]!)) {
-          items.push(lines[i++]!.replace(OL, ""));
+        // 同级或更浅的列表项：接着算这个列表
+        if (mark.test(lines[i]!) && indentOf(lines[i]!) <= own + 1) {
+          items.push(lines[i++]!.replace(mark, ""));
+          kids.push(undefined);
           continue;
         }
-        // 宽松列表：中间隔着空行、下一行仍是有序列表项的，接着算同一个列表
+        // 缩进比这一项深的：这一项里的下级内容
+        const sub: string[] = [];
+        while (i < lines.length && (indentOf(lines[i]!) > own + 1 || (lines[i]!.trim() === "" && sub.length > 0))) sub.push(lines[i++]!);
+        while (sub.length > 0 && sub.at(-1)!.trim() === "") {
+          sub.pop();
+          i--;
+        }
+        if (sub.length > 0) {
+          const cut = Math.min(...sub.filter((l) => l.trim() !== "").map(indentOf));
+          const text = sub.map((l) => l.replace(/\t/g, "    ").slice(cut)).join("\n");
+          kids[kids.length - 1] = [...(kids.at(-1) ?? []), ...parseBlocks(text)];
+          continue;
+        }
+        // 宽松列表：中间隔着空行，下一行是同级列表项或这一项的下级内容的，接着算同一个列表
         let j = i;
         while (j < lines.length && lines[j]!.trim() === "") j++;
-        if (j > i && j < lines.length && OL.test(lines[j]!)) {
+        if (j > i && j < lines.length && ((mark.test(lines[j]!) && indentOf(lines[j]!) <= own + 1) || indentOf(lines[j]!) > own + 1)) {
           i = j;
           continue;
         }
         break;
       }
-      out.push({ t: "ol", items, start: Number(olm[1]) || 1 });
+      const nested = kids.some(Boolean) ? { kids } : {};
+      out.push(olm ? { t: "ol", items, start: Number(olm[1]) || 1, ...nested } : { t: "ul", items, ...nested });
       continue;
     }
     if (line.trim() === "") {
@@ -91,7 +108,7 @@ export function parseBlocks(src: string): Block[] {
     }
     const buf: string[] = [];
     // 段落遇到列表项就断开（原先有序列表项会被并进上一段）
-    while (i < lines.length && lines[i]!.trim() !== "" && !/^(#{1,4})\s+|^\s*```|^\s*>\s?/.test(lines[i]!) && !UL.test(lines[i]!) && !(buf.length > 0 && OL.test(lines[i]!))) buf.push(lines[i++]!);
+    while (i < lines.length && lines[i]!.trim() !== "" && !/^(#{1,6})\s+|^\s*```|^\s*>\s?/.test(lines[i]!) && !UL.test(lines[i]!) && !(buf.length > 0 && OL.test(lines[i]!))) buf.push(lines[i++]!);
     out.push({ t: "p", text: buf.join("\n") });
   }
   return out;

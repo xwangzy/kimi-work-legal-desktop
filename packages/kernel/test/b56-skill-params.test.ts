@@ -10,6 +10,7 @@
  *      parseFrontmatter + 143974 行 parseSkillText 的 body.trim()）对签名包里每个方法做一次“不传 args”的展开，展开前后必须逐字相同；
  *   2. 漂移守护：vendor 文件里仍是这段实现（关键正则逐字在），上游改了这里先红，届时重新复刻；
  *   3. 正文里每个“方法参数 `x`”都在前言 arguments 里声明，并且内核提示词那一行写出的是同一个名字（x=值），且说明了两边怎么对上。
+ *   4. 方法正文不超过引擎给工具结果的上限（2.10.1 起 Skill 的返回也按 5 万字截断，截掉的部分模型看不到）。
  * 反向对照：环境变量 KWL_SKILLS_DIST 指向改之前的产物目录时，第 1 条应失败（第 56 批实施时做过：33 个方法全部失败，第 3、4 两条红）。
  */
 import { test } from "node:test";
@@ -175,5 +176,14 @@ test("产物与源文件一致：打包没有改写正文（源文件就是模�
     const src = join(platform, "content", "skills", s.id, "SKILL.md");
     assert.ok(existsSync(src), s.id);
     assert.equal(readFileSync(src, "utf8").replace(/\r\n/g, "\n"), readFileSync(s.file, "utf8").replace(/\r\n/g, "\n"), s.id);
+  }
+});
+
+test("方法正文不超过引擎给工具结果的上限：超过会被截掉后半，律师看不出来", () => {
+  const limit = Number(/DEFAULT_TOOL_RESULT_MAX_CHARS = ([\d_e]+);/.exec(readFileSync(VENDOR, "utf8"))?.[1]?.replaceAll("_", ""));
+  assert.ok(limit > 0, "制品里找不到工具结果上限：上游改了名字，核对后更新这里");
+  for (const { id } of manifest.skills) {
+    const size = readFileSync(join(dist, "trusted", "skills", id, "SKILL.md"), "utf8").length;
+    assert.ok(size < limit - 2_000, `${id} 有 ${size} 字，离上限 ${limit} 太近：拆进 references/`);
   }
 });

@@ -12,13 +12,16 @@
  * DOCX 核验正文以外的脚注、尾注、页眉页脚与批注（复核 A-12）。
  * 只读：不改成果、不写事件；签发时由调用方把结果计数写进设备签名的签发记录（signed_payload.citation_check，复核 A-12）。
  */
+import { clip } from "./lawyer-words.ts";
 import { CitationState } from "@zr-legal/domain";
-import { extractParagraphs, mapParagraphs, readZipText, xlsxToText } from "@zr-legal/docx-engine";
+import { type DocProjection, extractParagraphs, mapParagraphs, pptxText, projectDocx, readZipText, xlsxToText } from "@zr-legal/docx-engine";
 import { versionAt, type Lawdb } from "@zr-legal/lawdb";
 import { eventDateRange, isProceduralLaw } from "./matter-facts.ts";
+import { intToCn } from "../tools/tools/cn-numerals.ts";
 import { lawNameCandidates } from "../tools/tools/law-names.ts";
-import { caseSource, type CaseIndex } from "./case-provenance.ts";
-import { caseNumberOffsets, citationsVerify, extractCitations, joinCitationCells, unrecognizedArticleRefs, type CitationVerdict } from "../tools/tools/citations.ts";
+import { caseMissing, caseExternalOnly, caseSource, type CaseIndex } from "./case-provenance.ts";
+import { caseNumberOffsets, citationsIn, citationsVerify, contentMismatch, joinCitationCells, suffixNo, unrecognizedRefsAt, type CitationVerdict, type RawCitation } from "../tools/tools/citations.ts";
+import { externalLawSource, type ExternalLawLookup } from "./external-laws.ts";
 
 export interface ArtifactCitationCheck {
   /** 能取到文字的成果才核验（xlsx、图片等为 false）；false 时须人工核对（不放行）。 */
@@ -51,13 +54,25 @@ export interface ArtifactCitationCheck {
     law_name?: string | null;
     effective?: string | null;
     article_text?: string | null;
+    /** 在文书的哪一节（小标题） */
+    section?: string;
     decision?: CitationDecision | null;
+    /** 可以拿去专业数据库核的（V57 D-693）：本机没有收录的法条、来历不明的案号；已经核过的不再给。 */
+    ask?: { law: string; article: string } | { case_no: string };
+    /** 拿去专业数据库核过、没有查到：多半是写错了 */
+    missing?: boolean;
+    /** 沿用自上次确认的第几版：同一条文、同一版本，所在那一段一个字没变（D-622）。 */
+    carried?: number;
     /** 案号溯源（第 61 批，D-258）：在本事项哪份材料里找到；null = 材料里没有（只在传入材料索引时给出）。 */
     source?: string | null;
+    /** 只有外部检索的要旨，没有判决原文（V56）。 */
+    external?: boolean;
   }[];
   /** 本事项材料里找不到的案号个数（第 61 批，D-258；只在传入材料索引时给出）。 */
   cases_unsourced?: number;
-  /** 支持性：系统核到来源与版本、还没有律师逐条决定的条数；律师标为不支持的条数（C-03 签发必过项）。 */
+  /** 只见于外部检索记录、没有判决原文的案号个数（V56；只在传入材料索引时给出）。 */
+  cases_external?: number;
+  /** 支持性：系统核到来源与版本、还没有律师逐条决定的条数；律师标为不合用的条数（C-03 签发必过项）。 */
   support_pending?: number;
   unsupported?: number;
   /**
@@ -70,11 +85,13 @@ export interface ArtifactCitationCheck {
   partial?: number;
   /** 写了“第X条”却没认出是哪部法的处数（复核 R15B-02；只提示、不拦签发）。 */
   unrecognized?: number;
+  /** 就是哪几处：原字与第几次出现，界面列出来、点得过去（V57 第四轮界面评审必改 2） */
+  unrecognized_refs?: { raw: string; nth: number }[];
   registry_coverage: string;
   as_of: string;
 }
 
-/** 律师对一处引用支持性的决定：确认支持 / 标为不支持（须改正）/ 我已知悉（看过、由律师自己负责）。 */
+/** 律师对一处引用支持性的决定：合用 / 标为不合用（须改正）/ 只作已知悉（看过、由律师自己负责）。 */
 export type CitationDecision = "supported" | "unsupported" | "acknowledged";
 
 /** 含这处引用的那句话：往前到上一个句号、问号、叹号、分号或换行，往后到下一个；至多 160 字。 */
@@ -93,7 +110,7 @@ export function claimAround(text: string, offset: number, len: number): string {
 /** DOCX 正文以外也会写引用的部件（复核 A-12）。 */
 const DOCX_EXTRA_PARTS = ["word/footnotes.xml", "word/endnotes.xml", "word/comments.xml", ...[1, 2, 3, 4, 5, 6].flatMap((n) => [`word/header${n}.xml`, `word/footer${n}.xml`])];
 
-/** 成果文件 → 可见文字（docx 取正文与脚注、尾注、批注、页眉页脚的可见文字；md/txt/csv 直接按 UTF-8）；格式不认识为 "format"，读不出为 "error"。 */
+/** 成果文件 → 可见文字（docx 取正文与脚注、尾注、批注、页眉页脚的可见文字；pptx 取各页与备注；md/txt/csv 直接按 UTF-8）；格式不认识为 "format"，读不出为 "error"。 */
 export function artifactText(filename: string, bytes: Buffer): string | "format" | "error" {
   const name = filename.toLowerCase();
   try {
@@ -106,6 +123,7 @@ export function artifactText(filename: string, bytes: Buffer): string | "format"
       return parts.join("\n");
     }
     if (name.endsWith(".xlsx")) return xlsxToText(bytes).text;
+    if (name.endsWith(".pptx")) return pptxText(bytes);
     if (/\.(md|txt|csv|markdown)$/.test(name)) return bytes.toString("utf8");
   } catch {
     return "error";
@@ -136,7 +154,11 @@ export function reasonText(v: Pick<CitationVerdict, "reasons" | "state" | "sugge
   if (v.state === CitationState.unverifiedOffline) return "案号系统离线没法核对：请到裁判文书网等官方来源逐个核对";
   if (codes.includes("article_out_of_range")) {
     // V32：写明共几条、没有哪一条（“《个人信息出境标准合同办法》共 13 条，没有第十五条”），律师与助手照着就能改
-    const m = /（(《[^》]+》)[^（）]*共 (\d+) 条，没有(第[^（）]+条)）/.exec(v.reasons.find((r) => r.startsWith("article_out_of_range:")) ?? "");
+    const why = v.reasons.find((r) => r.startsWith("article_out_of_range:")) ?? "";
+    // “刑法没有第二百二十条之一”“第一百九十九条已经删去”
+    const none = /^article_out_of_range:(《.+(?:条之.+|已经删去))$/.exec(why);
+    if (none) return `${none[1]}：请核对条号`;
+    const m = /（(《[^》]+》)[^（）]*共 (\d+) 条，没有(第[^（）]+条)）/.exec(why);
     return m ? `条号超出这部法规的总条数：${m[1]}共 ${m[2]} 条，没有${m[3]}` : "条号超出这部法规的总条数";
   }
   // 第 78 批：转述的倍数、期限、比例与库内原文对不上
@@ -210,6 +232,28 @@ export function timingNote(lawdb: Pick<Lawdb, "findLawVersions">, law: string, a
   return null;
 }
 
+/** 专业数据库也没查到的（交付前检查据此报回助手）。 */
+export const EXTERNAL_MISSING_PREFIX = "专业数据库里也没有查到这一条";
+
+/** 本机没收录的法源，本事项从专业数据库取回过这一条的，按取回的原文核（V57 D-692）；没取过返回 null。 */
+const articleOf = (v: CitationVerdict): string => `第${intToCn(v.article!)}条${/条\s*(之[一二三四五六七八九十]+)/.exec(v.raw)?.[1] ?? ""}`;
+function externalCheck(v: CitationVerdict, rc: RawCitation | undefined, body: string, asOf: string, laws: ExternalLawLookup): Pick<ArtifactCitationCheck["items"][number], "kind" | "reason" | "law_name" | "effective" | "article_text" | "source" | "timing" | "missing"> | null {
+  const article = articleOf(v);
+  const x = laws(v.law_input, article, asOf);
+  if (!x) return null;
+  const from = externalLawSource(x);
+  if (!x.found) return { kind: "outside", missing: true, reason: `${EXTERNAL_MISSING_PREFIX}（${from}）：条号或法规名称可能写错了，请核对原文`, law_name: null, effective: null, article_text: null };
+  const at = { law_name: x.law_name, effective: x.effective, article_text: x.body, source: from };
+  const diff = rc && x.body ? contentMismatch(body, rc, x.body) : null;
+  if (diff) return { ...at, kind: "wrong", reason: `转述里的“${diff.said}”与原文不符（原文是“${diff.actual.join("”“")}”；${from}）：请按原文改正` };
+  if (x.effective && x.effective > asOf) return { ...at, kind: "outside", reason: `取回的是 ${x.effective} 起施行的版本，晚于分析截止日（${from}）：请按当时适用的版本核对` };
+  // 查询时已经不是现行版本、又不是专门按这个时点取的：条文是真的，但要不要改引新版由律师看
+  const old = x.effect && !/现行有效/.test(x.effect) && x.as_of !== asOf;
+  return { ...at, kind: "ok", reason: null, ...(old ? { timing: `这一版“${x.effect}”（${from}）：请核对是否应改引现行版本` } : {}) };
+}
+
+/** 判断合不合用要看完整的一条：放得下就放全文，太长的断在句末并写明后面还有（V57 产品负责人评审：断在“授权全国银行”，正好缺“加计 30%～50%”）。 */
+export const wholeArticle = (t: string): string => (t.length <= 2000 ? t : `${clip(t, 2000)}\n（这一条很长，后面还有，请到法条页看全文）`);
 export function checkArtifactCitations(lawdb: Lawdb, filename: string, bytes: Buffer, asOf: string, matter: { event_date?: string | null; region?: string | null } = {}, caseIndex?: CaseIndex): ArtifactCitationCheck {
   const text = artifactText(filename, bytes);
   const base: ArtifactCitationCheck = { checked: false, total: 0, wrong: 0, unverified_offline: 0, outside_registry: 0, verified: 0, items: [], registry_coverage: lawdb.packageVersion, as_of: asOf };
@@ -219,7 +263,7 @@ export function checkArtifactCitations(lawdb: Lawdb, filename: string, bytes: Bu
   const eventDate = matter.event_date ?? null;
   const region = matter.region ?? null;
   // 引用在成果文字里的位置（法条按提取顺序与核验结果一一对应，案号随后；C-03 取论断原句）
-  const statuteRaws = extractCitations(body);
+  const statuteRaws = citationsIn(lawdb, body);
   const caseOffsets = caseNumberOffsets(body);
   const seen = new Map<string, number>();
   let caseIdx = 0;
@@ -228,17 +272,31 @@ export function checkArtifactCitations(lawdb: Lawdb, filename: string, bytes: Bu
     const n = (seen.get(v.raw) ?? 0) + 1;
     seen.set(v.raw, n);
     const versionRow = v.lsv_id ? lawdb.findLawVersions(v.matched_law_name ?? v.law_input).find((x) => x.lsv_id === v.lsv_id) : undefined;
-    const articleText = v.lsv_id && v.article !== null && v.kind === "statute" ? lawdb.getArticle(v.lsv_id, v.article) : null;
-    const pair = { key: `${v.raw}#${n}`, claim: claimAround(body, offset, v.raw.length), law_name: v.matched_law_name, effective: versionRow?.effective ?? null, article_text: articleText ? articleText.slice(0, 400) : null };
+    const articleText = v.lsv_id && v.article !== null && v.kind === "statute" ? lawdb.getArticle(v.lsv_id, v.article, suffixNo(statuteRaws[i]?.suffix)) : null;
+    const pair = { key: `${v.raw}#${n}`, claim: claimAround(body, offset, v.raw.length), law_name: v.matched_law_name, effective: versionRow?.effective ?? null, article_text: articleText ? wholeArticle(articleText) : null };
     const kind = classify(v);
     const partial = kind === "ok" && v.reasons.some((x) => x.startsWith("subdivision_unchecked:") || x.startsWith("suffix_unchecked:"));
     // 只复核系统核到了的法条（核对不通过的先改；库外的本来就要人工核）
     const timing = kind === "ok" && v.kind === "statute" && v.article !== null && (eventDate || region) ? timingNote(lawdb, v.law_input, v.article, asOf, eventDate, region) : null;
     // 案号溯源（第 61 批）：签发门禁不变（仍须律师勾选“已逐个核对案号”），只告诉律师该对照哪份文书、哪些在材料里根本没有
+    if (kind === "outside" && v.article !== null && caseIndex?.laws && v.reasons.every((x) => x.startsWith("unknown_source:"))) {
+      const ext = externalCheck(v, statuteRaws[i], body, asOf, caseIndex.laws);
+      if (ext) return { raw: v.raw, state: v.state, ...pair, ...ext };
+    }
     if (kind === "case" && caseIndex) {
       const source = caseSource(v.raw, caseIndex);
-      const reason = source ? `案号见本事项材料《${source}》：请对照这份裁判文书核对案号与引述的内容` : "本事项材料里没有这个案号，系统无法核实它是否存在（可能来自记忆或编造）：请到裁判文书网等官方来源核对，查不到的删去";
-      return { raw: v.raw, state: v.state, reason, kind, source, ...pair };
+      if (source && caseExternalOnly(v.raw, caseIndex)) {
+        return { raw: v.raw, state: v.state, reason: `案号见${source}：只有检索要旨，没有判决原文——请下载判决原文，核对案号、是否生效与文书里的概括`, kind, source, external: true, ...pair };
+      }
+      const missing = source ? null : caseMissing(v.raw, caseIndex);
+      const ask = source || missing ? {} : { ask: { case_no: v.raw } };
+      if (missing) return { raw: v.raw, state: v.state, missing: true, reason: `公开案例库里没有查到这个案号（${missing}）：可能没有公开，也可能写错了或根本不存在，${caseIndex.lookupOnly ? "可以要求对方提供裁判文书" : "拿不到裁判文书原文就不要引用"}`, kind, source, ...pair };
+      if (!source && caseIndex.lookupOnly) return { raw: v.raw, state: v.state, reason: reasonText(v), kind, source, ...ask, ...pair };
+      const reason = source ? `案号见本事项材料《${source}》：请对照这份裁判文书核对案号与引述的内容` : "本事项材料里没有这个案号，外部检索记录里也没有，系统无法核实它是否存在（可能来自记忆或编造）：请到裁判文书网等官方来源核对，查不到的删去";
+      return { raw: v.raw, state: v.state, reason, kind, source, ...ask, ...pair };
+    }
+    if (kind === "outside" && v.article !== null && caseIndex && v.reasons.every((x) => x.startsWith("unknown_source:"))) {
+      return { raw: v.raw, state: v.state, reason: reasonText(v), kind, ask: { law: v.law_input.replace(/[《》]/g, ""), article: articleOf(v) }, ...pair };
     }
     return { raw: v.raw, state: v.state, reason: reasonText(v), kind, ...(partial ? { partial: true } : {}), ...(timing ? { timing } : {}), ...pair };
   });
@@ -248,7 +306,7 @@ export function checkArtifactCitations(lawdb: Lawdb, filename: string, bytes: Bu
     total: items.length,
     wrong: items.filter((i) => i.kind === "wrong").length,
     unverified_offline: items.filter((i) => i.kind === "case").length,
-    ...(caseIndex ? { cases_unsourced: items.filter((i) => i.kind === "case" && !i.source).length } : {}),
+    ...(caseIndex ? { cases_unsourced: items.filter((i) => i.kind === "case" && !i.source).length, cases_external: items.filter((i) => i.external).length } : {}),
     outside_registry: items.filter((i) => i.kind === "outside").length,
     verified: items.filter((i) => i.kind === "ok").length,
     partial: items.filter((i) => i.partial).length,
@@ -256,10 +314,20 @@ export function checkArtifactCitations(lawdb: Lawdb, filename: string, bytes: Bu
     support_pending: items.filter((i) => i.kind === "ok").length,
     unsupported: 0,
     event_date: eventDate,
-    unrecognized: unrecognizedArticleRefs(body, extractCitations(body)),
+    ...lostRefs(body, statuteRaws),
     items: items.slice(0, 200),
     registry_coverage: r.registry_coverage,
   };
+}
+
+/** 写了“第几条”、没写明是哪部法规的几处。 */
+export function lostRefs(body: string, found: RawCitation[]): { unrecognized: number; unrecognized_refs: { raw: string; nth: number }[] } {
+  const at = unrecognizedRefsAt(body, found);
+  const refs = at.slice(0, 200).map((i) => {
+    const raw = /^第[^条\n]{1,14}条(?:之[一二三四五六七八九十]{1,3})?(?:\s*第[^款\n]{1,4}款)?/.exec(body.slice(i, i + 40))?.[0] ?? body.slice(i, i + 8);
+    return { raw, nth: body.slice(0, i).split(raw).length };
+  });
+  return { unrecognized: at.length, unrecognized_refs: refs };
 }
 
 /** 复核清单里律师人工核对的勾选键（只认布尔 true；随签发记录的完整性单留痕）。 */
@@ -275,15 +343,132 @@ export function uncheckedCitations(reason: "format" | "error", registry: string,
 }
 
 /**
- * 合进律师的逐条决定（C-03）：只认本成果版本、本条编号的决定；支持待判 = 系统核到了、律师还没决定的；标为不支持的单独计数。
+ * 合进律师的逐条决定（C-03）：只认本成果版本、本条编号的决定；支持待判 = 系统核到了、律师还没决定的；标为不合用的单独计数。
  * 条目列表至多 200 条：超出的部分没法逐条决定，按支持待判计（签发前须在原文核对后分批处理——实际成果很少超过）。
  */
-export function withDecisions(c: ArtifactCitationCheck, decisions: Map<string, CitationDecision>): ArtifactCitationCheck {
+export function withDecisions(c: ArtifactCitationCheck, decisions: Map<string, CitationDecision>, carried: ReadonlyMap<string, { decision: CitationDecision; version: number }> = new Map()): ArtifactCitationCheck {
   if (!c.checked) return c;
-  const items = c.items.map((i) => ({ ...i, decision: i.key ? (decisions.get(i.key) ?? null) : null }));
+  const items = c.items.map((i) => {
+    const own = i.key ? decisions.get(i.key) : undefined;
+    const old = i.key && own === undefined ? carried.get(i.key) : undefined;
+    return { ...i, decision: own ?? old?.decision ?? null, ...(old ? { carried: old.version } : {}) };
+  });
   const okTotal = c.verified;
   const decided = items.filter((i) => i.kind === "ok" && (i.decision === "supported" || i.decision === "acknowledged")).length;
   return { ...c, items, support_pending: Math.max(0, okTotal - decided - items.filter((i) => i.kind === "ok" && i.decision === "unsupported").length), unsupported: items.filter((i) => i.kind === "ok" && i.decision === "unsupported").length };
+}
+
+type CiteItem = ArtifactCitationCheck["items"][number];
+/**
+ * 每处引用落在第几段；认不出的没有。引用按出现的先后排：从上一处往后找，找不到再从头找（案号排在法条后面）。
+ * 同一段里同一条引用写了几处，就只放得下几处；第几处记进 nth（第十一轮技术评审 M3：同一段两处引同一条，第二处标了“不支持”，出新版后跟着第一处变成“支持”）。
+ */
+function placeItems(items: readonly CiteItem[], blocks: readonly string[], nth?: Map<CiteItem, number>): Map<CiteItem, number> {
+  const flat = (t: string): string => t.replace(/[\s…]/g, "");
+  const texts = blocks.map(flat);
+  const out = new Map<CiteItem, number>();
+  const used = new Map<string, number>();
+  let from = 0;
+  for (const i of items) {
+    const t = flat(i.claim ?? "");
+    if (!t) continue;
+    const r = flat(i.raw ?? "");
+    const room = (b: string, k: number): boolean => b.includes(t) && Math.max(1, r ? b.split(r).length - 1 : 1) > (used.get(`${k}|${r}`) ?? 0);
+    let at = texts.findIndex((b, k) => k >= from && room(b, k));
+    if (at < 0) at = texts.findIndex(room);
+    // 每一段都放满了（引用写法与正文对不齐）：段落照给，第几处往后排
+    if (at < 0) at = texts.findIndex((b) => b.includes(t));
+    if (at < 0) continue;
+    const n = (used.get(`${at}|${r}`) ?? 0) + 1;
+    used.set(`${at}|${r}`, n);
+    nth?.set(i, n);
+    if (i.kind !== "case") from = at;
+    out.set(i, at);
+  }
+  return out;
+}
+
+/** 每处核到来源的引用，连同所在那一段的全文：两版之间比这个（D-622）。读不出段落的返回空。 */
+/** 靠前一段说事实的段落：“据此，依据……”，前一段改了也要重新看。 */
+const LEANS = /^(?:据此|因此|因而|故而?|综上|为此|由此|对此|基于(?:此|上述|以上)|鉴于(?:此|上述|以上)|(?:依据|根据|如|基于)?(?:上述|前述|以上))/;
+/** “法律依据：《民法典》第五百八十五条第二款。”单独一行的，说的也是前一段；去掉引用以后没剩几个字的都算。 */
+const leans = (t: string, raw: string | undefined): boolean => LEANS.test(t) || (raw ? t.replaceAll(raw, "") : t).replace(/《[^》]*》|第[〇零一二三四五六七八九十百千\d]+[条款项]/g, "").replace(/[^\u4e00-\u9fa5]/g, "").length <= 16;
+/** “建议：……”“理由如下。”：话的主干还在更前面 */
+const PART = /^(?:建议|修改|处理|分析|理由|依据|结论|风险|说明|提示)[^，。；]{0,6}[：:]|如下[。：:]?$/;
+/**
+ * 这一处引用说的是哪几句话（第十三轮技术评审建议 4）：表格里是同一行的其他格；单独一行的“依据：……”往前找到有实际内容的那一段为止
+ * （中间的过渡句、“建议：……”一并算进去），前面没有的看后面一段。只在同一节里找，跳过只写着引用的行。
+ */
+function saidWith(doc: DocProjection, at: number, raw: string | undefined): string {
+  const here = doc.blocks[at]!;
+  if (here.cell) return doc.blocks.filter((b, k) => k !== at && b.cell?.table === here.cell!.table && b.cell.row === here.cell!.row).map((b) => b.text.trim()).join("｜");
+  if (!leans(here.text.trim(), raw)) return "";
+  const han = (t: string): number => (t.match(/[\u4e00-\u9fa5]/g) ?? []).length;
+  const only = (t: string): boolean => t.includes("《") && leans(t, undefined) && !LEANS.test(t);
+  const found: string[] = [];
+  let real = false;
+  for (let k = at - 1; k >= 0 && found.length < 5 && doc.blocks[k]!.section === here.section && !doc.blocks[k]!.cell; k--) {
+    const t = doc.blocks[k]!.text.trim();
+    if (!t || only(t)) continue;
+    found.push(t);
+    if (doc.blocks[k]!.kind === "p" && han(t) >= 6 && !PART.test(t)) real = true;
+    if (han(t) >= 12 && !PART.test(t) && !LEANS.test(t) && doc.blocks[k]!.kind === "p") break;
+  }
+  if (!real) {
+    const next = doc.blocks.slice(at + 1).find((b) => b.section === here.section && b.text.trim() && !only(b.text.trim()));
+    if (next) found.push(next.text.trim());
+  }
+  return found.join("\n");
+}
+export function citeStamps(c: ArtifactCitationCheck, filename: string, bytes: Buffer): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!c.checked || !/\.docx$/i.test(filename)) return out;
+  try {
+    const doc = projectDocx(bytes);
+    const blocks = doc.blocks.map((b) => b.text);
+    const nth = new Map<CiteItem, number>();
+    for (const [i, at] of placeItems(c.items, blocks, nth)) if (i.key && i.kind === "ok") out.set(i.key, [`${i.raw}#${nth.get(i)}`, i.law_name ?? "", i.effective ?? "", saidWith(doc, at, i.raw), blocks[at]!.trim()].join("\n"));
+  } catch {
+    // 读不出段落：不沿用，照常逐条确认
+  }
+  return out;
+}
+
+/**
+ * 出了新版，条文与所在那一段都没变的，沿用律师上次的确认（V56 第八轮界面评审 S8，D-622）。
+ * 只沿用“合用”“只作已知悉”；段落改过一个字、法规换了版本、标过不支持的、撤回过的，都要重新看。earlier 从新到旧。纯函数。
+ */
+export function carryDecisions(now: ReadonlyMap<string, string>, own: ReadonlyMap<string, CitationDecision>, reopened: ReadonlySet<string>, earlier: readonly { version: number; stamps: ReadonlyMap<string, string>; decisions: ReadonlyMap<string, CitationDecision>; reopened?: ReadonlySet<string> }[]): Map<string, { decision: CitationDecision; version: number }> {
+  const out = new Map<string, { decision: CitationDecision; version: number }>();
+  for (const [key, stamp] of now) {
+    if (own.has(key) || reopened.has(key)) continue;
+    for (const e of earlier) {
+      // 最近一次对这句话的决定说了算；一字不差的有几处的，几处的决定一致才沿用（一处支持、一处不支持，分不清哪处是哪处）
+      const same = [...e.stamps].filter(([, s]) => s === stamp).map(([k]) => k);
+      const made = same.map((k) => e.decisions.get(k));
+      if (made.every((d) => d === undefined)) {
+        // 在那一版撤回过的，到此为止：不越过去沿用更早的“支持”
+        if (same.some((k) => e.reopened?.has(k))) break;
+        continue;
+      }
+      const hit = made[0];
+      if (hit !== undefined && hit !== "unsupported" && made.every((d) => d === hit)) out.set(key, { decision: hit, version: e.version });
+      break;
+    }
+  }
+  return out;
+}
+
+/** 每处引用在文书的哪一节（小标题）：签发前按节逐条看，不用一处一处跳着找。认不出的不写。 */
+export function withSections(c: ArtifactCitationCheck, filename: string, bytes: () => Buffer): ArtifactCitationCheck {
+  if (!c.checked || !/\.docx$/i.test(filename) || c.items.length === 0) return c;
+  try {
+    const doc = projectDocx(bytes());
+    const at = placeItems(c.items, doc.blocks.map((b) => b.text));
+    return { ...c, items: c.items.map((i) => (at.has(i) ? { ...i, section: doc.sections[doc.blocks[at.get(i)!]!.section]?.title ?? "" } : i)) };
+  } catch {
+    return c;
+  }
 }
 
 /** 签发门禁：返回阻止签发的理由（null = 可以签发）。 */
@@ -301,10 +486,10 @@ export function artifactCitationBlock(c: ArtifactCitationCheck, checklist: Recor
     return { code: "outside", message: `成果里有 ${c.outside_registry} 条引用系统没法核对（不在本机法规库里，或款项、适用版本对不上）：请逐条人工核对，在复核页勾选“已逐条人工核对”后再签发` };
   }
   if ((c.timing ?? 0) > 0 && checklist[CITATIONS_EVENT_TIME_CHECK_KEY] !== true) {
-    return { code: "timing", message: `成果里有 ${c.timing} 条引用要按事件时点或地域核对（事件发生时尚未施行、当时适用另一版本，或地方性规定的地域不符）：请逐条核对，在复核页勾选“已按事件时点和地域核对”后再签发` };
+    return { code: "timing", message: `成果里有 ${c.timing} 条引用要按事件时点或地域核对（事件发生时尚未施行、当时适用另一版本，或地方性规定的地域不符）：请逐条核对，在签发页勾选“已按事件时点和地域核对”后再签发` };
   }
-  // 支持性（C-03，评审 C1 §4.4）：标为不支持的须先改正；系统核到的每一条都要律师逐条点“确认支持”或“我已知悉”
-  if ((c.unsupported ?? 0) > 0) return { code: "unsupported", message: `成果里有 ${c.unsupported} 条引用你标为不支持：请先改正（删除或替换）再签发` };
-  if ((c.support_pending ?? 0) > 0) return { code: "support", message: `成果里有 ${c.support_pending} 条引用的支持性还没确认：请在复核页逐条点“确认支持”或“我已知悉”后再签发` };
+  // 支持性（C-03，评审 C1 §4.4）：标为不合用的须先改正；系统核到的每一条都要律师逐条点“合用”或“只作已知悉”
+  if ((c.unsupported ?? 0) > 0) return { code: "unsupported", message: `成果里有 ${c.unsupported} 条引用你标为不合用：请先改正（删除或替换）再签发` };
+  if ((c.support_pending ?? 0) > 0) return { code: "support", message: `成果里有 ${c.support_pending} 条引用合不合用还没定：请在签发页逐条点“合用”或“只作已知悉”后再签发` };
   return null;
 }

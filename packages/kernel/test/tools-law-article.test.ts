@@ -87,7 +87,7 @@ test("law.get_article: as_of 选版本（律师法 2026 修正施行日 2026-09-
 
 test("law.get_article: 库外、无适用版本、条号不存在——一律 found:false，不给文本", () => {
   const cases = [
-    { p: { law: "中华人民共和国证券法", article: 20, as_of: "2026-10-01" }, reason: "law_not_in_lawdb" },
+    { p: { law: "中华人民共和国证券投资基金法", article: 20, as_of: "2026-10-01" }, reason: "law_not_in_lawdb" },
     // V10 第 36 批：民法典、民诉法等 9 部已收全文；“条号存在但正文未采集”改用只收了第三十八条的《律师法》2017 年版
     { p: { law: "律师法", article: "第八十五条", as_of: "2026-08-31" }, reason: "article_not_exist" },
     // V32：《律师法》已收全文；“条号存在、正文未收”改用法规目录里只登记了条数的《网络数据安全管理条例》
@@ -124,11 +124,13 @@ test("law.get_article: 来源未授权“引用原文 / 送入模型”即停（
     ({
       findLawVersions: () => [{ ...row, source_license_id: "seed-x" }],
       getArticle: () => "条文",
+      articleParts: () => [{ suffix: 0, label: "第五百八十五条", text: "条文" }],
       getSource: () => ({ reliability: "demo_seed" }),
       licenseNoteOf: () => "",
       // V16 第 41 批：条文的合读提示与不分条文件标记
       articleNotes: () => [],
       isWholeText: () => false,
+      articlesCiting: () => [],
       assertAction: (_src: string, action: string) => {
         if (!allowed.includes(action)) throw Object.assign(new Error(`未授权动作「${action}」`), { code: "source_action_denied" });
       },
@@ -164,10 +166,11 @@ test("law.get_article 与 calc.deadline 已登记在签名锁文件里并对 Age
   assert.equal(t.version, "1");
 });
 
-test("v9.4 复核 Q1-05/06：“之 N”条如实返回取不到（不报写法错误、不引导改传主条号）；as_of 须为真实日期", () => {
+test("v9.4 复核 Q1-05/06：没有“之一”的条如实说没有（不报写法错误、不引导改传主条号）；as_of 须为真实日期", () => {
   const r = lawGetArticle(lawdb, { law: "民法典", article: "第一百二十条之一" });
   assert.equal(r.found, false);
-  assert.equal(r.reason, "article_suffix_unsupported");
+  assert.equal(r.reason, "article_not_exist");
+  assert.match(r.note, /不要改用主条代替/);
   assert.equal(r.text, undefined);
   assert.throws(() => lawGetArticle(lawdb, { law: "民法典", article: 585, as_of: "2026-13-45" }), /真实日期/);
 });

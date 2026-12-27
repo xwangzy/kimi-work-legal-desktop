@@ -5,50 +5,13 @@
  */
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { createDocx, externalRedline, readZipEntries, readZipText } from "@zr-legal/docx-engine";
+import { createDocx, readZipEntries, readZipText } from "@zr-legal/docx-engine";
 import { importBytes, liveTaskIdentity, makeKernel, type TestKernel } from "./helpers.ts";
 import { mintTaskToken } from "../src/identity.ts";
 import { reviewTargets } from "../src/executor/executor.ts";
 import { writeZip } from "../../docx-engine/src/zip.ts";
 
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-const AI = "Kimi Work 法律助手（AI 建议，待律师确认）";
-
-test("externalRedline：修订痕迹保留，批注去掉，只改本产品修订的署名，对方原有修订的作者不动", () => {
-  const doc = `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:commentRangeStart w:id="1"/><w:del w:id="2" w:author="${AI}" w:date="2026-11-09T00:00:00Z"><w:r><w:delText>100</w:delText></w:r></w:del><w:ins w:id="3" w:author="${AI}" w:date="2026-11-09T00:00:00Z"><w:r><w:t>120</w:t></w:r></w:ins><w:ins w:id="4" w:author="枢禾信息" w:date="2026-11-06T00:00:00Z"><w:r><w:t>对方加的</w:t></w:r></w:ins><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r></w:p></w:body></w:document>`;
-  const base = createDocx("x", [{ heading: "", paragraphs: ["占位"] }], { mark: false });
-  const files = readZipEntries(base);
-  files.set("word/document.xml", Buffer.from(doc, "utf8"));
-  files.set("word/comments.xml", Buffer.from(`<?xml version="1.0"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="1" w:author="${AI}"><w:p><w:r><w:t>内部理由</w:t></w:r></w:p></w:comment></w:comments>`, "utf8"));
-  const r = externalRedline(writeZip([...files.entries()].map(([name, data]) => ({ name, data }))), AI, "苏州衡正律师事务所");
-  const x = readZipText(r.docx, "word/document.xml") ?? "";
-  assert.equal(r.reauthored, 2);
-  assert.equal(r.comments, 1);
-  assert.match(x, /<w:del w:id="2" w:author="苏州衡正律师事务所"/);
-  assert.match(x, /<w:ins w:id="3" w:author="苏州衡正律师事务所"/);
-  assert.match(x, /<w:ins w:id="4" w:author="枢禾信息"/, "对方修订的作者不动");
-  assert.equal(/commentReference|commentRange/.test(x), false);
-  assert.equal(/内部理由/.test(readZipText(r.docx, "word/comments.xml") ?? ""), false);
-});
-
-test("externalRedline（V16 第 41 批）：对方原有的批注保留，只去掉本产品写的批注", () => {
-  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
-  const ref = (id: number) => `<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="${id}"/></w:r>`;
-  const doc = `<?xml version="1.0" encoding="UTF-8"?><w:document ${W}><w:body><w:p><w:commentRangeStart w:id="7"/><w:r><w:t>争议由甲方住所地人民法院管辖。</w:t></w:r><w:commentRangeEnd w:id="7"/>${ref(7)}</w:p><w:p><w:commentRangeStart w:id="9"/><w:ins w:id="3" w:author="${AI}" w:date="2026-11-10T00:00:00Z"><w:r><w:t>新增一句。</w:t></w:r></w:ins><w:commentRangeEnd w:id="9"/>${ref(9)}</w:p></w:body></w:document>`;
-  const files = readZipEntries(createDocx("x", [{ heading: "", paragraphs: ["占位"] }], { mark: false }));
-  files.set("word/document.xml", Buffer.from(doc, "utf8"));
-  files.set("word/comments.xml", Buffer.from(`<?xml version="1.0"?><w:comments ${W}><w:comment w:id="7" w:author="潘越（对方法务）" w:date="2026-11-05T00:00:00Z"><w:p><w:r><w:t>我方建议改为仲裁，请考虑。</w:t></w:r></w:p></w:comment><w:comment w:id="9" w:author="${AI}" w:date="2026-11-10T00:00:00Z"><w:p><w:r><w:t>内部理由</w:t></w:r></w:p></w:comment></w:comments>`, "utf8"));
-  const r = externalRedline(writeZip([...files.entries()].map(([name, data]) => ({ name, data }))), AI, "苏州衡正律师事务所");
-  const x = readZipText(r.docx, "word/document.xml") ?? "";
-  const c = readZipText(r.docx, "word/comments.xml") ?? "";
-  assert.equal(r.comments, 1, "只去掉一条（本产品写的）");
-  assert.match(x, /<w:commentRangeStart w:id="7"\/>/);
-  assert.match(x, /<w:commentRangeEnd w:id="7"\/>/);
-  assert.match(x, /<w:commentReference w:id="7"\/>/);
-  assert.equal(/w:id="9"/.test(x), false, "本产品批注的范围与引用都去掉");
-  assert.match(c, /潘越（对方法务）[\s\S]*我方建议改为仲裁/);
-  assert.equal(c.includes("内部理由"), false);
-});
 
 let tk: TestKernel;
 before(async () => {
@@ -99,7 +62,7 @@ test("V16 第 41 批：原件带对方批注走 docx.revise——内部修订稿
   const base = readZipEntries(createDocx("服务合同", [{ heading: "第一条 价款", paragraphs: ["1.1 服务费为人民币100万元。", "1.2 乙方应于收款后开具发票。"] }], { mark: false }));
   const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
   const docXml = base.get("word/document.xml")!.toString("utf8");
-  const at = docXml.indexOf("1.2 乙方");
+  const at = docXml.indexOf("乙方应于");
   const runStart = docXml.lastIndexOf("<w:r>", at);
   const pEnd = docXml.indexOf("</w:p>", at);
   base.set("word/document.xml", Buffer.from(`${docXml.slice(0, runStart)}<w:commentRangeStart w:id="7"/>${docXml.slice(runStart, pEnd)}<w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r>${docXml.slice(pEnd)}`, "utf8"));

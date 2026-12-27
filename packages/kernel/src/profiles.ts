@@ -30,7 +30,7 @@ export function profileScopeId(a: Pick<ActivationFile, "tid" | "member_slug">): 
   return createHash("sha256").update(`kwl-profile/1\n${a.tid}\n${a.member_slug}`).digest("hex").slice(0, 16);
 }
 
-function writeJsonAtomic(path: string, value: unknown): void {
+export function writeJsonAtomic(path: string, value: unknown): void {
   const tmp = `${path}.tmp-${process.pid}`;
   writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
   renameSync(tmp, path);
@@ -127,17 +127,6 @@ export function allocateWorkspace(dataRoot: string, tid: string, firmSlug: strin
     if (owner === null && (!occupied(dataRoot, name) || !existsSync(join(dataRoot, name, "ledger.db")))) return name;
   }
   throw new Error("这台电脑上的账号工作区太多，无法再为这个账号建立工作区：请联系客服");
-}
-
-/** 本机有没有别的档案或带账本的工作区（主进程据此决定待激活时用哪把密钥：有则另起一把，不动别的档案的密钥）。 */
-export function hasOtherWorkspaces(dataRoot: string): boolean {
-  try {
-    return readdirSync(dataRoot, { withFileTypes: true }).some(
-      (e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== PENDING_WORKSPACE_SLUG && (existsSync(join(dataRoot, e.name, PROFILE_FILE)) || existsSync(join(dataRoot, e.name, "ledger.db"))),
-    );
-  } catch {
-    return false;
-  }
 }
 
 /**

@@ -73,11 +73,11 @@ test("A 入库：数据出境三部规章、出境认证办法全文；律师法
   assert.match(lawGetArticle(lawdb, { law: "法释〔2014〕8号", article: 4, as_of: AS_OF }).text!, /先清偿生效法律文书确定的金钱债务，再清偿加倍部分债务利息/);
   assert.match(lawGetArticle(lawdb, { law: "迟延履行利息解释", article: 1, as_of: AS_OF }).text!, /日万分之一点七五/);
   assert.equal(lawGetArticle(lawdb, { law: "迟延履行利息解释", article: 8, as_of: AS_OF }).reason, "article_not_exist");
-  // V32 第三次追加：财产保全规定 2020 修正本（原文本 + 修正决定第十二项改第六条，标“依据修改决定”）；2021 年前按 2016 原文本
+  // V32 第三次追加：财产保全规定 2020 修正本（V57 换成官网全文）；2021 年前按 2016 原文本
   const bq6: any = lawGetArticle(lawdb, { law: "财产保全规定", article: 6, as_of: AS_OF });
   assert.equal(bq6.lsv_id, "lsv_jud_property_preservation_2020");
   assert.match(bq6.text, /违反民法典、公司法等有关法律禁止性规定/);
-  assert.equal(bq6.reliability, "inferred_from_amendment_decision");
+  assert.equal(bq6.reliability, "official_text_collected");
   assert.equal((lawGetArticle(lawdb, { law: "保全规定", article: 6, as_of: "2020-06-01" }) as any).lsv_id, "lsv_jud_property_preservation_2016");
   assert.equal(lawGetArticle(lawdb, { law: "财产保全规定", article: 30, as_of: AS_OF }).reason, "article_not_exist");
   assert.match(lawGetArticle(lawdb, { law: "技术合同解释", article: 1, as_of: AS_OF }).text!, /^技术成果，是指利用科学技术知识/);

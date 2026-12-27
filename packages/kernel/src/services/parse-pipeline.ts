@@ -4,14 +4,12 @@
  * 失败诚实：模型缺失时扫描/图片页标 unreadable 并注明「本机 OCR 未就绪」，不伪造文本；
  * 文本层路径不依赖模型，照常可用。
  */
-import { runParseBatch, ocrModelsAvailable, type OcrModelPaths, type ParsedPage, type UncertainSpan } from "@zr-legal/parse-ocr/client";
+import { runParseBatch, ocrModelsAvailable, type OcrModelPaths, type UncertainSpan } from "@zr-legal/parse-ocr/client";
 import { runtimeReady } from "../executor/child-env.ts";
 import { DomainError } from "@zr-legal/domain";
 
 export interface RichParseDeps {
   ocrModelPaths: OcrModelPaths;
-  /** 开发/测试：mock OCR 引擎（ZR_PARSE_OCR_MOCK=1；不加载模型）。 */
-  mockOcr: boolean;
   /**
    * 隔离解析进程的运行方式（W6）：安装包由随包运行时给出（KWL_PARSE_NODE + KWL_PARSE_WORKER_ENTRY），
    * 缺省为当前进程的 Node 与包内入口（开发与测试）。
@@ -31,8 +29,9 @@ export interface RichParseOutcome {
   uncertain?: (UncertainSpan & { pageNo: number })[];
 }
 
-/** v0.3.0（第 79 批）：逐框识别、本包解码、版面还原成行与“ | ”、认不准的字与关键字段校验。 */
-const PIPELINE_VERSION = "v0.3.0-pdf-ocr";
+/** v0.4.0（V57）：换 PP-OCRv6 small、画线表格按格子还原、印章另写、横放页转正；PDF 文字层补中文编码表。换识别方法就升版本。 */
+/** v0.4.1（V57）：读子进程输出时不再把断在两次之间的汉字读成乱码。 */
+const PIPELINE_VERSION = "v0.4.1-pdf-ocr";
 
 export function isPdf(filename: string, mime: string): boolean {
   return filename.toLowerCase().endsWith(".pdf") || mime === "application/pdf";
@@ -44,7 +43,7 @@ export function isImage(filename: string, mime: string): boolean {
 }
 
 export function ocrReady(deps: RichParseDeps): boolean {
-  return deps.mockOcr || ocrModelsAvailable(deps.ocrModelPaths);
+  return ocrModelsAvailable(deps.ocrModelPaths);
 }
 
 export async function parseWithPipeline(buf: Buffer, filename: string, mime: string, deps: RichParseDeps): Promise<RichParseOutcome> {
@@ -52,14 +51,12 @@ export async function parseWithPipeline(buf: Buffer, filename: string, mime: str
   if (!kind) {
     throw new DomainError("unsupported_file", `parseWithPipeline 只处理 PDF/JPG/PNG（收到 ${mime} ${filename}）`, 422);
   }
-  const modelPaths = deps.mockOcr ? null : deps.ocrModelPaths;
   // 随包运行时全量摘要核验通过之前不拉起解析进程（复核 B4-R15）
   await runtimeReady();
   const r = await runParseBatch({
     file: buf,
     kind,
-    modelPaths,
-    mockOcr: deps.mockOcr,
+    modelPaths: deps.ocrModelPaths,
     ...(deps.worker?.execPath ? { execPath: deps.worker.execPath } : {}),
     ...(deps.worker?.entry ? { workerEntry: deps.worker.entry } : {}),
   });
@@ -92,7 +89,6 @@ export async function parseWithPipeline(buf: Buffer, filename: string, mime: str
   if (scanned > 0) flags.add(`scanned_pages:${scanned}`);
   if (low > 0) flags.add(`ocr_low_quality_pages:${low}`);
   if (unreadable > 0) flags.add(`unreadable_pages:${unreadable}`);
-  if (deps.mockOcr) flags.add("ocr_mock_engine");
   if (!ocrReady(deps) && scanned > 0) flags.add("ocr_unavailable");
   return {
     text: r.pages.map((p) => p.text).join("\f"),

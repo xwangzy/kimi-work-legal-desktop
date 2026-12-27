@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { pendingOptions } from "../src/lib/pending-options.ts";
 
 test("重新估价沿用主交付物与其余选项", () => {
-  const o = pendingOptions({ skill: "legal-research-memo", label: "类案检索报告（用你提供的判决）", skillArgs: { mode: "类案比对" }, primaryOutput: "类案检索报告.docx", docNames: ["a.docx"] });
+  const o = pendingOptions({ skill: "legal-research-memo", label: "类案检索报告", skillArgs: { mode: "类案比对" }, primaryOutput: "类案检索报告.docx", docNames: ["a.docx"] });
   assert.equal(o.primaryOutput, "类案检索报告.docx");
   assert.deepEqual(o.skillArgs, { mode: "类案比对" });
   assert.equal(pendingOptions({}).primaryOutput, undefined);

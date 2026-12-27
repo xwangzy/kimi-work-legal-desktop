@@ -46,6 +46,42 @@ export function isSubHeading(text: string): boolean {
   return t.length <= 40 && SUB_HEADING.test(t) && !/[。；;，,：:、！!？?]$/.test(t) && !/[。；;]/.test(t);
 }
 
+/** 诉状、申请书里单独成行的节名：写成了正文一段的，按一级标题排。 */
+const SECTION_NAME = /^(?:(?:答辩|诉讼|仲裁|反诉|上诉|再审|申请)请求|(?:申请|请求|答辩)事项|事实[与和]理由|答辩意见|申请理由)[:：]?$/;
+/**
+ * 没有编号的小标题（V57 律师评审：答辩状一节里四个小标题写成了普通段落，读起来像没写完的句子）：
+ * 一行话、不以标点收尾，下面跟着成段的说明，同一节里这样的行有两处以上，才当小标题排；只有一处的不猜。
+ */
+export function plainHeadings(blocks: readonly DocBlock[]): DocBlock[] {
+  const text = (b: DocBlock | undefined): string => (b?.kind === "p" && !b.sign ? b.runs.map((r) => r.text).join("").trim() : "");
+  const out = blocks.slice();
+  let level: "h2" | "h3" = "h2";
+  let found: number[] = [];
+  const settle = (): void => {
+    if (found.length >= 2) for (const i of found) out[i] = { kind: level, text: text(out[i]) };
+    found = [];
+  };
+  blocks.forEach((b, i) => {
+    if (b.kind === "h1" || b.kind === "h2" || b.kind === "h3") {
+      settle();
+      level = b.kind === "h1" ? "h2" : "h3";
+      return;
+    }
+    const t = text(b);
+    if (SECTION_NAME.test(t)) {
+      settle();
+      out[i] = { kind: "h1", text: t.replace(/[:：]$/, "") };
+      level = "h2";
+      return;
+    }
+    if (t.length < 8 || t.length > 48 || /[。；;，,：:、！!？?…]$/.test(t) || /[。；：:]/.test(t) || /(?:公司|律师事务所|委员会|法院|[日号页]|[）)])$/.test(t)) return;
+    const next = text(blocks[i + 1]);
+    if (next.length >= 40 && next.length > t.length && /[。；：]$/.test(next)) found.push(i);
+  });
+  settle();
+  return out;
+}
+
 /**
  * 印在文书首页的标题（第 58 批 D-249）：title 同时是文件名，方法里多写成“文书类型-事项简称-日期”（“案件进展汇报-鸿岫案-2026-11-09”），
  * 原样印成标题像一个文件名（V31、V32 案件汇报卡评分“报告渲染以文件名作文书标题”）。文件名照旧；首页标题去掉日期段，
@@ -88,7 +124,7 @@ export function createDocx(title: string, sections: ReportSection[], o: { mark?:
   }
   // 起诉状、律师函的落款（律所、律师、具状人、日期）右对齐，与 Markdown 导出同一规则；合同签署页另起一页、签署行不缩进（第 35 批）
   // 一页纸汇报（第 58 批）：宋体五号、单倍行距
-  return createStyledDocx(alignSignature(signaturePage(blocks)), o.compact ? { ...DEFAULT_HOUSE_STYLE, body: "song-wuhao-compact" } : undefined, null, { ...(o.mark !== undefined ? { mark: o.mark } : {}) });
+  return createStyledDocx(alignSignature(signaturePage(subHeadings ? plainHeadings(blocks) : blocks)), o.compact ? { ...DEFAULT_HOUSE_STYLE, body: "song-wuhao-compact" } : undefined, null, { ...(o.mark !== undefined ? { mark: o.mark } : {}) });
 }
 
 /** 合同各方的签署行开头（“受让方：”“甲方（盖章）：”“转让方一：”）。 */
@@ -141,9 +177,4 @@ export function signaturePage(blocks: DocBlock[]): DocBlock[] {
   // 签署页之后的“附件”另起一页
   const rest = blocks.slice(end).map((b, i) => (i === 0 && (b.kind === "h1" || b.kind === "h2" || b.kind === "h3") && /^附件/.test(b.text) ? { ...b, pageBreakBefore: true } : b));
   return [...out, ...rest] as DocBlock[];
-}
-
-/** 纯文本 → DOCX（清洁稿从文本重建的降级路径；主路径是修订稿接受全部修订）。 */
-export function textToDocx(text: string): Buffer {
-  return createDocx("", [{ heading: "", paragraphs: text.split(/\n+/) }], { mark: false });
 }

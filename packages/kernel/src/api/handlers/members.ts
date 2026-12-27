@@ -4,6 +4,8 @@
 import { CollabScope, DomainError, forbidden, notFound, sha256Hex, validation } from "@zr-legal/domain";
 import { type RosterMember } from "../../services/team-roster.ts";
 import { chainSummary } from "../../member-log.ts";
+import { clearFeedback } from "../../services/improve-feedback.ts";
+import { clearNotes, countNotes } from "../../services/kb-notes.ts";
 import { clearLearned } from "../../services/learned.ts";
 import { clearWritingPrefs, getWritingPrefs, hasPrefs } from "../../services/writing-prefs.ts";
 import { syncAlertsView } from "../../services/share-relay.ts";
@@ -81,6 +83,9 @@ export const membersHandlers = (cx: ApiContext): Record<string, Handler> => ({
   },
   "sync.status": (p, id) => {
     const st = syncStatus({ db: cx.db, blobs: cx.blobs, keyctx: cx.keyctx, tenantId: id.tenantId }, { ...(p?.share_dir ? { shareDir: String(p.share_dir) } : {}) }) as { matters: { matter_id: string; collab_scope: string }[] };
+    // 已不在其中的事项不列（V56，第五轮评审：移出之后仍能看到事项名称）
+    const mine = new Set(cx.db.all<{ matter_id: string }>(`SELECT matter_id FROM open_matter_members WHERE user_id = ? AND removed_at IS NULL`, [id.userId]).map((r) => r.matter_id));
+    st.matters = st.matters.filter((m) => mine.has(m.matter_id));
     // 每个团队事项的成员链概况（复核 S12B-13：是否锚定、待定条数、链上纪元）
     for (const m of st.matters) if (m.collab_scope === "team") (m as Record<string, unknown>).member_log = chainSummary(cx.chainDeps(id), m.matter_id);
     return { ...st, alerts: syncAlertsView(cx.db, cx.keyctx.device.deviceId) };
@@ -101,7 +106,7 @@ export const membersHandlers = (cx: ApiContext): Record<string, Handler> => ({
     );
     const matters = rows.map((m) => cx.offboardingItem(m, id, roster));
     // 按人存在这台电脑上的个人设置（复核 Q4 建议 3）：交接清单最后一步，本人清除
-    const personal = { writing_prefs: hasPrefs(getWritingPrefs(cx.db, id.tenantId, id.userId)), qa_conversations: cx.deps.qa?.count(id.tenantId, id.userId) ?? 0 };
+    const personal = { writing_prefs: hasPrefs(getWritingPrefs(cx.db, id.tenantId, id.userId)), qa_conversations: cx.deps.qa?.count(id.tenantId, id.userId) ?? 0, knowledge: countNotes(cx.db, id.tenantId, id.userId) };
     return { matters, pending: matters.filter((x) => x.status !== "ok").length, personal };
   },
   // 第 74 批（D-316）：上报本人的交接计数（内核启动后、每 6 小时、负责人 / 同步管理变化后自动调；force 跳过“没变 / 限频”）。
@@ -115,17 +120,20 @@ export const membersHandlers = (cx: ApiContext): Record<string, Handler> => ({
     const revoked = cx.deps.governance?.exitMode()?.code === "device_revoked";
     const writingPrefs = hasPrefs(getWritingPrefs(cx.db, id.tenantId, id.userId));
     const qaConversations = cx.deps.qa?.count(id.tenantId, id.userId) ?? 0;
-    return { device_revoked: revoked, writing_prefs: writingPrefs, qa_conversations: qaConversations, prompt_clear: revoked && (writingPrefs || qaConversations > 0) };
+    const knowledge = countNotes(cx.db, id.tenantId, id.userId);
+    return { device_revoked: revoked, writing_prefs: writingPrefs, qa_conversations: qaConversations, knowledge, prompt_clear: revoked && (writingPrefs || qaConversations > 0 || knowledge > 0) };
   },
   // 离所时清除本人在这台电脑上按人存的数据：写作偏好与问答记录（驻留面第 27 类“留存到律师删除”）。
   // 电脑已停用（退出模式）时也能清：这是删除个人数据，不是新的处理；事项里的材料、成果与已发起任务的输入快照按律所留存规则走，不在这里删
   "members.offboard_clear_personal": (_p, id) => {
     const writingPrefs = clearWritingPrefs(cx.db, id.tenantId, id.userId);
     const learnedCount = clearLearned(cx.db, id.tenantId, id.userId);
+    const notes = cx.db.tx(() => clearNotes(cx.db, id.tenantId, id.userId));
     const qaConversations = cx.deps.qa?.clearAll(id.tenantId, id.userId) ?? 0;
-    audit(cx.db, id, "member.offboard_clear_personal", "user", id.userId, sha256Hex(JSON.stringify({ writing_prefs: writingPrefs, learned: learnedCount, qa_conversations: qaConversations })), cx.keyctx);
-    const done = [writingPrefs > 0 ? "写作偏好" : "", learnedCount > 0 ? "学到的写法、要点与方法" : "", qaConversations > 0 ? `${qaConversations} 个问答` : ""].filter(Boolean);
-    return { cleared: { writing_prefs: writingPrefs, qa_conversations: qaConversations }, note: done.length > 0 ? `已清除你在这台电脑上的${done.join("和")}` : "这台电脑上没有你的写作偏好和问答记录" };
+    const feedback = clearFeedback(cx.db, id.tenantId, id.userId);
+    audit(cx.db, id, "member.offboard_clear_personal", "user", id.userId, sha256Hex(JSON.stringify({ writing_prefs: writingPrefs, learned: learnedCount, knowledge: notes, qa_conversations: qaConversations, feedback })), cx.keyctx);
+    const done = [writingPrefs > 0 ? "写作偏好" : "", learnedCount > 0 ? "学到的写法、要点与方法" : "", notes > 0 ? `${notes} 条知识` : "", qaConversations > 0 ? `${qaConversations} 个问答` : "", feedback > 0 ? "问题反馈的发送记录" : ""].filter(Boolean);
+    return { cleared: { writing_prefs: writingPrefs, qa_conversations: qaConversations, knowledge: notes }, note: done.length > 0 ? `已清除你在这台电脑上的${done.join("和")}` : "这台电脑上没有你的写作偏好、知识条目和问答记录" };
   },
   // 团队事项交给一位同事：对方还不是负责人就先设为负责人（成员事件），本人是中继上的控制成员就再移交控制（先设负责人、后移交，中继拒绝时如实返回）
   "members.offboard_handoff": async (p, id) => {
@@ -255,7 +263,7 @@ export const membersHandlers = (cx: ApiContext): Record<string, Handler> => ({
     );
     // 他在这台电脑上按人存的数据一并清除（复核 Q4 建议 3）：写作偏好与问答记录。只有共用电脑时才会有——
     // 他自己电脑上的要由他本人在离所交接的最后一步清除（复核 Q5-11）
-    const prefsCleared = clearWritingPrefs(cx.db, id.tenantId, uid) + clearLearned(cx.db, id.tenantId, uid);
+    const prefsCleared = clearWritingPrefs(cx.db, id.tenantId, uid) + clearLearned(cx.db, id.tenantId, uid) + cx.db.tx(() => clearNotes(cx.db, id.tenantId, uid)) + clearFeedback(cx.db, id.tenantId, uid);
     const qaCleared = cx.deps.qa?.clearAll(id.tenantId, uid) ?? 0;
     audit(cx.db, id, "member.remove", "member", uid, sha256Hex(JSON.stringify({ devices: cp.length, control_plane: cp, seat_released: !seatError, retry: !fresh, writing_prefs_cleared: prefsCleared, qa_cleared: qaCleared })), cx.keyctx);
     const failed = cp.filter((s) => s === "failed").length;

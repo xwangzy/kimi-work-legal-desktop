@@ -4,7 +4,20 @@
  */
 import type { ReactNode } from "react";
 
-export function SettingRow({ label, hint, badge, id, children }: { label: ReactNode; hint?: ReactNode; badge?: ReactNode; id?: string; children?: ReactNode }) {
+export function SettingRow({ label, hint, badge, id, side = false, children }: { label: ReactNode; hint?: ReactNode; badge?: ReactNode; id?: string; /** 只有一个控件的行：说明写在名称下面，控件靠右（原厂设置行的排法）。 */ side?: boolean; children?: ReactNode }) {
+  if (side)
+    return (
+      <div className="setting-side" id={id}>
+        <div className="setting-side-text">
+          <b>
+            {label}
+            {badge}
+          </b>
+          {hint && <span>{hint}</span>}
+        </div>
+        {children}
+      </div>
+    );
   return (
     <div className="device-row setting-row" id={id}>
       <div className="device-k">

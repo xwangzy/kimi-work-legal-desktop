@@ -3,7 +3,7 @@
  */
 import { type AccountMeta } from "../services/workspaces.ts";
 import { type ActivityContext } from "../services/activity-outbox.ts";
-import { type ArtifactCitationCheck, type CitationDecision, artifactText, checkArtifactCitations, uncheckedCitations, withDecisions } from "../services/artifact-citations.ts";
+import { type ArtifactCitationCheck, type CitationDecision, artifactText, carryDecisions, checkArtifactCitations, citeStamps, uncheckedCitations, withDecisions, withSections } from "../services/artifact-citations.ts";
 import { type AsyncMutex } from "../mutex.ts";
 import { BASIS_KEYS, authorizationStateOf, basisCompleteOf, dataLevelOf, parseBasis } from "../egress/gate-host.ts";
 import { type BlobStore } from "../blobs.ts";
@@ -15,7 +15,7 @@ import { EGRESS_PURPOSES, type EgressPurpose } from "@zr-legal/firm-trust/purpos
 import { type EgressApprovalStore } from "../services/egress-approvals.ts";
 import { type EgressGate } from "@zr-legal/egress";
 import { type EscrowService } from "../services/escrow.ts";
-import { type FactMark, artifactFactMarks } from "../services/artifact-facts.ts";
+import { type FactMark, type WroteOn, artifactFactMarks, withSources } from "../services/artifact-facts.ts";
 import { type FirmGovernanceService } from "../services/firm-governance.ts";
 import { type Identity } from "../identity.ts";
 import { type KapAgentClient, type KapMatterPolicy } from "../executor/kap-agent-client.ts";
@@ -35,7 +35,6 @@ import { type ReminderService } from "../services/reminders.ts";
 import { type ShareRelaySync } from "../services/share-relay.ts";
 import { type SkillsBundleStatus } from "../skills-bundle.ts";
 import { type TaskQueue } from "../queue.ts";
-import { join } from "node:path";
 import { localRunSql } from "../services/run-ownership.ts";
 import { localToday } from "../services/local-date.ts";
 import { materialCaseIndex } from "../services/case-provenance.ts";
@@ -57,6 +56,14 @@ export interface ApiDeps {
   prodb?: () => import("../services/prodb.ts").ProdbService | null;
   /** 第 78 批（D-379）：通用办公任务（不挂事项）。不给即“本机没有启用通用办公”。 */
   office?: () => import("../services/office-jobs.ts").OfficeJobs | null;
+  /** V57：文档引擎（编辑器、排版、格式转换）。 */
+  documentEngine: import("../services/office-engine.ts").OfficeEngine;
+  /** V57：和同事一起编辑同一份文书——中继上的房间、事项密钥、催收发。不给即各改各的。 */
+  liveDocs?: Pick<import("../services/office-rooms.ts").OfficeRoomsDeps, "live" | "keys" | "pull" | "push">;
+  /** createApi 建好后放进来，退出时先收尾。 */
+  roomsRef?: { current: import("../services/office-rooms.ts").OfficeRooms | null };
+  /** 推给界面的消息。 */
+  broadcast?: (m: Record<string, unknown>) => void;
   db: KernelDb;
   blobs: BlobStore;
   broker: ModelBroker;
@@ -71,8 +78,6 @@ export interface ApiDeps {
   ocrModelPaths: OcrModelPaths;
   /** 隔离解析进程的 Node 与入口（W6：安装包为随包运行时；缺省当前进程）。 */
   parseWorker?: { execPath?: string | undefined; entry?: string | undefined } | undefined;
-  /** 开发/测试 mock OCR（ZR_PARSE_OCR_MOCK=1）。 */
-  parseMock: boolean;
   /** 探针 2：本机端点非白名单路径请求计数（遥测/更新/远程控制零外连的行为证据）。 */
   localStats: { rejectedPathRequests: number; rejectedPaths: string[]; rejectedToolCalls: number };
   /** 密钥体系上下文（§5.3：签名事件链、本机设备证书、律所公钥）。 */
@@ -84,6 +89,8 @@ export interface ApiDeps {
   modelCatalog?: ModelCatalogService | null;
   kap?: KapAgentClient | null;
   matterPolicy?: (matterId: string) => KapMatterPolicy;
+  /** 这个事项现在为什么查不了外部数据库；能查为 null（与闸门同一判定）。 */
+  lookupBlockOf?: (matterId: string) => string | null;
   /** 急停撤销任务令牌（§15.2 runs.cancel）。 */
   revokeRun?: (runId: string) => void;
   /** 事项令牌存储（令牌化工作区；还原只给可信界面）。 */
@@ -99,6 +106,8 @@ export interface ApiDeps {
    * 为空 = 不写（所内节点、待激活形态、用例）。写入与业务状态变更同一事务。
    */
   activity?: ActivityContext | null;
+  /** V57 共性问题反馈（services/improve-feedback.ts）。没连云端的形态没有。 */
+  improve?: import("../services/improve-feedback.ts").ImproveService | null;
   /** 第 44 批：本机的账号会话（令牌只在内核与闸门之间流转，不给渲染层）。 */
   account?: {
     session(): AccountSessionFile | null;
@@ -159,6 +168,8 @@ export interface ApiDeps {
   firmGov?: FirmGovernanceService;
   /** V55 G0⑥：这种协作范围的事项，删除与解除保全要不要风控确认。 */
   needsSecondPerson?: (collabScope: string) => boolean;
+  /** 事项的授权、密级变了：本人交给团队的条目按来源重新核一遍，停用的随同步带走并告诉本人（V57 D-905）。 */
+  sourcesChanged?: () => void;
   /** V55 G0⑤：恢复份额（分发状态、恢复时读入份额、使用留痕）；gate = 分发没做完不许新建团队事项（随客户端分发的制品恒为 true）。 */
   escrow?: { service: () => EscrowService | null; gate: boolean };
 }
@@ -350,14 +361,6 @@ export function auditMatterId(db: KernelDb, kind: string, objectId: string): str
   if (kind === "egress_record") return db.get<{ matter_id: string }>(`SELECT matter_id FROM egress_records WHERE record_id = ?`, [objectId])?.matter_id ?? null;
   return null;
 }
-export function safeJson(s: string | null | undefined): Record<string, any> {
-  try {
-    const v = JSON.parse(s ?? "{}") as unknown;
-    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, any>) : {};
-  } catch {
-    return {};
-  }
-}
 /**
  * 本事项正在进行或排队中的 Agent 任务（Agent 宿主在同一事项同时只运行一个任务——执行域取消范围与路由 fencing 按事项，审查 S3-16）。
  * 发起前就如实告诉律师，而不是先受理、排队后再以“已有运行中的任务”失败（2026-10-14 联调发现）。对账中的任务宿主已不在运行，不计入。
@@ -377,8 +380,11 @@ export function liveAgentRunOf(db: KernelDb, matterId: string, selfDevice: strin
   if (!r) return null;
   const snap = parseJson<any>(r.input_snapshot, {});
   // 提示里先用任务名（第 26 批），自由描述的任务用目标前 24 字
-  const goal = String((typeof snap?.title === "string" && snap.title) || snap?.goal || "").replace(/\s+/g, " ").slice(0, 24);
-  return { run_id: r.run_id, goal };
+  const said = String((typeof snap?.title === "string" && snap.title) || snap?.goal || "").replace(/\s+/g, " ").trim();
+  const first = said.split(/[。！？!?；;]/)[0]!.trim();
+  const head = [...first].slice(0, 25).join("");
+  const at = head.lastIndexOf("，");
+  return { run_id: r.run_id, goal: [...first].length <= 24 ? first : at >= 8 ? `${head.slice(0, at)}…` : `${[...first].slice(0, 24).join("")}…` };
 }
 /** 这份成果是不是《外部数据库检索记录》：本身是检索任务生成的，或与之同一份文件（同事项、种类、受众、lineage）的其他版本。 */
 export function isResearchRecord(db: KernelDb, artifactVersionId: string): boolean {
@@ -391,6 +397,13 @@ export function isResearchRecord(db: KernelDb, artifactVersionId: string): boole
     [artifactVersionId],
   );
 }
+/** 稿子是哪几天写的：从任务开始到这一版存下来。 */
+function wroteOn(db: KernelDb, artifactVersionId: string | undefined): WroteOn | null {
+  const r = artifactVersionId
+    ? db.get<{ from: string | null; to: string }>(`SELECT r.created_at AS "from", a.created_at AS "to" FROM artifact_versions a LEFT JOIN runs r ON r.run_id = a.run_id WHERE a.artifact_version_id = ?`, [artifactVersionId])
+    : undefined;
+  return r ? { from: localToday(new Date(r.from ?? r.to)), to: localToday(new Date(r.to)) } : null;
+}
 /** 成果里的事实角标（v9.4 第 21 批，C1 §4.3）：按日期对到事项的事实行；读不出文字的成果没有角标。 */
 export function artifactFactsFor(db: KernelDb, blobs: BlobStore, art: { matter_id: string; filename: string; storage_uri: string; artifact_version_id?: string }): FactMark[] {
   try {
@@ -398,10 +411,37 @@ export function artifactFactsFor(db: KernelDb, blobs: BlobStore, art: { matter_i
     // 否则系统时间戳会被标成“未确认”事实。助手后来改过的版本（同一份文件的第 2 版起）同样不标——第 77 批法规研究实测第 2 版漏了
     if (art.artifact_version_id && isResearchRecord(db, art.artifact_version_id)) return [];
     const text = artifactText(String(art.filename), blobs.read(String(art.storage_uri)));
-    return text === "format" || text === "error" ? [] : artifactFactMarks(db, art.matter_id, text.slice(0, 2_000_000));
+    return text === "format" || text === "error" ? [] : withSources(db, art.matter_id, artifactFactMarks(db, art.matter_id, text.slice(0, 2_000_000), wroteOn(db, art.artifact_version_id)), text);
   } catch {
     return [];
   }
+}
+/** 从前几版沿用的引用确认（D-622）：往前至多看三版有决定的；两边都按这一版的时点核，法条换了施行版本的对不上，就不沿用。 */
+function carriedFor(db: KernelDb, blobs: BlobStore, lawdb: Lawdb, art: { artifact_version_id: string; matter_id: string; filename: string; storage_uri: string }, now: ArtifactCitationCheck, own: ReadonlyMap<string, CitationDecision>): Map<string, { decision: CitationDecision; version: number }> {
+  const none = new Map<string, { decision: CitationDecision; version: number }>();
+  if (!now.checked || !now.items.some((i) => i.key && i.kind === "ok" && !own.has(i.key))) return none;
+  const all = db.all<{ artifact_version_id: string; filename: string; storage_uri: string; n: number }>(
+    `SELECT o.artifact_version_id, o.filename, o.storage_uri, (SELECT COUNT(*) FROM citation_decisions c WHERE c.artifact_version_id = o.artifact_version_id) AS n
+       FROM artifact_versions o JOIN artifact_versions a ON a.matter_id = o.matter_id AND a.kind = o.kind AND a.audience = o.audience AND a.lineage = o.lineage
+      WHERE a.artifact_version_id = ? AND a.lineage IS NOT NULL ORDER BY o.version`,
+    [art.artifact_version_id],
+  );
+  const reopenedOf = (id: string): Set<string> => new Set(db.all<{ k: string }>(`SELECT cite_key AS k FROM citation_reopened WHERE artifact_version_id = ?`, [id]).map((r) => r.k));
+  const at = all.findIndex((x) => x.artifact_version_id === art.artifact_version_id);
+  const old = all.slice(0, Math.max(0, at)).map((x, i) => ({ ...x, no: i + 1 })).filter((x) => x.n > 0 || reopenedOf(x.artifact_version_id).size > 0).reverse().slice(0, 3);
+  if (old.length === 0) return none;
+  const reopened = reopenedOf(art.artifact_version_id);
+  const asOf = now.as_of;
+  return carryDecisions(
+    citeStamps(now, String(art.filename), blobs.read(String(art.storage_uri))),
+    own,
+    reopened,
+    old.map((x) => {
+      const bytes = blobs.read(String(x.storage_uri));
+      const rows = db.all<{ cite_key: string; decision: CitationDecision }>(`SELECT cite_key, decision FROM citation_decisions WHERE artifact_version_id = ?`, [x.artifact_version_id]);
+      return { version: x.no, stamps: citeStamps(checkArtifactCitations(lawdb, String(x.filename), bytes, asOf), String(x.filename), bytes), decisions: new Map(rows.map((r) => [r.cite_key, r.decision] as const)), reopened: reopenedOf(x.artifact_version_id) };
+    }),
+  );
 }
 /** 成果文件的引用核验（第 13 批）：适用时点取事项的分析截止日，缺省今天。 */
 export function artifactCitationsFor(db: KernelDb, blobs: BlobStore, lawdb: Lawdb, art: { artifact_version_id: string; matter_id: string; filename: string; storage_uri: string }): ArtifactCitationCheck | null {
@@ -413,7 +453,10 @@ export function artifactCitationsFor(db: KernelDb, blobs: BlobStore, lawdb: Lawd
     const c = checkArtifactCitations(lawdb, String(art.filename), blobs.read(String(art.storage_uri)), asOf, { event_date: m?.event_date ?? null, region: m?.region ?? null }, materialCaseIndex(db, art.matter_id));
     // 律师对每处引用支持性的逐条决定（C-03）：只认本成果版本的
     const decisions = new Map(db.all<{ cite_key: string; decision: CitationDecision }>(`SELECT cite_key, decision FROM citation_decisions WHERE artifact_version_id = ?`, [art.artifact_version_id]).map((r) => [r.cite_key, r.decision] as const));
-    return withDecisions(c, decisions);
+    // 两稿比对报告里的“第X条”是合同自己的条款：不报成“没认出是哪部法规”（V56 界面评审 N13）
+    // 复核意见书是留给律师看的过程文件，里面的“第二十八条”说的是哪部法上下文写着，也不标“？”（V57 产品负责人第四轮）
+    const plain = ["s1b_report", "a1_review_note"].includes(db.get<{ k: string }>(`SELECT kind AS k FROM artifact_versions WHERE artifact_version_id = ?`, [art.artifact_version_id])?.k ?? "");
+    return withSections(withDecisions(plain ? { ...c, unrecognized: 0, unrecognized_refs: [] } : c, decisions, carriedFor(db, blobs, lawdb, art, c, decisions)), String(art.filename), () => blobs.read(String(art.storage_uri)));
   } catch {
     // 出错不放行（复核 B13-U02）：按“系统没有核对”处理，须人工核对勾选
     return uncheckedCitations("error", lawdb.packageVersion, localToday());

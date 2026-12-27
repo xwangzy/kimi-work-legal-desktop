@@ -14,8 +14,8 @@ test("B-6 引用核对一行字", () => {
   assert.match(mixed.text, /1 条条号对不上（超出总条数或已改号）；1 条系统没法核对（法规库没有收录，或款项、适用版本对不上），请自行核对；1 个案号离线没法核对/);
   assert.match(qaCitationLine({ ...base, total: 2, verified: 2, partial: 1 }).text, /其中 1 条只核到条号/);
   const un = qaCitationLine({ ...base, total: 0, unrecognized: 2 });
-  assert.equal(un.tone, "warn");
-  assert.match(un.text, /另有 2 处“第X条”没认出是哪部法/);
+  assert.equal(un.tone, "ok", "没写明是哪部法的条号常是合同自己的条：说一句，不挂橙字（V57 第五轮界面评审必改 1）");
+  assert.match(un.text, /另有 2 处条号没写明出处/);
   assert.equal(qaCitationLine({ ...base, total: 1, outside: 1 }).tone, "warn");
   assert.match(qaCitationLine({ ...base, unchecked: true }).text, /没有核对成功/);
 });

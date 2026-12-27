@@ -63,7 +63,9 @@ test("《计算明细》里不出现工具参数的说法（m05、m08 评分：�
   const text = ledgerWorkbook(params, results).flatMap((sh) => sh.rows.flat()).filter((c) => typeof c === "string").join("\n");
   assert.match(text, /起算：以履行期限届满日计的，自届满次日起算/);
   assert.match(text, /LPR 报价核至 \d{4}-\d{2}-\d{2}，此后期间暂按该日前最后一次公布的报价计算/);
-  assert.match(text, /测算调减参照值尚需：违约造成损失的证据/);
+  // 没给损失数额的不再占三行空格子（V57）：要补哪些证据由工具结果告诉助手，写进文书里讲
+  assert.equal(/损失数额（元）|调减参照值/.test(text), false);
+  assert.ok(results.some((r) => (r.penalty_check?.needs ?? []).some((x) => /损失的证据/.test(x))));
   assert.equal(/给的|这之后|没有收录|。需要：/.test(text), false, text.split("\n").filter((l) => /给的|这之后|没有收录|。需要：/.test(l)).join(" / "));
 });
 
@@ -91,4 +93,13 @@ test("第三轮评分：“覆盖规则”与“代号按原文保留”也报�
   assert.ok(terms.some((t) => /代号按原文保留/.test(t ?? "")), JSON.stringify(terms));
   const ok = checkDeliverable("审查意见书（内部稿）-商铺租赁合同", [{ heading: "一、审查范围", paragraphs: ["适用本所审查规则第 2 条。承租人的保险须覆盖第三者责任。", "本条应覆盖规则变更后的情形。"] }]);
   assert.equal(ok.issues.filter((i) => i.kind === "internal_term").length, 0, JSON.stringify(ok.issues));
+});
+
+test("V56 K 组评分：清单与附表里讲系统怎么处理的话报出来；同形的案情用语、“备位口径”不报", () => {
+  const hits = (t: string) => checkDeliverable("提交前核对清单", [{ heading: "一、核对", paragraphs: [t] }]).issues.filter((i) => i.kind === "internal_term").length;
+  for (const t of ["calc.ledger对比口径已算，见表二。", "工具已算出每日违约金。", "按工具返回的数额填写。", "计息区间 start=2025-12-31。", "助手更正被退回，需手动更正。", "供复核回链使用。", "提纲a1确认稿原写358,000元。"]) assert.ok(hits(t) > 0, t);
+  const plead = checkDeliverable("民事答辩状", [{ heading: "一、事实", paragraphs: ["该项按争点页第9项的决定处理。"] }]).issues.filter((i) => i.kind === "internal_term").length;
+  assert.ok(plead > 0, "递交的文书里不能有界面名称");
+  assert.equal(hits("律师在争点页对第5项选部分承认。"), 0, "核对清单给律师看，写得明白");
+  for (const t of ["备位口径下，违约金为27,900元。", "检验工具已交付。", "该工具已算入固定资产。", "双方对争点无异议。", "双方确认稿为2025年3月1日版本。", "聘请律师的费用由被告承担。"]) assert.equal(hits(t), 0, t);
 });

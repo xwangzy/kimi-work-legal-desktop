@@ -1,13 +1,20 @@
 /**
  * 本所设置与外部连接：政策、范本、写作偏好、法规库、数据库、办公接入、去向与审计。
  */
+import { textsIn } from "../../services/prompt-words.ts";
+import { wentOut } from "../../services/egress-summary.ts";
+import { isQa, qaNames, sentTextsOfRequest, suspectsOfRequest } from "../../egress/sent-texts.ts";
+import { sideTask } from "../../services/short-tasks.ts";
 import { AI_NOTICE_VERSION, AI_SUBPROCESSORS, normalizeRef } from "../../services/ai-authorization.ts";
 import { DomainError, forbidden, notFound, sha256Hex, validation } from "@zr-legal/domain";
 import { HIT_KIND_TEXT, TEMPLATE_CONTRACT_TYPES, findHits, getTemplate, listTemplates, matchClauses, prepareTemplate, removeTemplate, replaceHits, saveTemplate, textHits } from "../../services/firm-templates.ts";
 import { OFFICE_NOTICE_VERSION } from "../../services/office-jobs.ts";
 import { SAMPLE_CARDS, SAMPLE_FILENAME, SAMPLE_TITLE, assertNotSample, sampleContract } from "../../services/sample-matter.ts";
 import { addTime, matterOfSubject, metricsXlsx, setOutside, summarize, taskMetrics } from "../../services/metrics.ts";
-import { createDocx, createStyledDocx, markInternal, markdownToBlocks, renderDocxHtml, renderXlsxHtml } from "@zr-legal/docx-engine";
+import { createDocx, createStyledDocx, createXlsx, markInternal, markdownToBlocks } from "@zr-legal/docx-engine";
+import { describeRequest, titleOf, requestFromToolArgs, sourcesOf, validateResearchRequest } from "@zr-legal/research-contract";
+import { researchCost } from "../../services/interaction-cards.ts";
+import { apiLabel, citeAs, researchSheets, SEARCH_API } from "../../tools/tools/research.ts";
 import { discardDraft, listRuleSets, retireRules, saveRules } from "../../services/review-rules.ts";
 import { docStyleView, houseStyleFor, setDocStyle, setDocTemplate } from "../../services/doc-style.ts";
 import { egressRecordForeign, localEgressSql } from "../../services/egress-origin.ts";
@@ -15,13 +22,15 @@ import { getWritingPrefs, setWritingPrefs } from "../../services/writing-prefs.t
 import { holidaySource } from "../../tools/tools/cn-holidays.ts";
 import { mainCacheTtlOf, runLedger } from "../../services/run-ledger.ts";
 import { needsOf } from "../../services/skill-needs.ts";
-import { nowIso } from "../../db.ts";
+import { nowIso, safeJson } from "../../db.ts";
 import { parseDocument } from "../../services/parser.ts";
 import { readFileSync, statSync } from "node:fs";
+import { lawGetArticle } from "../../tools/tools/law.ts";
+import { repealedInfo } from "../../tools/tools/law-names.ts";
 import { submitRiskCards } from "../../services/review-cards.ts";
 import { triageMatter } from "../../services/material-triage.ts";
 import { writeExportFile } from "../../services/export-file.ts";
-import { DOC_STYLE_SAMPLE, type Handler, audit, requireArtifact, requireMatterAccess, requireRunAccess, safeJson, useOfRecord } from "../model.ts";
+import { DOC_STYLE_SAMPLE, type Handler, audit, requireArtifact, requireMatterAccess, requireRunAccess, useOfRecord } from "../model.ts";
 import type { ApiContext } from "./context.ts";
 
 export const firmHandlers = (cx: ApiContext): Record<string, Handler> => ({
@@ -91,6 +100,7 @@ export const firmHandlers = (cx: ApiContext): Record<string, Handler> => ({
     return { rows, summary: summarize(rows) };
   },
   "metrics.export": (p, id) => {
+    cx.assertNotRevokedForExport("导出用量");
     const bytes = metricsXlsx(taskMetrics(cx.metricsDeps(), id), (runId) => runLedger(cx.db, runId, mainCacheTtlOf(cx.config.env)));
     const saved = p?.save_path ? writeExportFile(String(p.save_path), bytes, cx.config.workspaceDir) : null;
     audit(cx.db, id, "metrics.export", "tenant", id.tenantId, sha256Hex(bytes), cx.keyctx);
@@ -148,6 +158,7 @@ export const firmHandlers = (cx: ApiContext): Record<string, Handler> => ({
       sources: j.sources,
       created_at: j.created_at,
       finished_at: j.finished_at,
+      progress: j.progress,
       error: j.error,
       artifact_id: j.artifact_id,
       run_id: j.run_id,
@@ -163,6 +174,82 @@ export const firmHandlers = (cx: ApiContext): Record<string, Handler> => ({
       problems: j.problems.length,
     }));
     return { configured: true, jobs };
+  },
+  /** 律师自己查（V57 D-692）：不经任务、不经模型，点“查询”就是同意；去向记录、授权核对、出站筛查与任务里发起的同一条路。 */
+  "research.ask": async (p, id) => {
+    const mid = String(p?.matter_id ?? "");
+    cx.requireMatterWriter(cx.db, mid, id);
+    const rj = cx.deps.research?.() ?? null;
+    if (!rj) throw new DomainError("not_found", "这台电脑没有接入专业数据库：需要登录，并由本所开通", 404);
+    const v = validateResearchRequest(requestFromToolArgs(p?.request));
+    if (!v.ok) throw validation(v.message);
+    const job = await rj.start({ tid: id.tenantId, uid: id.userId, mid }, v.request);
+    audit(cx.db, id, "research.asked", "research_job", job.job_id, sha256Hex(JSON.stringify(v.request)), cx.keyctx);
+    return { job_id: job.job_id, status: job.status, summary: job.summary };
+  },
+  /** 发起前的说明：发出哪几个字、查哪几个库、至多花多少（与任务里的确认卡同一口径）；请求不合格时说明怎么改。 */
+  "research.quote": (p, _id) => {
+    const v = validateResearchRequest(requestFromToolArgs(p?.request));
+    if (!v.ok) return { ok: false, message: v.message };
+    return { ok: true, summary: describeRequest(v.request), cost: researchCost(v.request), sources: sourcesOf(v.request) };
+  },
+  /** 一次查询的全部内容（界面展示用）：记录逐条列出，附引用写法。 */
+  "research.get": (p, id) => {
+    const mid = String(p?.matter_id ?? "");
+    requireMatterAccess(cx.db, mid, id);
+    const j = cx.deps.research?.()?.get(mid, String(p?.job_id ?? "")) ?? null;
+    if (!j) throw new DomainError("not_found", "没有这次查询", 404);
+    return {
+      job_id: j.job_id,
+      status: j.status,
+      summary: j.summary,
+      title: titleOf(j.request),
+      request: j.request,
+      created_at: j.created_at,
+      finished_at: j.finished_at,
+      progress: j.progress,
+      error: j.error,
+      run_id: j.run_id,
+      fees: j.fees,
+      problems: j.problems,
+      records: (j.result?.records ?? []).map((r) => ({ id: r.id, source: r.source, api: apiLabel(r.api), kind: r.kind, status: r.status, params: r.params, items: r.items, more: r.more === true, url: r.url, retrieved_at: r.retrieved_at, cite: citeAs(r) })),
+      not_found: j.result?.not_found ?? [],
+      errors: j.result?.errors ?? [],
+    };
+  },
+  /** 我能看的各事项里最近的查询。 */
+  "research.recent": (_p, id) => {
+    const rj = cx.deps.research?.() ?? null;
+    if (!rj) return { configured: false, jobs: [] };
+    const rows = cx.db.all<{ job_id: string; matter_id: string; title: string }>(
+      `SELECT j.job_id, j.matter_id, m.title FROM research_jobs j JOIN matters m ON m.matter_id = j.matter_id
+        JOIN open_matter_members mm ON mm.matter_id = j.matter_id AND mm.user_id = ? AND mm.removed_at IS NULL
+        WHERE j.tenant_id = ? ORDER BY j.created_at DESC LIMIT 30`,
+      [id.userId, id.tenantId],
+    );
+    return {
+      configured: true,
+      jobs: rows.flatMap((r) => {
+        const j = rj.get(r.matter_id, r.job_id);
+        if (!j) return [];
+        const recs = j.result?.records ?? [];
+        return [{ job_id: j.job_id, matter_id: r.matter_id, matter_title: r.title, status: j.status, summary: j.summary, title: titleOf(j.request), created_at: j.created_at, progress: j.progress, error: j.error, by_me: j.run_id === null, found: recs.filter((x) => x.status === "ok" && !SEARCH_API.test(x.api)).length, empty: recs.filter((x) => x.status === "empty").length }];
+      }),
+    };
+  },
+  "research.export": (p, id) => {
+    const mid = String(p?.matter_id ?? "");
+    cx.assertMayTakeOut(mid, "导出查询结果");
+    requireMatterAccess(cx.db, mid, id);
+    const j = cx.deps.research?.()?.get(mid, String(p?.job_id ?? "")) ?? null;
+    if (!j) throw new DomainError("not_found", "没有这次查询", 404);
+    const { sheets } = researchSheets(j);
+    // 文件名写查了什么：几次查询存在一个文件夹里要分得开
+    const title = `${titleOf(j.request).replace(/[\\/:*?"<>|\s]+/g, " ").trim().slice(0, 30) || "数据库"}-查询结果`;
+    const bytes = createXlsx(sheets);
+    const saved = p?.save_path ? writeExportFile(String(p.save_path), bytes, cx.config.workspaceDir) : null;
+    audit(cx.db, id, "research.exported", "research_job", j.job_id, sha256Hex(bytes), cx.keyctx);
+    return { filename: saved?.name ?? `${title}.xlsx`, ...(saved ? { saved: true } : { data_base64: bytes.toString("base64") }) };
   },
   "research.cancel": async (p, id) => {
     const mid = String(p?.matter_id ?? "");
@@ -281,26 +368,13 @@ export const firmHandlers = (cx: ApiContext): Record<string, Handler> => ({
       audit(cx.db, id, "office.saved", "office_job", jobId, sha256Hex(m.bytes), cx.keyctx);
       return { filename: saved?.name ?? f.name, saved: true, size_bytes: m.bytes.byteLength };
     }
-    if (p?.as === "html") {
-      const lower = f.name.toLowerCase();
-      try {
-        if (lower.endsWith(".docx")) return { filename: f.name, kind: "docx", html: renderDocxHtml(f.bytes).html };
-        if (lower.endsWith(".xlsx")) {
-          const r = renderXlsxHtml(f.bytes);
-          return { filename: f.name, kind: "xlsx", html: r.html, summary: { sheets: r.sheets, sheet_names: r.sheetNames } };
-        }
-      } catch (e) {
-        throw new DomainError("unsupported_file", `文件无法预览（${(e as Error).message.slice(0, 80)}），请保存后用 Word 或 Excel 打开`, 422);
-      }
-      throw new DomainError("unsupported_file", "该格式不支持应用内预览", 422);
-    }
     if (f.bytes.byteLength > 25 * 1024 * 1024) throw new DomainError("validation", "文件过大：请保存到本机后打开", 413);
     return { filename: f.name, size_bytes: f.bytes.byteLength, data_base64: f.bytes.toString("base64") };
   },
   // ─── 数据去向（§15.2 egress.records：只读） ───
   "egress.records": (p, id) => {
     // 第 74 批：同事电脑上写的记录（团队共享事项经同步收到）带 foreign 与发起人姓名——只读显示，不要求本机核对
-    const mark = (rs: ReturnType<typeof cx.egress.listRecords>) => rs.map((r) => ({ ...r, ...useOfRecord(r.note), ...(egressRecordForeign(cx.db, r, cx.keyctx.device.deviceId) ? { foreign: true, by_name: cx.foreignByName(r.run_id ?? null) } : {}) }));
+    const mark = (rs: ReturnType<typeof cx.egress.listRecords>) => rs.map((r) => ({ ...r, went_out: wentOut(r), ...useOfRecord(r.note), ...((side) => (side ? { what: side.name } : {}))(sideTask(cx.db, r.run_id ?? "")), ...(egressRecordForeign(cx.db, r, cx.keyctx.device.deviceId) ? { foreign: true, by_name: cx.foreignByName(r.run_id ?? null) } : {}) }));
     if (p?.run_id) {
       requireRunAccess(cx.db, String(p.run_id), id);
       return { records: mark(cx.egress.listRecords({ runId: String(p.run_id) })) };
@@ -311,20 +385,33 @@ export const firmHandlers = (cx: ApiContext): Record<string, Handler> => ({
     }
     throw validation("需要 run_id 或 matter_id");
   },
+  /** 某一次请求发给 AI 的文字（D-529）：换成代号之后、逐字；只有这台电脑发出的才有。 */
+  "egress.text": (p, id) => {
+    const runId = String(p?.run_id ?? "");
+    const side = sideTask(cx.db, runId);
+    if (isQa(runId)) {
+      if (!cx.db.get(`SELECT 1 AS x FROM qa_conversations WHERE conversation_id = ? AND tenant_id = ? AND user_id = ?`, [runId, id.tenantId, id.userId])) throw new DomainError("not_found", "这个问答已经删除，发出的文字一起删了", 404);
+      const r = sentTextsOfRequest(cx.db, runId, String(p?.request_id ?? ""));
+      return { ...r, names: qaNames(cx.db, runId, r.parts) };
+    }
+    if (side) requireMatterAccess(cx.db, side.matter_id, id);
+    else requireRunAccess(cx.db, runId, id);
+    return { ...sentTextsOfRequest(cx.db, runId, String(p?.request_id ?? "")), suspects: suspectsOfRequest(cx.db, runId, String(p?.request_id ?? "")) };
+  },
   /** V55 S1：不挂事项的出站（问答、通用办公）——按账号列，只有本人看得到，只列这台电脑发出的。 */
   "egress.personal": (_p, id) => {
-    const rows = cx.db.all<{ record_id: string; note: string | null; destination_kind: string; destination_host: string; request_id: string | null; chars: number; segments: number; outcome: string; completed: number; created_at: string }>(
-      `SELECT e.record_id, e.destination_kind, e.destination_host, e.request_id, e.chars, e.segments, e.pseudonym_counts, e.note, e.outcome, e.completed, e.created_at FROM egress_records e
+    const rows = cx.db.all<{ record_id: string; run_id: string | null; has_text: number; note: string | null; destination_kind: string; destination_host: string; request_id: string | null; chars: number; segments: number; outcome: string; completed: number; created_at: string }>(
+      `SELECT e.record_id, e.run_id, (e.request_id IS NOT NULL AND EXISTS (SELECT 1 FROM egress_texts t WHERE t.run_id = e.run_id)) AS has_text, e.destination_kind, e.destination_host, e.request_id, e.chars, e.segments, e.pseudonym_counts, e.note, e.outcome, e.completed, e.created_at FROM egress_records e
         WHERE e.tenant_id = ? AND json_valid(e.note) AND json_extract(e.note, '$.by') = ? AND ${localEgressSql("e")} ORDER BY e.created_at DESC LIMIT 200`,
       [id.tenantId, id.userId, cx.keyctx.device.deviceId, cx.keyctx.device.deviceId],
     );
-    return { records: rows.map((r: any) => ({ ...r, pseudonym_counts: JSON.parse(r.pseudonym_counts ?? "{}"), ...useOfRecord(r.note) })) };
+    return { records: rows.map((r) => ({ ...r, has_text: r.has_text === 1, pseudonym_counts: JSON.parse((r as { pseudonym_counts?: string }).pseudonym_counts ?? "{}"), ...useOfRecord(r.note) })) };
   },
   /** 结果不明的出站（复核 S4-21：预写后闸门或内核中断）：待人工对账的清单（本人可见的事项）。 */
   "egress.unresolved": (p, id) => {
-    const rows = cx.db.all<{ record_id: string; matter_id: string; run_id: string | null; destination_kind: string; destination_host: string; note: string | null; created_at: string }>(
-      `SELECT e.record_id, e.matter_id, e.run_id, e.destination_kind, e.destination_host, e.note, e.created_at
-         FROM egress_records e JOIN matters m ON m.matter_id = e.matter_id
+    const rows = cx.db.all<{ record_id: string; matter_id: string; run_id: string | null; destination_kind: string; destination_host: string; note: string | null; created_at: string; matter_title: string }>(
+      `SELECT e.record_id, e.matter_id, e.run_id, e.destination_kind, e.destination_host, e.note, e.created_at, m.title AS matter_title
+         FROM egress_records e JOIN matters m ON m.matter_id = e.matter_id AND m.lifecycle <> 'purged'
         WHERE e.outcome = 'unknown' AND e.tenant_id = ? AND ${localEgressSql("e")} ${p?.matter_id ? "AND e.matter_id = ?" : ""}
         ORDER BY e.created_at DESC LIMIT 200`,
       // 第 74 批：只列这台电脑写的（同事电脑上的结果不明由他在自己电脑上核对）
@@ -373,7 +460,7 @@ export const firmHandlers = (cx: ApiContext): Record<string, Handler> => ({
   /** 方法模板（Kimi Code Skills）：已验签、会在开放任务中提供给 Agent 的方法模板清单。 */
   "skills.list": () => {
     const sk = cx.deps.skills;
-    if (!sk) return { ok: false, reason: "未配置方法模板包", skills: [] };
+    if (!sk) return { ok: false, reason: "未配置技能包", skills: [] };
     if (!sk.ok) return { ok: false, reason: sk.reason, skills: [] };
     return {
       ok: true,
@@ -397,6 +484,7 @@ export const firmHandlers = (cx: ApiContext): Record<string, Handler> => ({
     const matter = requireMatterAccess(cx.db, String(p?.matter_id ?? ""), id);
     cx.requireMatterWriter(cx.db, matter.matter_id, id);
     assertNotSample(cx.db, matter.matter_id, "设审查要点");
+    cx.otherMatters?.save(matter.matter_id, textsIn([p?.title, p?.rules]), id);
     const v = cx.db.tx(() => saveRules(cx.db, { tenantId: matter.tenant_id, matterId: matter.matter_id, userId: id.userId }, { title: p?.title, rules: p?.rules, from_draft: p?.from_draft, base_version: p?.base_version }));
     audit(cx.db, id, "review_rules.saved", "matter", matter.matter_id, sha256Hex(JSON.stringify({ version: v.version, sha256: v.sha256, rules: v.rules.length, from_draft: !!p?.from_draft })), cx.keyctx);
     return { ...listRuleSets(cx.db, matter.matter_id), saved: v };
@@ -623,11 +711,23 @@ export const firmHandlers = (cx: ApiContext): Record<string, Handler> => ({
       ...st,
       coverage: { level, laws: st.laws_count, articles: st.articles_count },
       holidays,
-      display: `${scope} · 法规库最后更新 ${st.built_at.slice(0, 10)}${collected} · 签名有效 · ${holidays.text}`,
+      display: `${scope} · 法规库最后更新 ${new Date(Date.parse(st.built_at) + 8 * 3_600_000).toISOString().slice(0, 10)}${collected} · 签名有效 · ${holidays.text}`,
     };
+  },
+  /** 查法条原文（V56）：直接从本机法规库取，不用 AI、不联网。 */
+  "lawdb.article": (p, _id) => {
+    const law = String(p?.law ?? "");
+    const r = lawGetArticle(cx.lawdb, { law, article: p?.article, ...(typeof p?.as_of === "string" ? { as_of: p.as_of } : {}) });
+    if (r.found) return r;
+    // 没取到：已废止的说清楚被什么取代；名称写得不准的给出库里相近的几部（V56）
+    const repealed = repealedInfo(law);
+    const key = law.replace(/[《》\s]/g, "").replace(/^中华人民共和国/, "");
+    const near = r.reason === "law_not_in_lawdb" && !repealed && key.length >= 2 ? [...new Set(cx.lawdb.searchLaws(key).map((x) => x.law_name))].slice(0, 3) : [];
+    return { ...r, ...(repealed ? { repealed } : {}), ...(near.length > 0 ? { near } : {}) };
   },
   // ─── IM 绑定（§11.2：发送人↔成员；绑定操作只在本机/控制台） ───
   "im.bind": (p, id) => {
+    cx.requireFirmAdmin(id);
     const platform = String(p?.platform ?? "");
     const imUserId = String(p?.im_user_id ?? "");
     const memberId = String(p?.member_id ?? "");
@@ -646,6 +746,7 @@ export const firmHandlers = (cx: ApiContext): Record<string, Handler> => ({
     return { bindings };
   },
   "im.unbind": (p, id) => {
+    cx.requireFirmAdmin(id);
     const platform = String(p?.platform ?? "");
     const imUserId = String(p?.im_user_id ?? "");
     cx.db.run(`DELETE FROM im_bindings WHERE tenant_id = ? AND platform = ? AND im_user_id = ?`, [id.tenantId, platform, imUserId]);

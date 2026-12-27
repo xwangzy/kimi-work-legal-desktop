@@ -65,7 +65,6 @@ const PARTY: Readonly<Record<string, Def>> = {
   rep: { label: "法定代表人", kind: "text", need: "expect" },
 };
 const MONEY: Readonly<Record<string, Def>> = { label: { label: "款项", kind: "text", need: "must" }, amount: { label: "金额", kind: "money", need: "must" } };
-export const SCALAR_KEYS: readonly string[] = Object.keys(SCALARS);
 /** 这几项律师填的是同一件事，可以一次填到还空着的各份 */
 export const FILL_EMPTY_KEYS: ReadonlySet<string> = new Set(["court", "paid"]);
 

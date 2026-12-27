@@ -13,21 +13,22 @@ test("模型请求：令牌化后仍像姓名的原文按不同的值计数；�
     {
       model: "kimi",
       messages: [
-        { role: "user", content: "陈建国与李华共同签署了补充协议；尚文琳和汪英波在餐厅见面。" },
+        { role: "user", content: "陈建国与李华共同签署了补充协议；尚文琳和汪英波在餐厅见面；据告王如实称不知情，据告李学问称已付清。" },
         { role: "assistant", content: [{ type: "text", text: "已知陈建国与李华的关系。" }] },
         { role: "user", content: "赵敏，女，汉族。" },
       ],
     },
     tz,
   );
-  // 赵敏的表头写法已被规则识别直接替换，不再计入；尚文琳、汪英波为中档
+  // 赵敏的表头写法已被规则识别直接替换，不再计入；尚文琳、汪英波由名字本身认出、直接替换（V56）；王如实、李学问与普通词同形，为中档
   // 第 75 批（V49，S-7）：“陈建国与李华共同签署”里的李华由“与 + 姓名 + 共同行为”规则直接替换（原先以真名发出、只计一个疑似）
   assert.deepEqual(r.suspects, { high: 0, medium: 2 });
-  assert.deepEqual(r.suspectValues.map((x) => x.value).sort(), ["尚文琳", "汪英波"].sort());
+  assert.deepEqual(r.suspectValues.map((x) => x.value).sort(), ["李学问", "王如实"].sort());
   const sent = JSON.stringify(r.body);
   assert.equal(sent.includes("陈建国"), false, "词典里的当事人已替换");
   assert.equal(sent.includes("李华"), false, "与词典当事人一起签署的李华已替换");
   assert.equal(sent.includes("赵敏"), false, "表头写法已替换");
+  assert.equal(/尚文琳|汪英波/.test(sent), false, "餐厅见面的两人已替换");
   const clean = processChatPayload({ model: "kimi", messages: [{ role: "user", content: "请审查第七条保密义务。" }] }, tz);
   assert.deepEqual(clean.suspects, { high: 0, medium: 0 });
   assert.deepEqual(clean.suspectValues, []);

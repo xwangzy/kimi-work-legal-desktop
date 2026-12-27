@@ -3,7 +3,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LOGOUT_CONFIRM, LOGOUT_HINT, checkPassword, codeLengthOk, dayLabel, deviceLine, deviceOrdinal, emailLooksValid, loginRequiredText, nameLooksValid, needsLogin, passwordHints, resetNextText, roleLabel, sessionLine, waitApprovalLead } from "../src/lib/account.ts";
@@ -155,7 +156,7 @@ function files(dir: string): string[] {
 test("源码门禁：Kimi 账号绑定已撤（组件、方法、样式）；渲染层不出现“旧版点数”“旧版计量”“积分”；旧审计“加量”", () => {
   for (const f of files(SRC)) {
     const t = readFileSync(f, "utf8");
-    assert.doesNotMatch(t, /KimiAccountRow|kimi_status|kimi_start|kimi_poll|kimi_unbind|kimiAccountLabel|\.kimi-/, f);
+    assert.doesNotMatch(t, /KimiAccountRow|kimi_status|kimi_start|kimi_poll|kimi_unbind|kimiAccountLabel|\.kimi-(?!box|ico\b)/, f);
     assert.doesNotMatch(t, /旧版点数|旧版计量|积分/, f);
   }
   assert.equal(auditActionLabel("quota.grant"), "加量");

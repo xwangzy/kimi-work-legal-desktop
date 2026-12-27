@@ -3,7 +3,7 @@
  *
  * 宿主（KapRuntime + 事项引擎 + W 执行域工厂）在本进程内运行；模型是 Unix 套接字上的假 OpenAI 兼容服务。
  * 覆盖：Bash 端到端（标准库 Python 数据任务）；单一路径命名空间（Bash ⇄ Read/Write/Grep 同一路径）；系统提示中的受限 bash 说明；
- * cwd 越界与超时档位的策略拒绝；前台超时转后台；后台命令完成通知续接（复核 B13-C03）；运行取消传播到执行域；执行域起不来时失败关闭。
+ * cwd 越界与超时档位的策略拒绝；前台超时转后台；后台命令完成通知续接（复核 B13-C03）；TaskOutput 等待；运行取消、到时限传播到执行域；执行域起不来时失败关闭。
  */
 import { test, before, after, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -36,7 +36,7 @@ const POLICY = {
   basisComplete: true,
   fetchAllowlist: [] as string[],
   allowedPreauthorizations: [] as never[],
-  budget: { maxToolCalls: 200, maxSubagents: 4 },
+  budget: { maxToolCalls: 200 },
   maxMode: "auto" as const,
   purpose: "legal_analysis",
 };
@@ -195,8 +195,13 @@ describe("P2：Bash 经 DI 进入 W-core", () => {
     // 主回合结束后运行等待后台任务（settle）：此时取消
     const deadline = Date.now() + 30_000;
     for (;;) {
-      const tasks = (await engine.kap.tasks(r.session_id)).items as { status?: string }[];
-      if (tasks.some((t) => t.status === "running")) break;
+      const { tasks } = await engine.kap.state(r.session_id);
+      const running = tasks.find((t) => t.status === "running");
+      if (running) {
+        // 上游 2.11.0 起后台命令不再缺省 10 分钟：我们的配置写着，没给 timeout 的仍是 10 分钟
+        assert.equal((running as { timeoutMs?: number }).timeoutMs, 600_000);
+        break;
+      }
       if (Date.now() > deadline) throw new Error("后台任务未出现");
       await new Promise((x) => setTimeout(x, 100));
     }
@@ -204,7 +209,7 @@ describe("P2：Bash 经 DI 进入 W-core", () => {
     await runtime.cancel(r.run_id, { reason: "律师取消", expected_state_version: ev.state_version }, DESKTOP);
     const t0 = Date.now();
     for (;;) {
-      const tasks = (await engine.kap.tasks(r.session_id)).items as { status?: string }[];
+      const { tasks } = await engine.kap.state(r.session_id);
       if (!tasks.some((t) => t.status === "running")) break;
       if (Date.now() - t0 > 10_000) throw new Error(`后台任务未被终止：${JSON.stringify(tasks)}`);
       await new Promise((x) => setTimeout(x, 100));
@@ -214,9 +219,52 @@ describe("P2：Bash 经 DI 进入 W-core", () => {
     assert.equal(existsSync(join(engine.workDir, "迟到.txt")), false);
     assert.equal(existsSync(join(engine.workDir, "中间.txt")), false, "被终止的命令的内存层改动不提交");
   });
+
+  test("TaskOutput 等后台任务（上游 2.11.0，代替 WaitFor）：等到做完，这一步的结果里就有输出", { timeout: 120_000 }, async () => {
+    const mid = "m_bash_wait";
+    const engine = await runtime.matterEngine(mid);
+    const M = "P2WAIT";
+    model.setScript(sequence(M, [["Bash", { command: "sleep 1; echo 算完了; echo 结果 > 结果.txt", run_in_background: true, description: "算一下" }], ["TaskOutput", { timeout: 60 }]]));
+    const r = await runtime.startRun({ matter_id: mid, goal: `${M} 等结果`, mode: "auto", plan_first: false }, DESKTOP);
+    const done = await waitStatus(runtime, r.run_id, (s) => TERMINAL.includes(s), 60_000);
+    assert.equal(done.status, "succeeded", JSON.stringify(done.events.map((e) => e.type)));
+    const last = [...model.requests].reverse().find((q) => firstUser(q.body).includes(M))!.body;
+    assert.match(toolText(last, `${M}_1`), /completed[\s\S]*算完了/);
+    assert.equal(readFileSync(join(engine.workDir, "结果.txt"), "utf8"), "结果\n");
+  });
+
+  test("TaskOutput 一次最多等 25 分钟：律师取消、工作时限到了，等待立刻结束，后台命令同时停掉、改动不落盘，不再有模型请求", { timeout: 120_000 }, async () => {
+    for (const how of ["cancel", "deadline"] as const) {
+      const mid = `m_bash_wait_${how}`;
+      const engine = await runtime.matterEngine(mid);
+      const M = `P2WAIT-${how}`;
+      model.setScript(sequence(M, [["Bash", { command: "sleep 30; echo 不应写入 > 迟到.txt", run_in_background: true, description: "长任务" }], ["TaskOutput", { timeout: 1500 }]]));
+      const r = await runtime.startRun({ matter_id: mid, goal: `${M} 等很久`, mode: "auto", plan_first: false, ...(how === "deadline" ? { time_limit_ms: 2_500 } : {}) }, DESKTOP);
+      const deadline = Date.now() + 30_000;
+      while (!runtime.events(r.run_id, 0, DESKTOP).events.some((e) => e.type === "run.tool_started" && e.payload.tool === "TaskOutput")) {
+        if (Date.now() > deadline) throw new Error("没有开始等待");
+        await new Promise((x) => setTimeout(x, 30));
+      }
+      const seen = model.requests.length;
+      if (how === "cancel") await runtime.cancel(r.run_id, { reason: "律师取消", expected_state_version: runtime.events(r.run_id, 0, DESKTOP).state_version }, DESKTOP);
+      const done = await waitStatus(runtime, r.run_id, (s) => TERMINAL.includes(s), 10_000);
+      assert.equal(done.status, how === "cancel" ? "cancelled" : "failed");
+      if (how === "deadline") assert.equal(done.events.find((e) => e.type === "run.failed")!.payload.reason, "run_deadline_exceeded");
+      const t0 = Date.now();
+      for (;;) {
+        const st = await engine.kap.state(r.session_id);
+        if (!st.busy && !st.tasks.some((t) => t.status === "running")) break;
+        if (Date.now() - t0 > 8_000) throw new Error(`没有停干净：${JSON.stringify(st)}`);
+        await new Promise((x) => setTimeout(x, 50));
+      }
+      await new Promise((x) => setTimeout(x, 500));
+      assert.equal(existsSync(join(engine.workDir, "迟到.txt")), false);
+      assert.equal(model.requests.length, seen, "停下之后没有新的模型请求");
+    }
+  });
 });
 
-describe("P2：后台命令完成通知续接（复核 B13-C03；Kimi Code 2.2.0 WaitFor）", () => {
+describe("P2：后台命令完成通知续接（复核 B13-C03）", () => {
   /** 主回合派出后台命令即结束；后台命令完成后引擎以 <notification type="task.completed"> 开新回合。 */
   const notifyScript = (M: string) => (body: any): FakeStep => {
     if (!firstUser(body).includes(M)) return { text: "（无关请求）" };
@@ -254,10 +302,9 @@ describe("P2：后台命令完成通知续接（复核 B13-C03；Kimi Code 2.2.0
   });
 
   test("通知回合还没开时不落定（合并后全量在负载下复现的竞态）：后台任务在回合结束后完成就等通知回合，最多 15 秒；回合中完成的只留 1 秒余量", () => {
-    const iso = (ms: number) => new Date(ms).toISOString();
     const T0 = 1_000_000; // 回合开始
     const T1 = T0 + 500; // 回合结束
-    const done = (endedAt: number, extra: Record<string, unknown> = {}) => ({ status: "completed", run_in_background: true, completed_at: iso(endedAt), ...extra });
+    const done = (endedAt: number, extra: { status?: "failed" | "killed"; detached?: boolean } = {}) => ({ status: "completed" as const, detached: true, endedAt, ...extra });
     // 回合结束之后才完成：通知回合必然要来——在上限之内都要等
     assert.equal(backgroundNoticeDue([done(T1 + 2_000)], T0, T1, T1 + 2_100), true);
     assert.equal(backgroundNoticeDue([done(T1 + 2_000)], T0, T1, T1 + 2_000 + 14_000), true);
@@ -268,15 +315,15 @@ describe("P2：后台命令完成通知续接（复核 B13-C03；Kimi Code 2.2.0
     assert.equal(backgroundNoticeDue([done(T0 + 100)], T0, T1, T1 + 1_001), false);
     // 不等：上一个回合之前就完成的、还在跑的（另有判断）、前台命令、被取消的
     assert.equal(backgroundNoticeDue([done(T0 - 1)], T0, T1, T1 + 10), false);
-    assert.equal(backgroundNoticeDue([{ status: "running", run_in_background: true }], T0, T1, T1 + 10), false);
-    assert.equal(backgroundNoticeDue([done(T1 + 2_000, { run_in_background: false })], T0, T1, T1 + 2_100), false);
-    assert.equal(backgroundNoticeDue([done(T1 + 2_000, { status: "cancelled" })], T0, T1, T1 + 2_100), false);
+    assert.equal(backgroundNoticeDue([{ status: "running", detached: true, endedAt: null }], T0, T1, T1 + 10), false);
+    assert.equal(backgroundNoticeDue([done(T1 + 2_000, { detached: false })], T0, T1, T1 + 2_100), false);
+    assert.equal(backgroundNoticeDue([done(T1 + 2_000, { status: "killed" })], T0, T1, T1 + 2_100), false);
     assert.equal(backgroundNoticeDue([], T0, T1, T1 + 10), false);
   });
 
   test("等后台命令的时间计入工作时限：时限短于后台命令时，在等待期间按超时失败收尾、中止会话，不等通知回合", { timeout: 120_000 }, async () => {
     const mid = "m_bash_notify_late";
-    await runtime.matterEngine(mid);
+    const engine = await runtime.matterEngine(mid);
     const M = "P2NOTIFYLATE";
     model.setScript(notifyScript(M));
     const t0 = Date.now();
@@ -287,6 +334,8 @@ describe("P2：后台命令完成通知续接（复核 B13-C03；Kimi Code 2.2.0
     assert.ok(Date.now() - t0 < 2_000 + 1_500, "在后台命令（2 秒）完成之前就按超时收尾");
     await new Promise((x) => setTimeout(x, 2_500));
     assert.ok(!model.requests.some((q) => firstUser(q.body).includes(M) && JSON.stringify(q.body.messages).includes("task.completed")), "运行已终止：不再为通知开新回合");
+    assert.ok(!(await engine.kap.state(r.session_id)).tasks.some((t) => t.status === "running"), "后台命令随运行一起停掉");
+    assert.equal(existsSync(join(engine.workDir, "通知.txt")), false, "停掉的后台命令改动不落盘");
   });
 });
 

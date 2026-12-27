@@ -13,6 +13,7 @@ import { acceptedOf, importBytes, liveTaskIdentity, makeKernel, type TestKernel 
 import { mintTaskToken } from "../src/identity.ts";
 import { findTool, legalToolLockProblems } from "../src/tools/registry.ts";
 import { methodPromptLine, primaryDeliverableMissing } from "../src/executor/executor.ts";
+import { insideTalkIn, plainComment } from "../src/tools/tools/revise.ts";
 
 const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
@@ -177,6 +178,33 @@ test("锚点不成立：整体不写、逐条给出改法；段后插入新条�
   }
 });
 
+test("批注对方也会看到（V57 律师评审）：写了底线、退让、客户还没定的不写入，只换 comment 就能补交；“问题 N”编号去掉", { timeout: 120_000 }, async () => {
+  for (const t of ["60% 超出委托确定的 30% 底线，改为 30%", "对方不接受的可退让到 45 日", "金额待客户确认", "原条款对我方不利", "客户最多接受 40%", "客户授权的比例上限为 30%"]) assert.equal(insideTalkIn([{ comment: t }]).length, 1, t);
+  for (const t of ["原条款没有写验收标准，补上后双方都好执行", "买受人已付 75% 以上的不得取回，依民法典第六百四十二条", "经双方确认的验收单为准", "与第 6.1 款一致", "最多整改两次，避免反复", "由双方协商确定交货批次"]) assert.deepEqual(insideTalkIn([{ comment: t }]), [], t);
+  assert.equal(plainComment("问题 3（到货款）：付款与验收挂钩"), "到货款：付款与验收挂钩");
+  assert.equal(plainComment("付款与验收挂钩"), "付款与验收挂钩");
+
+  const { matter } = await tk.inv("matters.create", { title: "批注口径", stance: "委托方", consent_status: "agreed", key_dates: { analysis_as_of: "2026-10-28" } });
+  const doc = await importBytes(tk.inv, matter.matter_id, "技术服务合同.docx", contractDocx(), DOCX_MIME);
+  const a = await agentFor(matter.matter_id, "revise-comment");
+  try {
+    const patch = { anchor: "提交乙方所在地有管辖权的人民法院诉讼解决", proposed_text: "提交甲方住所地有管辖权的人民法院诉讼解决" };
+    const bad = await a.call("docx.revise", { document_version_id: doc.document_version_id, patches: [{ anchor: "三日内完成验收", proposed_text: "十日内完成验收", comment: "三日不够检验" }, { ...patch, comment: "委托方的底线是甲方所在地" }] });
+    assert.equal(bad.status, "not_applied");
+    assert.equal(bad.reason, "comment_inside_talk");
+    assert.deepEqual(bad.conflicts.map((c: any) => c.index), [2]);
+    assert.equal(tk.kernel.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM artifact_versions WHERE run_id = ?`, [a.live.rid])!.n, 0);
+    const ok = await a.call("docx.revise", { document_version_id: doc.document_version_id, amend: { replace: [{ index: 2, patch: { ...patch, comment: "问题 2（争议解决）：甲方为履行地一方，便于查明事实" } }] } });
+    assert.equal(ok.status, "applied", JSON.stringify(ok));
+    const row = tk.kernel.db.get<{ storage_uri: string }>(`SELECT storage_uri FROM artifact_versions WHERE artifact_version_id = ?`, [ok.revision.artifact_version_id])!;
+    const comments = readZipEntries(tk.kernel.blobs.read(row.storage_uri)).get("word/comments.xml")!.toString("utf8");
+    assert.match(comments, /争议解决：甲方为履行地一方/);
+    assert.doesNotMatch(comments, /底线|问题 2/);
+  } finally {
+    await a.close();
+  }
+});
+
 test("非 Word 材料：返回 not_docx 与改用说明，不写成果", { timeout: 60_000 }, async () => {
   const { matter } = await tk.inv("matters.create", { title: "文本材料", stance: "委托方", consent_status: "agreed", key_dates: { analysis_as_of: "2026-10-28" } });
   const doc = await importBytes(tk.inv, matter.matter_id, "合同.txt", Buffer.from("3.2 甲方应一次性支付全部费用。"), "text/plain");
@@ -287,6 +315,7 @@ test("待补占位：复核页列出个数，签发须勾选“已知悉”；�
   assert.equal(placeholdersOf("【附件一】【注】正文").total, 0, "不带“待”字的方括号不算");
   const { matter } = await tk.inv("matters.create", { title: "占位签发", stance: "原告", consent_status: "agreed", key_dates: { analysis_as_of: "2026-10-28" } });
   const live = liveTaskIdentity(tk, matter.matter_id, "ph");
+  tk.kernel.db.run(`UPDATE runs SET status = 'succeeded' WHERE run_id = ?`, [live.rid]); // 任务没跑完时签发要等复核
   const { randomUUID } = await import("node:crypto");
   const put = (paras: string[]) => {
     const bytes = createStyledDocx([{ kind: "title", text: "民事起诉状" }, ...paras.map(p)], undefined, null, {});
@@ -312,30 +341,6 @@ test("待补占位：复核页列出个数，签发须勾选“已知悉”；�
   const b = put(["原告：甲公司。住所：上海市。"]);
   assert.equal((await tk.inv("review.completeness", { artifact_version_id: b.id })).placeholders.total, 0);
   await tk.inv("review.approve", { artifact_version_id: b.id, decision: "approved", expected_sha256: b.sha256, checklist: {} });
-});
-
-test("复核页“你来核对”的条目不写工具名（第 28 批，工作准则第 10 条）", async () => {
-  const { lawyerWords } = await import("../src/skills-bundle.ts");
-  assert.equal(lawyerWords("期限届满日由 calc.deadline 算出并附过程"), "期限届满日由期限计算工具算出并附过程");
-  assert.equal(lawyerWords("所有依据都经过 citations.verify；intercepted / unverified_offline 的没有出现在确定性表述中"), "所有依据都经过引用核验；核对未通过或离线未核实的没有出现在确定性表述中");
-  assert.equal(lawyerWords("`materials.list` 中的每一份材料都在目录中"), "材料目录中的每一份材料都在目录中");
-  // 全部方法的自检条目：抽取后不再含工具名
-  const { readdirSync, readFileSync } = await import("node:fs");
-  const root = new URL("../../../content/skills/", import.meta.url);
-  const tool = /\b(calc|citations|materials|docx|xlsx|facts|riskcards|outline|law|table|rules)\.[a-z_]+\b/;
-  for (const id of readdirSync(root)) {
-    let text = "";
-    try {
-      text = readFileSync(new URL(`${id}/SKILL.md`, root), "utf8");
-    } catch {
-      continue;
-    }
-    const sec = /## \d+\. 质量自检\n([\s\S]*?)\n## /.exec(text)?.[1] ?? "";
-    for (const line of sec.split("\n")) {
-      const m = /^\s*-\s*\[[ xX]\]\s*(.+)$/.exec(line);
-      if (m) assert.doesNotMatch(lawyerWords(m[1]!), tool, `${id}：${m[1]!.slice(0, 60)}`);
-    }
-  }
 });
 
 test("任务失败给律师看的话（第 28 批模型不可用演练）：通道不可达写“AI 服务暂时连不上”，不露内部原因码", async () => {
@@ -525,30 +530,6 @@ test("自动编号的段落：新文字开头抄进去的编号去掉；删条�
   }
 });
 
-test("导出 PDF 的打印页（第 29 批）：与“下载 Word”同一份文件、真名已还原；修订稿拒绝、其他 Word 可以且带内部稿标识", { timeout: 120_000 }, async () => {
-  const { matter } = await tk.inv("matters.create", { title: "导出 PDF", stance: "委托方", consent_status: "agreed", key_dates: { analysis_as_of: "2026-10-28" } });
-  await tk.inv("matters.parties.upsert", { matter_id: matter.matter_id, name: "王建国", kind: "person" });
-  const doc = await importBytes(tk.inv, matter.matter_id, "技术服务合同（乙方提供稿）.docx", contractDocx(), DOCX_MIME);
-  const a = await agentFor(matter.matter_id, "print");
-  try {
-    const out = await a.call("docx.revise", { document_version_id: doc.document_version_id, patches: [{ anchor: "乙方所在地", proposed_text: "甲方住所地" }, { anchor: "乙方项目联系人", proposed_text: "乙方的项目联系人" }] });
-    assert.equal(out.status, "applied", JSON.stringify(out));
-    // 修订稿拒绝；可打印的 Word 用修改对照表核对（同一条导出路径），每页带内部稿标识
-    const r = await tk.inv("artifacts.print_html", { artifact_version_id: out.comparison.artifact_version_id });
-    assert.match(r.filename, /（修改对照表）\.pdf$/);
-    assert.match(r.html, /AI 辅助 · 内部稿/);
-    assert.match(r.html, /<!doctype html>/);
-    assert.ok(r.html.includes("王建国"), "打印页是还原真名后的文件（与下载 Word 同一份）");
-    assert.ok(r.html.includes("甲方住所地有管辖权"), "对照表的文字");
-    assert.equal(/〔自然人·/.test(r.html), false, "不残留代号");
-    await assert.rejects(() => tk.inv("artifacts.print_html", { artifact_version_id: out.revision.artifact_version_id }), /清洁稿/, "修订稿不直接导出 PDF");
-    const audit = tk.kernel.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM audit_events WHERE action = 'artifact.print_pdf'`);
-    assert.ok((audit?.n ?? 0) >= 1, "导出留痕");
-  } finally {
-    await a.close();
-  }
-});
-
 test("场景卡指定主交付物（第 29 批）：须是方法列出的交付物，写进任务快照；不认识的在发起时拒绝", async () => {
   const { skillSnapshot } = await import("../src/skills-bundle.ts");
   const bundle = { ok: true as const, dir: "", contentSha256: "x", skills: [{ id: "due-diligence", version: "1.2.0", tier: "beta", lines: [], title: "尽调", description: "", tools_required: [], primary_output: "尽调清单.xlsx", outputs: ["尽调清单.xlsx", "尽调报告（内部稿）.docx"] }] };
@@ -560,7 +541,7 @@ test("场景卡指定主交付物（第 29 批）：须是方法列出的交付�
   const est = await tk.inv("runs.estimate", { matter_id: matter.matter_id, scenario: "a1.agent_task", document_version_ids: [] });
   await assert.rejects(
     () => tk.inv("runs.start", { matter_id: matter.matter_id, estimate_id: est.estimate_id, idempotency_key: `dd-bad-${Date.now()}`, goal: "尽调", skill: "due-diligence", primary_output: "不存在的报告.docx", plan_first: true }),
-    /主交付物须是这个方法列出的交付物之一/,
+    /主交付物须是这个技能列出的交付物之一/,
   );
   assert.equal(tk.kernel.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM runs WHERE matter_id = ?`, [matter.matter_id])!.n, 0, "没有创建任务");
 });

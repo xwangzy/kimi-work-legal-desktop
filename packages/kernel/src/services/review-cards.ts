@@ -7,8 +7,8 @@
  * - 提交（Agent，经法律工具 riskcards.submit / facts.submit）：文字为事项令牌形态（Agent 只见代号）；锚点（引用的合同原文）在
  *   该文档的令牌化视图里定位——定位到 1 处 = located、多处 = ambiguous、找不到 = not_found（如实保留，律师可见）；
  *   法律依据按离线法规库逐条核验（来源与版本），核验结论随卡保存；
- * - 决定（律师，在审查工作台）：接受 / 修改后接受（改写的文本为原文）/ 不采纳 / 撤回决定；事实行：确认 / 不采纳；
- * - 修订稿：只把“接受”与“修改后接受”的卡交给结构化补丁引擎（structured-patch.ts）在原件副本上写原生修订——
+ * - 决定（律师，在审查工作台）：接受 / 改后接受（改写的文本为原文）/ 拒绝 / 撤回决定；事实行：确认 / 驳回；
+ * - 修订稿：只把“接受”与“改后接受”的卡交给结构化补丁引擎（structured-patch.ts）在原件副本上写原生修订——
  *   任一条不能定位即整体返回预览并逐卡说明原因，律师可选择跳过这些卡后再生成（不做模糊替换、不写半个文件）。
  */
 import { ruleNoOf, runRulesSnapshot, type ReviewRule, type RulesSnapshot } from "./review-rules.ts";
@@ -200,7 +200,7 @@ function runSeqBase(db: KernelDb, table: "risk_cards" | "matter_facts", matterId
 
 /**
  * 没有标性质的卡（Agent 没给、或第 15 批之前的卡）按类别与严重程度推定——只在读出时推定、标 nature_inferred，库里不存推定值（复核 RB16B-03）。
- * 没有建议文本的提示性卡（只提示、不建议改动）不推定为“必须修改”（复核 RB16B-04）。
+ * 没有建议文本的提示性卡（只提示、不建议改动）不推定为“必须改”（复核 RB16B-04）。
  */
 export function defaultNature(category: string, severity: string, hasSuggestion = true): "must" | "should" | "negotiable" {
   if (category === "commercial") return "negotiable";
@@ -387,7 +387,7 @@ export function submitRiskCards(deps: ReviewDeps, scope: ToolScope, input: { doc
       const loc = found.status === "located" && canonical.includes("\n") ? { ...found, status: "cross_paragraph" as const } : found;
       const storedAnchor = loc.status === "located" || loc.status === "cross_paragraph" ? canonical : anchor;
       const suggestion = typeof c?.suggestion === "string" ? c.suggestion.slice(0, RISK_CARD_LIMITS.field) : null;
-      // 跨任务去重（复核 C-B05）：同一合同上锚点、问题与建议都相同、且仍有效（未被不采纳）的卡不再新增，回报已有的卡
+      // 跨任务去重（复核 C-B05）：同一合同上锚点、问题与建议都相同、且仍有效（未被拒绝）的卡不再新增，回报已有的卡
       const dup = docId && !old
         ? deps.db.get<{ card_id: string; seq: number; anchor_status: string }>(
             `SELECT card_id, seq, anchor_status FROM risk_cards WHERE matter_id = ? AND document_version_id = ? AND anchor_text = ? AND issue = ? AND COALESCE(suggestion, '') = ? AND status <> 'rejected' LIMIT 1`,
@@ -483,6 +483,9 @@ export function submitRiskCards(deps: ReviewDeps, scope: ToolScope, input: { doc
   const maybeFalse = out.filter((x) => x.searched_found?.length).length;
   if (maybeFalse > 0) notes.push(`${maybeFalse} 张缺失卡列的说法在材料里其实找得到（见各卡 searched_found）：请复核是否误报，确属误报的不要提交；工作台会把这些卡标为“可能误报”`);
   if (relatedMissing > 0) notes.push(`${relatedMissing} 处引用的另一份文件原文在那份文件里找不到：请改为逐字摘录，否则律师只能手工对照`);
+  // V56 真实评分（m38）：转委托无须我方同意，正文引了“未经同意不得转委托”，卡却标成可谈判——客户会拿法定底线去换别的条件
+  const traded = cards.map((c: any, i) => ({ c, no: out[i]?.seq })).filter((x) => x.no && x.c?.rule_source === "law" && x.c?.nature === "negotiable").map((x) => x.no);
+  if (traded.length > 0) notes.push(`第 ${traded.join("、")} 张：依据来源写的是法律强制，级别却是“可以让”。条款违反强制性规定（“不得……”“应当……”）的改成 must，不能拿去交换；只是有法条可引、可以约定的商业条件，把 rule_source 改成 general。用 replaces 写上编号重新提交这几张`);
   if (cross > 0) notes.push(`${cross} 张卡的引文跨了段落：修订按段落写入，请把这些卡按段落拆开重新提交（每张卡的引文只取一段之内）`);
   return {
     submitted: out.length,
@@ -521,7 +524,7 @@ export interface RiskCardRow {
   fallback: string | null;
   /** 底线（Astra M-1）。 */
   bottom_line: string | null;
-  /** must 必须修改 / should 建议修改 / negotiable 可谈判（没标的按类别推定，见 nature_inferred）。 */
+  /** 分级（V57 D-705：给律师和客户看的只有这一套）：must 必须改 / should 尽量争 / negotiable 可以让（没标的按类别推定，见 nature_inferred）。 */
   nature: "must" | "should" | "negotiable";
   /** 性质是推定的（Agent 没给、律师也没改过）。 */
   nature_inferred: boolean;
@@ -748,7 +751,7 @@ export function decideRiskCard(db: KernelDb, matterId: string, userId: string, i
   const status = decision === "accept" ? "accepted" : decision === "modify" ? "modified" : decision === "reject" ? "rejected" : decision === "reset" ? "proposed" : null;
   if (!status) throw new DomainError("validation", "decision 须为 accept / modify / reject / reset", 422);
   const finalText = status === "modified" ? str(input.final_text, RISK_CARD_LIMITS.field) : null;
-  if (status === "modified" && !finalText) throw new DomainError("validation", "修改后接受需要填写修改后的条款文本", 422);
+  if (status === "modified" && !finalText) throw new DomainError("validation", "改后接受需要填写修改后的条款文本", 422);
   // 谈判梯度选用（C-05）：接受时可选“可退让”一级写进修订稿；底线只展示、不能选（评审 C1 §2.2 第 4 条）
   const level = input.level === undefined || input.level === null || input.level === "" ? "suggestion" : String(input.level);
   if (level !== "suggestion" && level !== "fallback") throw new DomainError("validation", "level 须为 suggestion（首选）或 fallback（可退让）；底线只供参考，不写进修订稿", 422);
@@ -778,12 +781,12 @@ export function setRiskCardNature(db: KernelDb, matterId: string, input: { card_
   return cardOut(db.get<any>(`SELECT * FROM risk_cards WHERE card_id = ?`, [id]));
 }
 
-/** 接受时写进修订稿的文本（令牌形态）：选了可退让就用可退让，否则首选（C-05）。修改后接受的用律师改写的文本，不经此函数。 */
+/** 接受时写进修订稿的文本（令牌形态）：选了可退让就用可退让，否则首选（C-05）。改后接受的用律师改写的文本，不经此函数。 */
 export function acceptedText(c: Pick<RiskCardRow, "suggestion"> & Partial<Pick<RiskCardRow, "fallback" | "chosen_level">>): string {
   return (c.chosen_level === "fallback" && (c.fallback ?? "").trim() ? c.fallback : c.suggestion) ?? "";
 }
 
-/** 接受后会写进修订稿的卡：修改后接受，或接受且有（所选一级的）建议文本。没有建议文本的“接受”是知悉、不改动（复核 B3-B25）。 */
+/** 接受后会写进修订稿的卡：改后接受，或接受且有（所选一级的）建议文本。没有建议文本的“接受”是知悉、不改动（复核 B3-B25）。 */
 export function changesDocument(c: Pick<RiskCardRow, "status" | "suggestion"> & Partial<Pick<RiskCardRow, "fallback" | "chosen_level" | "kind" | "anchor_status">>): boolean {
   // 缺失卡只有插入位置定位到唯一一处才写进修订稿（复核 Q2-07：“生成修订稿（n 项）”不把只进意见表的卡算进去）
   if (c.kind === "missing" && c.anchor_status !== undefined && c.anchor_status !== "located") return false;
@@ -855,12 +858,12 @@ function currentAnchor(deps: ReviewDeps & { tokens: MatterTokenStore }, matterId
 }
 
 /**
- * 修订稿：接受与修改后接受的卡 → 结构化补丁 → 原件副本上的原生修订（草稿成果）。
+ * 修订稿：接受与改后接受的卡 → 结构化补丁 → 原件副本上的原生修订（草稿成果）。
  * 有卡不能定位时整体返回预览，逐卡给出原因；律师可带 skip_card_ids 跳过后再生成。
  */
 /**
- * 修订稿与“接受后”预览共用的计划（余项续复核 RC-B-01：两处同一口径）：取接受与修改后接受的卡，按位置排序，
- * 逐张求当前锚点与最小修改范围；改后文本与原文相同的卡（例如没有建议时“修改后接受”只确认了一下原文）不进修订稿（RC-B-02）。
+ * 修订稿与“接受后”预览共用的计划（余项续复核 RC-B-01：两处同一口径）：取接受与改后接受的卡，按位置排序，
+ * 逐张求当前锚点与最小修改范围；改后文本与原文相同的卡（例如没有建议时“改后接受”只确认了一下原文）不进修订稿（RC-B-02）。
  */
 function planRedline(
   deps: ReviewDeps & { tokens: MatterTokenStore },
@@ -889,7 +892,7 @@ function planRedline(
     // 律师改写的文本是原文：先按本事项令牌化成与视图同一形态，再与引文比出最小修改范围（结构化补丁引擎会把代号还原回原文）
     const full = c.status === "modified" ? deps.tokens.tokenize(input.matter_id, c.final_text ?? "").text : acceptedText(c);
     // 批注（理由、规则、依据）供合伙人复核；导出对外版时由导出流程去掉
-    const comment = `${KIND_TAG[c.kind]}${c.severity === "high" ? "【重大】" : c.severity === "mid" ? "【一般】" : "【提示】"}${c.issue}${rule}${basis}${c.status === "modified" ? "（律师已修改）" : c.chosen_level === "fallback" ? "（选用可退让方案）" : ""}`;
+    const comment = `${KIND_TAG[c.kind]}【${NATURE_LABEL[c.nature] ?? c.nature}】${c.issue}${rule}${basis}${c.status === "modified" ? "（律师已修改）" : c.chosen_level === "fallback" ? "（选用可退让方案）" : ""}`;
     if (c.kind === "missing") {
       // 缺失条款：在 insert_after 段落之后插入新段落；没给插入位置或找不到的，只进意见表（预览里写明）
       const at = currentAnchor(deps, input.matter_id, c.anchor_text, view);
@@ -964,7 +967,7 @@ export function buildRedlineFromCards(
 ): { result: PatchResult; cards: { card_id: string; index: number }[]; skipped: string[]; no_insert_point: string[] } {
   const skip = new Set(input.skip_card_ids ?? []);
   const { cards, patches, no_insert_point } = planRedline(deps, input);
-  if (cards.length === 0) throw new DomainError("validation", "没有需要写进修订稿的修改：请先在工作台接受有建议文本的卡，或修改后接受（改后与原文相同的不算）", 422);
+  if (cards.length === 0) throw new DomainError("validation", "没有需要写进修订稿的修改：请先在工作台接受有建议文本的卡，或改后接受（改后与原文相同的不算）", 422);
   // 修订稿归哪次任务（复核 RB16B-10）：没指定时，写进去的卡都来自同一次任务就挂到那次任务（交付件按任务分组时与意见书、清单在一组）
   const runs = new Set(cards.map((c) => c.run_id));
   const attributedRun = input.run_id ?? (runs.size === 1 ? ([...runs][0] ?? null) : null);
@@ -1015,9 +1018,8 @@ export function buildRedlineFromCards(
 
 const KIND_LABEL: Readonly<Record<RiskCardKind, string>> = { risk: "风险", missing: "缺失", deviation: "偏离规则", consistency: "前后不一致" };
 const RULE_SOURCE_LABEL: Readonly<Record<RuleSource, string>> = { law: "法律强制", firm_rule: "本所或客户规则", general: "通用建议（无明确规则依据）" };
-const SEVERITY_LABEL: Readonly<Record<string, string>> = { high: "重大", mid: "一般", low: "提示" };
-const NATURE_LABEL: Readonly<Record<string, string>> = { must: "必须修改", should: "建议修改", negotiable: "可谈判" };
-const DECISION_LABEL: Readonly<Record<string, string>> = { proposed: "待处理", accepted: "接受", modified: "修改后接受", rejected: "不采纳" };
+const NATURE_LABEL: Readonly<Record<string, string>> = { must: "必须改", should: "尽量争", negotiable: "可以让" };
+const DECISION_LABEL: Readonly<Record<string, string>> = { proposed: "待处理", accepted: "接受", modified: "改后接受", rejected: "拒绝" };
 
 /**
  * 导出审查意见表（XLSX，登记为本事项的草稿成果）：一行一张卡。单元格是令牌形态（律师改写的文本先按本事项令牌化），
@@ -1026,19 +1028,20 @@ const DECISION_LABEL: Readonly<Record<string, string>> = { proposed: "待处理"
 export function exportReviewTable(
   deps: ReviewDeps & { tokens: MatterTokenStore },
   input: { matter_id: string; document_version_id?: string | null; run_id?: string | null; created_by: string; format?: "xlsx" | "docx" },
+  /** 处理状态跟着修订稿走（card-marks.ts） */
+  linked: (cards: RiskCardRow[]) => readonly (RiskCardRow & { in_revision?: { state: string; now: string | null; unwritten?: true } })[] = (x) => x,
 ): { artifact_version_id: string; filename: string; rows: number } {
-  const cards = listRiskCards(deps.db, input.matter_id, {
+  const cards = linked(listRiskCards(deps.db, input.matter_id, {
     ...(input.document_version_id !== undefined ? { document_version_id: input.document_version_id } : {}),
     ...(input.run_id ? { run_id: input.run_id } : {}),
-  });
+  }));
   if (cards.length === 0) throw new DomainError("validation", "没有可导出的审查意见", 422);
   const tok = (t: string | null) => (t ? deps.tokens.tokenize(input.matter_id, t).text : "");
-  const header = ["序号", "条款", "类型", "等级", "性质", "问题", "判断依据来源", "规则", "法律依据", "合同原文 / 插入位置", "首选", "可退让", "建议底线（待客户定）", "需客户决定", "缺失核查", "律师决定", "写进修订稿的文本"];
+  const header = ["序号", "条款", "类型", "级别", "问题", "判断依据来源", "规则", "法律依据", "合同原文 / 插入位置", "首选", "可退让", "建议底线（待客户定）", "需客户决定", "缺失核查", "律师决定", "写进修订稿的文本"];
   const rows = cards.map((c, i) => [
     i + 1,
     c.clause_ref ?? "",
     KIND_LABEL[c.kind],
-    SEVERITY_LABEL[c.severity] ?? c.severity,
     `${NATURE_LABEL[c.nature] ?? c.nature}${c.nature_inferred ? "（推定）" : ""}`,
     c.issue,
     c.rule_source ? RULE_SOURCE_LABEL[c.rule_source] : "",
@@ -1052,23 +1055,24 @@ export function exportReviewTable(
     c.kind === "missing"
       ? `查过：${c.searched_terms.join("、")}${c.searched_docs.length ? `（${c.searched_docs.join("、")}）` : ""}${c.searched_found.length ? `；材料里找到：${c.searched_found.map((f) => `${f.term}（${f.filename}）`).join("、")}——可能误报` : ""}`
       : "",
-    `${DECISION_LABEL[c.status] ?? c.status}${c.status === "accepted" && c.chosen_level === "fallback" ? "（选用可退让）" : ""}`,
-    c.status === "modified" ? tok(c.final_text) : changesDocument(c) ? acceptedText(c) : "",
+    `${DECISION_LABEL[c.status] ?? c.status}${c.status === "accepted" && c.chosen_level === "fallback" ? "（选用可退让）" : ""}${c.in_revision?.unwritten ? "（还没写进修订稿）" : c.in_revision?.state === "changed" ? "（修订稿里后来另改过）" : ""}`,
+    // 写入：出了修订稿的，照稿子里实际写的填，不照建议的写法填
+    c.in_revision?.unwritten ? "" : c.in_revision?.state === "changed" ? tok(c.in_revision.now) : c.status === "modified" ? tok(c.final_text) : c.status === "accepted" && c.in_revision?.now ? tok(c.in_revision.now) : changesDocument(c) ? acceptedText(c) : "",
   ]);
-  // Word 版（C1 §2.2 第 8 条：很多律师交给客户的是这张表）：横排表放不下 17 列，按“条款 / 问题 / 类型与等级 / 依据 / 建议 / 律师决定”六列
+  // Word 版（C1 §2.2 第 8 条：很多律师交给客户的是这张表）：横排表放不下 16 列，按“条款 / 问题 / 类型与级别 / 依据 / 建议 / 律师决定”六列
   const word = input.format === "docx";
   const pick = (r: (string | number)[]) => [
     String(r[1] || "—"),
-    String(r[5]),
-    `${r[2]} · ${r[3]} · ${r[4]}`,
-    [r[6] ? `${r[6]}` : "", r[7] ? `规则：${r[7]}` : "", r[8] ? `依据：${r[8]}` : ""].filter(Boolean).join("\n") || "—",
-    [r[10] ? `首选：${r[10]}` : "", r[11] ? `可退让：${r[11]}` : "", r[12] ? `建议底线（待客户定）：${r[12]}` : "", r[14] ? String(r[14]) : ""].filter(Boolean).join("\n") || "—",
-    `${r[15]}${r[16] ? `\n写入：${r[16]}` : ""}`,
+    String(r[4]),
+    `${r[2]} · ${r[3]}`,
+    [r[5] ? `${r[5]}` : "", r[6] ? `规则：${r[6]}` : "", r[7] ? `依据：${r[7]}` : ""].filter(Boolean).join("\n") || "—",
+    [r[9] ? `首选：${r[9]}` : "", r[10] ? `可退让：${r[10]}` : "", r[11] ? `建议底线（待客户定）：${r[11]}` : "", r[13] ? String(r[13]) : ""].filter(Boolean).join("\n") || "—",
+    `${r[14]}${r[15] ? `\n写入：${r[15]}` : ""}`,
   ];
   const buf = word
     ? createStyledDocx([
         { kind: "title", text: "合同审查意见表" },
-        { kind: "table", rows: [["条款", "问题", "类型与等级", "判断依据", "建议", "律师决定"].map((h) => [{ text: h, bold: true }]), ...rows.map((r) => pick(r).map((t) => [{ text: t }]))] },
+        { kind: "table", rows: [["条款", "问题", "类型与级别", "判断依据", "建议", "律师决定"].map((h) => [{ text: h, bold: true }]), ...rows.map((r) => pick(r).map((t) => [{ text: t }]))] },
         { kind: "p", runs: [{ text: "说明：本表为律师审查意见，“建议底线”为内部参考，对外发送前请删去或确认客户已授权。" }] },
       ])
     : createXlsx([{ name: "审查意见", rows: [header, ...rows] }]);
@@ -1108,6 +1112,23 @@ export function exportReviewTable(
 
 // ─── 事实行 ───
 
+/** 律师口述里“函里写明……”“要求……”这一句说的是怎么写，不是发生过什么（第十一轮界面评审 V5：一句不实的话被抽成待确认事实，确认之后反成了核对的依据）。 */
+const WRITING_ORDER = /(?:函|信|状|书|稿|文书|正文|里面?|上面|开头|结尾|最后)(?:件|子)?(?:里|中|上)?(?:面)?(?:一定|务必|必须|都)?(?:要|请|得)?(?:写(?:明|清楚?|上|成|一句)|注明|强调|突出|点明|说明)|^(?:请|要|务必|必须|一定要|重点|语气|措辞|不要|别)(?:写|注明|强调|突出|提|说明|点明)|^(?:写明|写清楚?|写上|注明|强调|突出|点明)/;
+/** 说的是别人的、已经有的文件写了什么（“对方来函里写明货已收到”）：那是事实。 */
+const THEIRS = /对方|他们|人家|来函|回函|复函|合同|协议|约定|当时|那份|已经|曾|过/;
+/** view：这份材料的全文；quote：引文。只看引文所在的那一句，从句子开头到引文的前十几个字。纯函数。 */
+export function isWritingOrder(view: string, quote: string): boolean {
+  const at = view.indexOf(quote);
+  const from = at < 0 ? 0 : Math.max(view.lastIndexOf("。", at - 1), view.lastIndexOf("；", at - 1), view.lastIndexOf("\n", at - 1)) + 1;
+  const head = at < 0 ? "" : view.slice(from, at).trim();
+  const start = quote.trim().slice(0, 14);
+  const m = WRITING_ORDER.exec(start);
+  if (m) return !THEIRS.test(head + start.slice(0, m.index));
+  // 引文前面写着“函里写明：”的，引文讲的是要写什么
+  const h = WRITING_ORDER.exec(head.split(/[，,：:]/).map((x) => x.trim()).filter(Boolean).at(-1) ?? "");
+  return !!h && !THEIRS.test(head);
+}
+
 export function submitFacts(deps: ReviewDeps, scope: ToolScope, input: { facts?: unknown }) {
   const facts = Array.isArray(input.facts) ? input.facts : [];
   if (facts.length === 0) throw new DomainError("validation", "facts 不能为空", 422);
@@ -1115,6 +1136,8 @@ export function submitFacts(deps: ReviewDeps, scope: ToolScope, input: { facts?:
   const base = runSeqBase(deps.db, "matter_facts", scope.matterId, scope.runId);
   if (base.count + facts.length > FACT_LIMITS.perRun) throw new DomainError("validation", `本任务事实行已达上限 ${FACT_LIMITS.perRun}`, 422);
   const views = new Map<string, string>();
+  /** 律师自己口述的案情：里面夹着“函里写明……”这样的要求 */
+  const dictated = (id: string): boolean => /口述/.test(deps.db.get<{ filename: string }>(`SELECT filename FROM document_versions WHERE document_version_id = ?`, [id])?.filename ?? "");
   const out: { fact_id: string; seq: number; anchor_status: string }[] = [];
   const submittedDoc = new Map<string, { document_version_id: string | null; quote: string | null }>();
   // 重复事实（V14 第 39 批；V13 W5 真实走查：事项“事实”页 119 条里 8 条重复——同一材料同一句引文、同一日期被分批提交了两次，
@@ -1186,6 +1209,11 @@ export function submitFacts(deps: ReviewDeps, scope: ToolScope, input: { facts?:
         corrected.push({ index: i, fact_id: fixId });
         return;
       }
+      if (docId && quote && !views.has(docId)) views.set(docId, documentView(deps, scope.matterId, docId).view);
+      if (docId && quote && dictated(docId) && isWritingOrder(views.get(docId)!, quote)) {
+        rejected.push({ index: i, reason: "这是律师对文书怎么写的要求，不是发生过的事，不登记为事实；照它写就行，要用作事实的先在材料里找到出处或请律师确认", tokens: [] });
+        return;
+      }
       const keys = factKeys({ statement, kind, occurred_on: occurredOn, document_version_id: docId, quote });
       const dup = duplicateOf(keys, statement);
       if (dup) {
@@ -1230,7 +1258,7 @@ export function submitFacts(deps: ReviewDeps, scope: ToolScope, input: { facts?:
     ...(dateWarnings.length > 0 ? { date_warnings: dateWarnings, date_warnings_note: "这几条事实的日期写法要核对（见 date_warnings）：一条事实只写一件事、发生日期写进 occurred_on；要改的用 fact_id 更正" } : {}),
     ...(ocrWarnings.length > 0 ? { ocr_warnings: ocrWarnings, ocr_warnings_note: OCR_WARNINGS_NOTE } : {}),
     ...(corrected.length > 0 ? { corrected, corrected_note: "已更正这几条事实；引用了它们的表格里系统附的“事实对照”要用 xlsx.edit_cells 写 refresh_facts: true 重新生成，Word 文书里的事实对照在下一次 docx.edit_draft 时随引用更新" } : {}),
-    note: `${rejected.length > 0 ? `${rejected.length} 条没有入库：含有本事项不存在的代号（见 rejected），照抄材料里的代号后只重交这几条。` : ""}${unanchored > 0 ? `${unanchored} 条事实没有在材料中定位到逐字引文：律师确认前不会被文书与汇报引用` : "已提交，律师确认后才可被文书与汇报引用"}${dupNote}`,
+    note: `${rejected.length > 0 ? `${rejected.length} 条没有入库：${rejected.some((r) => r.tokens.length > 0) ? "含有本事项不存在的代号（见 rejected），照抄材料里的代号后只重交这几条。" : ""}${rejected.some((r) => r.tokens.length === 0) ? "有的是律师对文书怎么写的要求，不是事实，不用重交（见 rejected）。" : ""}` : ""}${unanchored > 0 ? `${unanchored} 条事实没有在材料中定位到逐字引文：律师确认前不会被文书与汇报引用` : "已提交，律师确认后才可被文书与汇报引用"}${dupNote}`,
   };
 }
 
@@ -1394,7 +1422,7 @@ export function rejectMissingCard(deps: ReviewDeps, scope: { tenantId: string; m
   return { card, remembered };
 }
 
-/** 批量接受的边界（C1 §2.2 第 5 条）：只对“提示”级和前后不一致类开放；重大、必须修改、缺失、需客户决定的不进批量。 */
+/** 批量接受的边界（C1 §2.2 第 5 条）：只对“提示”级和前后不一致类开放；重大、必须改、缺失、需客户决定的不进批量。 */
 export function batchEligible(c: Pick<RiskCardRow, "severity" | "kind" | "nature" | "needs_client_decision" | "status" | "suggestion">): boolean {
   if (c.status !== "proposed" || !(c.suggestion ?? "").trim()) return false;
   if (c.kind === "missing" || c.needs_client_decision || c.nature === "must" || c.severity === "high") return false;
@@ -1416,7 +1444,7 @@ export function decideBatch(db: KernelDb, matterId: string, userId: string, inpu
     db.tx(() => {
       for (const c of ok) {
         decideRiskCard(db, matterId, userId, { card_id: c.card_id, decision: "accept" });
-        db.run(`UPDATE risk_cards SET decided_batch = ? WHERE card_id = ?`, [batch, c.card_id]);
+        db.run(`UPDATE risk_cards SET decided_batch = ?, carried_into = NULL WHERE card_id = ?`, [batch, c.card_id]);
       }
     });
     return { batch, accepted: ok.map((c) => c.card_id), refused: ids.filter((x) => !ok.some((c) => c.card_id === x)), undone: [] };

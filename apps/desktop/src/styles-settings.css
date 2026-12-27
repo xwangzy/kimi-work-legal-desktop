@@ -6,11 +6,10 @@
 /* 表单类页签限宽（数据去向、套餐与用量、管理有表格与图，各自定宽） */
 .set-page.set-general, .set-page.set-writing, .set-page.set-backup, .set-page.set-account { max-width: 860px; }
 .set-page > .page-title { margin-bottom: var(--sp-1); }
-.set-page > .tabs-line { margin: var(--sp-3) 0 var(--sp-5); gap: var(--sp-1); }
-.set-page > .tabs-line .tab { padding: 9px var(--sp-3); }
 
 /* 行：标签列 168px，行与行之间留足 */
-.set-page .panel { padding: var(--sp-2) var(--sp-5); }
+/* 分组卡：与原厂设置页 settings-group 同一种——浅灰实底、16px 圆角、不描边，行间一条细线 */
+.set-page .panel { padding: var(--sp-1) var(--sp-5); border: 0; border-radius: var(--r-lg); background: var(--bg-muted); }
 .set-page .panel.device-section { padding: var(--sp-5); }
 .set-page .device-row.setting-row { grid-template-columns: 168px minmax(0, 1fr); gap: var(--sp-5); padding: 18px 0; align-items: start; }
 .set-page .device-k { padding-top: 5px; }
@@ -19,12 +18,8 @@
 .set-page .setting-v:has(> .seg:first-child), .set-page .setting-v:has(> .settings-grid:first-child) { padding-top: 0; }
 
 /* 分段按钮：轨道 + 浮起的选中项（全应用统一：成果流程条、事实筛选、阶段条、材料显示方式、这里的字号与外观） */
-.seg { border: 0; border-radius: var(--r-md); overflow: visible; padding: 3px; gap: 2px; background: var(--bg-muted); }
-.seg-btn { border: 0; border-right: 0; border-radius: var(--r-sm); background: transparent; height: 28px; padding: 0 var(--sp-3); color: var(--text-secondary); }
-.seg-btn:hover:not(.on):not(:disabled) { background: transparent; color: var(--text-primary); }
-.seg-btn.on { background: var(--bg-seg-on); color: var(--text-primary); font-weight: var(--fw-medium); box-shadow: var(--shadow-xs); }
 .seg-btn.on:disabled { background: var(--bg-surface); color: var(--text-secondary); box-shadow: none; }
-.seg-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.seg-btn:focus-visible { outline: 2px solid transparent; box-shadow: var(--ring); }
 .seg-lg .seg-btn { height: 30px; }
 
 /* ── 第 56 批：状态点（全应用设置页同一套：绿=正常、橙=待处理、红=有问题、灰=未知/未检测） ── */
@@ -46,13 +41,13 @@
 .bk-safe { display: flex; align-items: center; gap: var(--sp-2); margin: 0 0 var(--sp-6); padding-left: 1px; font-size: var(--fs-caption); color: var(--text-secondary); }
 .bk-safe .sdot { width: 6px; height: 6px; margin: 0 2px; }
 
-.bk-track { list-style: none; margin: 0; padding: var(--sp-5) 0 0; border-top: 1px solid var(--border-subtle); }
+.bk-track { list-style: none; margin: 0; border-top: var(--hairline) solid var(--border-subtle); }
 .bk-step { position: relative; display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: var(--sp-4); padding-bottom: var(--sp-5); }
 .bk-step:last-child { padding-bottom: 0; }
 /* 轨道细线：从本节点下方连到下一个节点 */
 .bk-step:not(:last-child)::before { content: ""; position: absolute; left: 11px; top: 28px; bottom: 4px; width: 1px; background: var(--border-default); }
 .bk-step.bk-done:not(:last-child)::before { background: var(--border-hover); }
-.bk-node { position: relative; z-index: 1; display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: var(--r-full); border: 1px solid var(--border-default); background: var(--bg-main); font-size: var(--fs-meta); font-weight: var(--fw-strong); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.bk-node { position: relative; z-index: 1; display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: var(--r-full); border: var(--hairline) solid var(--border-default); background: var(--bg-main); font-size: var(--fs-meta); font-weight: var(--fw-strong); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .bk-node svg { width: 13px; height: 13px; }
 .bk-done .bk-node { border-color: transparent; background: var(--status-success-bg); color: var(--status-success-text); }
 .bk-now .bk-node { border-color: var(--text-primary); background: var(--text-primary); color: var(--bg-main); }
@@ -73,19 +68,19 @@
 .bk-verify .field { margin: 0; }
 .bk-msg { margin: 0 0 var(--sp-3); font-size: var(--fs-body); color: var(--text-strong); }
 /* 第 75 批（V49 评审 §4 第 18 条）：从“开通同事之间同步”确认框来导出、收起恢复码之后——一条明显的“回去开通”（主按钮），不用自己点回设置 · 团队 */
-.relay-resume { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); margin: 0 0 var(--sp-3); padding: 10px 12px; border: 1px solid var(--status-success-border); border-radius: var(--r-md); background: var(--status-success-bg); font-size: var(--fs-body); line-height: 1.6; color: var(--text-primary); }
+.relay-resume { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); margin: 0 0 var(--sp-3); padding: 10px 12px; border: var(--hairline) solid var(--status-success-border); border-radius: var(--r-md); background: var(--status-success-bg); font-size: var(--fs-body); line-height: 1.6; color: var(--text-primary); }
 .relay-resume-text { flex: 1 1 240px; min-width: 0; }
 .relay-resume-acts { display: inline-flex; align-items: center; gap: var(--sp-3); flex: none; margin-left: auto; }
 .bk .recovery-print { margin: 0 0 var(--sp-6); }
-.bk .wait-block, .bk > .wait { margin-bottom: var(--sp-4); }
+.bk > .wait { margin-bottom: var(--sp-4); }
 
 /* “遇到问题时”：小标题 + 列表行（说明 | 右侧按钮），结果在行下展开 */
 .help-sec { display: flex; flex-direction: column; }
 .help-sec-h { margin: 0 0 var(--sp-1); font-size: var(--fs-caption); font-weight: var(--fw-medium); color: var(--text-secondary); }
 .help-sec-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); margin-bottom: var(--sp-1); }
 .help-sec-head .help-sec-h { margin: 0; }
-.help-row { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-4) 0; border-top: 1px solid var(--border-subtle); }
-.help-row:last-child { border-bottom: 1px solid var(--border-subtle); }
+.help-row { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-4) 0; border-top: var(--hairline) solid var(--border-subtle); }
+.help-row:last-child { border-bottom: var(--hairline) solid var(--border-subtle); }
 .help-row-main { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-5); }
 .help-row-text { min-width: 0; }
 .help-row-title { font-size: var(--fs-body); font-weight: var(--fw-medium); color: var(--text-primary); }
@@ -111,14 +106,6 @@
 .cc-at { font-size: var(--fs-meta); color: var(--text-secondary); }
 
 /* ── 套餐与用量：去掉“卡片套卡片”（外层面板与重复的页签标题），本所额度与我的用量并排（原来两张卡叠在左半边，右半边空着） ── */
-.set-usage .usage-page.panel { border: 0; padding: 0; background: transparent; }
-.set-usage .usage-page > .section-h { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.set-usage .usage-panel { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: var(--sp-4); align-items: start; }
-.set-usage .usage-panel > * { grid-column: 1 / -1; min-width: 0; }
-.set-usage .usage-panel > .usage-card { grid-column: auto; max-width: none; margin: 0; padding: var(--sp-5); border-radius: var(--r-lg); }
-.set-usage .usage-panel > .section-title { margin-top: var(--sp-4); }
-.set-usage .usage-models { max-width: 720px; }
-@media (max-width: 1000px) { .set-usage .usage-panel { grid-template-columns: minmax(0, 1fr); } }
 
 /* ── 第 55 批第三轮（连真实控制面复评）：账号与团队、管理 ── */
 /* 邀请同事：按钮与输入框底边对齐、同高（原来按钮被拉到“标签 + 输入框”那么高） */
@@ -126,12 +113,11 @@
 .set-admin form.settings-choice > .field { margin: 0; }
 .set-admin form.settings-choice > button { height: 36px; align-self: flex-end; }
 /* 管理的二级页签与内容之间留出间距 */
-.set-admin .tabs[aria-label="管理"] { margin-bottom: var(--sp-4); gap: var(--sp-1); border-bottom: 1px solid var(--border-subtle); }
+.set-admin .tabs[aria-label="管理"] { margin-bottom: var(--sp-4); gap: var(--sp-1); border-bottom: var(--hairline) solid var(--border-subtle); }
 .set-admin .panel { padding: var(--sp-4) var(--sp-5); }
 .set-admin .panel + .panel, .set-admin .panel + .section-title { margin-top: var(--sp-4); }
 .set-admin .section-title { margin-top: var(--sp-5); }
 .set-admin .device-row { grid-template-columns: 148px minmax(0, 1fr); gap: var(--sp-4); }
-.audit-at { font-variant-numeric: tabular-nums; }
 /* 起草律所策略：一行一项 */
 .pd-form { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-3); min-width: 0; }
 .pd-grid { margin-top: 0; align-self: stretch; grid-template-columns: 104px minmax(0, 1fr); }
@@ -141,6 +127,7 @@
 .pd-check input { margin-top: 4px; }
 .pd-ttl { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-body); color: var(--text-label); }
 .pd-ttl input { width: 72px; }
+.ex-minutes { width: 84px; }
 .pd-note { font-size: var(--fs-caption); }
 /* 账号与团队：我的电脑、登录记录两张小卡与正文同宽，右侧的操作或说明靠右 */
 .set-account .panel.device-section > .section-h { margin-bottom: var(--sp-1); }
@@ -150,13 +137,12 @@
 .audit-page > .lead-note { margin: 0; }
 .audit-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; }
 .audit-bar-actions { display: flex; gap: var(--sp-2); }
-.audit-n { margin-left: 6px; font-size: var(--fs-meta); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-.audit-list { border-top: 1px solid var(--border-subtle); }
+.audit-list { border-top: var(--hairline) solid var(--border-subtle); }
 /* 第 72 批（设计评分第三轮 C10）：时间 / 结果 / 详情定宽、“谁”限宽（省略号 + 悬停全文），余宽全给“做了什么”——960 宽下也不逐字折行 */
 .audit-row { display: grid; grid-template-columns: 116px minmax(56px, 120px) minmax(12em, 1fr) 96px 36px; align-items: center; gap: var(--sp-3); min-height: 48px; padding: var(--sp-2) var(--sp-2); font-size: var(--fs-body); }
-.audit-item { border-bottom: 1px solid var(--border-subtle); }
+.audit-item { border-bottom: var(--hairline) solid var(--border-subtle); }
 .audit-item:hover, .audit-item.is-open { background: var(--bg-hover-soft); }
-.audit-head { min-height: 36px; border-bottom: 1px solid var(--border-subtle); font-size: var(--fs-caption); color: var(--text-secondary); }
+.audit-head { min-height: 36px; border-bottom: var(--hairline) solid var(--border-subtle); font-size: var(--fs-caption); color: var(--text-secondary); }
 .audit-at { font-size: var(--fs-caption); color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .audit-who { min-width: 0; color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .audit-what { min-width: 0; color: var(--text-primary); }
@@ -178,8 +164,8 @@
 /* ── 第 56 批：管理 · 技术支持——运行状态（检查项列表）/ 联系支持前 / 给 IT 的技术信息；细线分节，不是三张卡 ── */
 .sup-page { display: flex; flex-direction: column; gap: var(--sp-7); max-width: 860px; }
 .sup-sum { margin-left: 2px; font-weight: var(--fw-regular); }
-.sup-checks { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border-subtle); }
-.sup-check { padding: var(--sp-3) 0; border-bottom: 1px solid var(--border-subtle); }
+.sup-checks { list-style: none; margin: 0; padding: 0; border-top: var(--hairline) solid var(--border-subtle); }
+.sup-check { padding: var(--sp-3) 0; border-bottom: var(--hairline) solid var(--border-subtle); }
 .sup-check-main { display: grid; grid-template-columns: 16px 168px minmax(0, 1fr) auto; align-items: center; column-gap: var(--sp-3); }
 .sup-check-main > .sdot, .sup-check-main > .kwl-pulse { justify-self: center; }
 .sup-check-name { font-size: var(--fs-body); font-weight: var(--fw-medium); color: var(--text-primary); white-space: nowrap; }
@@ -197,8 +183,8 @@
 .sup-on .sdot { width: 6px; height: 6px; }
 .sup-ver { margin-left: var(--sp-3); font-size: var(--fs-md); font-weight: var(--fw-strong); color: var(--text-primary); font-variant-numeric: tabular-nums; }
 .sup-ident { display: flex; flex-wrap: wrap; gap: 2px var(--sp-4); margin: 6px 0 0; font-size: var(--fs-meta); color: var(--text-secondary); }
-.sup-it > .quiet-details { margin: 0; padding: var(--sp-3) 0; border-top: 1px solid var(--border-subtle); font-size: var(--fs-caption); }
-.sup-it > .quiet-details:last-child { border-bottom: 1px solid var(--border-subtle); }
+.sup-it > .quiet-details { margin: 0; padding: var(--sp-3) 0; border-top: var(--hairline) solid var(--border-subtle); font-size: var(--fs-caption); }
+.sup-it > .quiet-details:last-child { border-bottom: var(--hairline) solid var(--border-subtle); }
 .sup-page .section-title { margin-top: var(--sp-4); }
 .audit-why { display: block; margin-top: 2px; font-size: var(--fs-caption); color: var(--status-danger-text); }
 
@@ -207,13 +193,12 @@
    另外内容高度不同导致滚动条时有时无，再差 7px。改法：一个版心（920px）给全部页签；主区始终预留滚动条位置；
    页签里的大块（数据去向图、额度卡、表格）一律撑满版心，不再各自定宽。 */
 .main { scrollbar-gutter: stable; }
-.main-wide.set-page, .set-page.set-general, .set-page.set-writing, .set-page.set-backup, .set-page.set-account, .set-page.set-usage, .set-page.set-visibility, .set-page.set-admin { max-width: 920px; width: 100%; }
-.set-page .dfm-page, .set-page .dfx, .set-page .dfm-authz, .set-page .usage-card { max-width: none; }
-.set-page > .tabs-line { overflow-x: auto; scrollbar-width: none; }
+.main-wide.set-page, .set-page.set-general, .set-page.set-writing, .set-page.set-backup, .set-page.set-account, .set-page.set-usage, .set-page.set-visibility, .set-page.set-authorization, .set-page.set-support, .set-page.set-admin { max-width: 920px; width: 100%; }
+.set-page .dfm-page, .set-page .dfx, .set-page .dfm-authz { max-width: none; }
 .set-page table { width: 100%; }
 
 /* 第 66 批第二轮（独立评审 R1）：顶部橙色提醒（如“还没有生成恢复包”）降为中性小条：浅灰底、正文色、前面一个橙点；红色（要马上处理的）不变 */
-.top-notice.tone-orange { background: var(--bg-subtle); color: var(--text-primary); border: 1px solid var(--border-subtle); }
+.top-notice.tone-orange { background: var(--bg-subtle); color: var(--text-primary); border: var(--hairline) solid var(--border-subtle); }
 .top-notice.tone-orange::before { content: ""; width: 6px; height: 6px; border-radius: var(--r-full); background: var(--status-warning-solid); flex: none; }
 
 /* 第 70 批（V44）：电脑改名（设置 · 账号 › 登录过的电脑） */
@@ -232,14 +217,14 @@
  * 身份类（工作空间的“个人 / 团队”、角色、这台电脑）一律中性灰底描边（与 .pill-gray 同一组令牌）；状态类用“状态点 + 文字”（.dev-state）。
  * 原来“团队”反白、角色只描边、“这台电脑”灰底，同一页三种样子。只改这一页（侧栏、团队页页首的工作空间牌照不动）。
  */
-.ws-section .ws-kind, .ws-section .ws-role { height: auto; padding: 1px 8px; line-height: 20px; border: 1px solid var(--border-subtle); border-radius: var(--r-xs); background: var(--bg-surface); color: var(--status-neutral-text); font-size: var(--fs-xs); font-weight: var(--fw-regular); }
+.ws-section .ws-kind, .ws-section .ws-role { height: auto; padding: 1px 8px; line-height: 20px; border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-full); background: var(--bg-surface); color: var(--status-neutral-text); font-size: var(--fs-xs); font-weight: var(--fw-regular); }
 .account-name-hint { margin-top: 2px; font-size: var(--fs-xs); }
 .account-list li.is-editing { align-items: flex-start; background: var(--bg-subtle); }
 .account-rename { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .account-rename-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .account-rename-input { position: relative; flex: 0 1 360px; min-width: 320px; }
-.account-rename-input input { box-sizing: border-box; width: 100%; height: 34px; padding: 0 56px 0 10px; border: 1px solid var(--border-default); border-radius: var(--r-sm); background: var(--bg-surface); color: var(--text-primary); font-size: var(--fs-body); }
-.account-rename-input input:focus { outline: none; border-color: var(--focus-ring); box-shadow: 0 0 0 3px var(--focus-glow); }
+.account-rename-input input { box-sizing: border-box; width: 100%; height: 34px; padding: 0 56px 0 10px; border: var(--hairline) solid var(--border-default); border-radius: var(--r-sm); background: var(--bg-surface); color: var(--text-primary); font-size: var(--fs-body); }
+.account-rename-input input:focus { outline: none; border-color: var(--focus-ring); box-shadow: var(--ring); }
 .account-rename.bad .account-rename-input input, .account-rename.bad .account-rename-input input:focus { border-color: var(--status-danger-text); box-shadow: 0 0 0 3px var(--status-danger-bg); }
 .account-rename-count { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; color: var(--text-label); pointer-events: none; }
 .account-rename-count.over { color: var(--status-danger-text); }
@@ -259,3 +244,27 @@
 .notify-switch-text b { font-weight: var(--fw-medium); color: var(--text-primary); }
 .notify-switch-text span { font-size: var(--fs-caption); line-height: 1.6; color: var(--text-secondary); }
 .notify-switch .activate-error { flex-basis: 100%; }
+
+/* ── V56 设置重排：目录在侧栏（lib/settings-nav.ts），每页一个标题 + 一句说明；单控件的行说明在名称下、控件靠右（原厂设置行的排法） ── */
+.set-head { margin-bottom: var(--sp-5); }
+.set-head .page-title { margin: 0; }
+.set-about { margin: 4px 0 0; color: var(--text-secondary); font-size: var(--fs-body); }
+.set-h { margin: var(--sp-2) 0 calc(-1 * var(--sp-2)); font-size: var(--fs-body); font-weight: var(--fw-strong); }
+.set-page .device > .panel:not(.device-section) { padding: 0 var(--sp-5); }
+.setting-side { display: flex; align-items: center; gap: var(--sp-5); min-height: 60px; padding: 12px 0; }
+.setting-side + .setting-side, .setting-side + .setting-row { border-top: var(--hairline) solid var(--border-subtle); }
+.setting-side-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.setting-side-text > b { font-weight: var(--fw-medium); }
+.setting-side-text > span { color: var(--text-secondary); font-size: var(--fs-caption); line-height: 1.6; }
+.setting-side > :not(.setting-side-text) { flex: none; }
+.set-general { max-width: 760px; }
+
+.side-settings { padding-top: var(--sp-1); }
+.side-set-group { display: flex; flex-direction: column; gap: 1px; }
+.side-set-group + .side-set-group { margin-top: var(--sp-3); }
+.side-set-h { padding: 6px var(--sp-2); font-size: var(--fs-caption); color: var(--text-secondary); }
+.nav-back svg { transform: scaleX(-1); }
+/* V56 UI 复评：各页同一种容器——页首一句话，下面浅灰底、没有边框、圆角 16 的卡片（V57 界面评审 19 把几种样子收成这一种）。备份：现状一张、三步一张 */
+.bk-status { padding: var(--sp-5) var(--sp-5) 0; border-radius: var(--r-lg) var(--r-lg) 0 0; background: var(--bg-muted); }
+.bk-safe { padding: var(--sp-3) var(--sp-5) var(--sp-5); border-radius: 0 0 var(--r-lg) var(--r-lg); background: var(--bg-muted); margin-bottom: var(--sp-5); }
+.bk-track { padding: var(--sp-5); border: 0; border-radius: var(--r-lg); background: var(--bg-muted); }

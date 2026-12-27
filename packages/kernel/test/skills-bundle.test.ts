@@ -8,7 +8,7 @@ import { appendFileSync, chmodSync, cpSync, existsSync, mkdtempSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { materializeSkillsBundle, skillQualityChecklist } from "../src/skills-bundle.ts";
+import { materializeSkillsBundle, skillSignChecks } from "../src/skills-bundle.ts";
 import { kernelApiSource } from "./api-source.ts";
 
 const platform = fileURLToPath(new URL("../../../", import.meta.url));
@@ -34,7 +34,7 @@ test("有效签名包物化为只读可信区：AGENTS.md 与清单中的全部�
   }
   const manifest = JSON.parse(readFileSync(join(dist, "skills.manifest.json"), "utf8"));
   assert.equal(r.skills.length, manifest.skills.length, "物化的模板数 = 构建清单的模板数");
-  assert.equal(r.skills.length, 37, "第 65 批新增诉讼成本与回收测算；第 61 批新增裁判文书研读、合同履约体检、个人信息保护合规审查；第 15 批之后新增诉讼线三份：答辩状、质证意见、代理词；Z3 #28 新增案情分析与诉讼策略；v9.4 评审 S1 新增劳动争议、尽职调查、起草合同、管辖与时效核查；v9.4 第 19 批 C-01 新增表格审阅；v9.4 第 21 批新增上诉状、仲裁申请书、庭审提纲、财产保全、强制执行、股东会与董事会文件、交割清单、规章制度审查；v9.4 第 22 批新增从范本整理审查要点；v9.4 精修二（评审 S3）新增劳动仲裁申请书与答辩书；第 28 批新增按你的意见修改文书");
+  assert.equal(r.skills.length, 40, "V57 新增案件图示、监管来函应对、合同沿革与现行条款；第 65 批新增诉讼成本与回收测算；第 61 批新增裁判文书研读、合同履约体检、个人信息保护合规审查；第 15 批之后新增诉讼线三份：答辩状、质证意见、代理词；Z3 #28 新增案情分析与诉讼策略；v9.4 评审 S1 新增劳动争议、尽职调查、起草合同、管辖与时效核查；v9.4 第 19 批 C-01 新增表格审阅；v9.4 第 21 批新增上诉状、仲裁申请书、庭审提纲、财产保全、强制执行、股东会与董事会文件、交割清单、规章制度审查；v9.4 第 22 批新增从范本整理审查要点；v9.4 精修二（评审 S3）新增劳动仲裁申请书与答辩书；第 28 批新增按你的意见修改文书");
   for (const s of r.skills) assert.ok(existsSync(join(r.dir, "skills", s.id, "SKILL.md")), s.id);
   // 第二次复用同一目录
   const r2 = materializeSkillsBundle(copyDist(), signerPub, ws);
@@ -78,19 +78,19 @@ test("已物化目录被改动：复用前核对不过 → 重新物化为正确
   assert.equal(readFileSync(join(r2.ok ? r2.dir : "", "skills", "amount-calc", "SKILL.md"), "utf8"), orig);
 });
 
-test("复核页“你来核对”（v9.2 §4.4、Y4 §5 D-3）：每个方法模板都能从签名可信区取到质量自检清单；非法编号与不存在的模板返回空", () => {
+test("复核页“你来核对”（v9.2 §4.4、Y4 §5 D-3）：每个方法模板都有写给律师的三到五条（V56），从签名可信区取；非法编号与不存在的模板返回空", () => {
   const ws = mkdtempSync(join(tmpdir(), "kwl-ws-"));
   const r = materializeSkillsBundle(copyDist(), signerPub, ws);
   assert.ok(r.ok);
   if (!r.ok) return;
   for (const s of r.skills) {
-    const items = skillQualityChecklist(r.dir, s.id);
-    assert.ok(items.length >= 3 && items.length <= 20, `${s.id}：${items.length} 条`);
-    assert.ok(items.every((t) => t.length > 0 && t.length <= 200 && !t.startsWith("[")), s.id);
+    const items = skillSignChecks(r.dir, s.id);
+    assert.ok(items.length >= 3 && items.length <= 5, `${s.id}：${items.length} 条`);
+    assert.ok(items.every((t) => t.length > 0 && t.length <= 40 && !/[a-z_]{3,}|工具|返回值|回报|最终答复/.test(t)), s.id);
   }
-  assert.match(skillQualityChecklist(r.dir, "contract-review")[0]!, /风险卡/);
-  assert.deepEqual(skillQualityChecklist(r.dir, "../AGENTS"), []);
-  assert.deepEqual(skillQualityChecklist(r.dir, "no-such-skill"), []);
+  assert.match(skillSignChecks(r.dir, "contract-review")[0]!, /站的是我方立场/);
+  assert.deepEqual(skillSignChecks(r.dir, "../AGENTS"), []);
+  assert.deepEqual(skillSignChecks(r.dir, "no-such-skill"), []);
 });
 
 
@@ -104,4 +104,21 @@ test("任务快照记下方法模板的标题、版本与模板包摘要（余�
   const api = kernelApiSource();
   // 第 29 批：场景卡可指定主交付物（primaryOutput），一并写进快照
   assert.match(api, /\.\.\.\(skill \? \{ skill, \.\.\.skillSnapshot\(deps\.skills, skill, primaryOutput\) \} : \{\}\)/, "runs.start 把快照写进 input_snapshot");
+});
+
+test("入口与数据源单独签名（V56 D-492）：改了这几项就不再采用，方法照常可用；多入口的方法写明各得到什么", () => {
+  const ws = mkdtempSync(join(tmpdir(), "kwl-ws-"));
+  const ok = materializeSkillsBundle(copyDist(), signerPub, ws);
+  assert.ok(ok.ok);
+  for (const x of ok.skills) assert.ok(x.intents?.length && x.channel === "matter" && Array.isArray(x.data_sources), x.id);
+  assert.equal(ok.skills.find((x) => x.id === "contract-review")!.intents![0]!.inhouse, "contract-review-inhouse");
+  assert.deepEqual(ok.skills.find((x) => x.id === "labor-dispute")!.intents!.map((e) => e.id), ["labor-apply", "labor-response", "labor-termination"]);
+
+  const m = copyDist();
+  const man = JSON.parse(readFileSync(m, "utf8"));
+  man.skills.find((x: { id: string }) => x.id === "labor-dispute").data_sources.push({ id: "company", when: "always", purpose: "litigation" });
+  writeFileSync(m, JSON.stringify(man));
+  const bad = materializeSkillsBundle(m, signerPub, ws);
+  assert.ok(bad.ok, "文件没被动过，方法仍可用");
+  assert.ok(bad.skills.every((x) => x.intents === undefined && x.data_sources === undefined && x.channel === undefined));
 });

@@ -4,11 +4,14 @@
  * 依据任一项“待确认”时，该事项只运行不出站的本机能力（第 02 篇 §8.1）。
  * 第 73 批（D-310）：团队共享事项在第二行末尾多一枚“团队共享 · n 人”胶囊（同一种可展开胶囊，展开列人、底部“事项成员 →”）；个人事项不出。
  */
+import { useEffect, useState } from "react";
+import { api } from "../api.ts";
 import type { Matter, MatterBasis, MatterMembersView, RunPolicyView } from "../api.ts";
 import { searchLine } from "../lib/trust.ts";
 import { TeamPill } from "./TeamMatter.tsx";
 import { BASIS_FIELDS, BASIS_VALUE_LABELS, ENDPOINT_LABELS } from "../lib/labels.ts";
 import { jurisdictionLabel, stanceLabel } from "../lib/labels.ts";
+import { HeadPop } from "./HeadPop.tsx";
 import { Icon } from "./Icons.tsx";
 import { AuthorizationTrail } from "./AuthorizationTrail.tsx";
 import { STAGE_LABELS, type Stage } from "../lib/matter-stage.ts";
@@ -19,7 +22,7 @@ export function basisComplete(b: MatterBasis | undefined): boolean {
   return BASIS_FIELDS.every((f) => b[f.key] !== "pending");
 }
 
-export function MatterHeader({ matter, policy, onEditBasis, onToggleFullPseudonym, onParties, onConsentNotice, onClearRefusal, onSearchBlock, team, onMembers, removed = false, viewer = false }: {
+export function MatterHeader({ matter, policy, onEditBasis, onToggleFullPseudonym, onParties, onConsentNotice, onClearRefusal, onSearchBlock, onPartiesPicked, team, onMembers, removed = false, viewer = false }: {
   matter: Matter;
   /** 产品评分第二轮（13b）：只看成员——客户授权由负责人记录，不出“待记录 / 待重新确认”这类他自己处理不了的提示。 */
   viewer?: boolean;
@@ -32,6 +35,8 @@ export function MatterHeader({ matter, policy, onEditBasis, onToggleFullPseudony
   onEditBasis?: () => void;
   onToggleFullPseudonym?: (on: boolean) => void;
   onParties?: () => void;
+  /** 客户与相对方都没填：按材料里写明的双方记下（V56） */
+  onPartiesPicked?: (client: string, counterparty: string) => void;
   /** 一键生成告知函（第 05 篇“四项依据”：任一项待确认时可用；生成物为草稿，发出前须律师复核）。 */
   onConsentNotice?: () => void;
   /** 清除“当事人拒绝云端处理”的记录（律师核实新的书面同意后；留痕）。 */
@@ -43,7 +48,8 @@ export function MatterHeader({ matter, policy, onEditBasis, onToggleFullPseudony
   const basis = matter.basis;
   const refused = matter.consent_status === "refused";
   const complete = matter.basis_complete ?? (!refused && basisComplete(basis));
-  const dates = Object.entries(matter.key_dates ?? {}).filter(([, v]) => !!v);
+  // 法条按哪天核在“更多 → 事项资料”里，不在事项头上常摆
+  const dates = Object.entries(matter.key_dates ?? {}).filter(([k, v]) => !!v && k !== "analysis_as_of");
   const fullPseudonym = !!matter.full_pseudonym || level === "L3a";
   // 只看成员：授权没齐 / 待重新确认 / 待补记时不催他，写“由负责人记录客户授权”
   const authzPending = !complete || matter.basis_state === "needs_ref" || matter.basis_state === "reconfirm";
@@ -62,31 +68,36 @@ export function MatterHeader({ matter, policy, onEditBasis, onToggleFullPseudony
             { icon: Icon.question, label: matter.basis_state === "needs_ref" ? "AI 暂不可用：客户授权待补记出处" : "AI 暂不可用：客户授权待重新确认", tone: "pill-orange" }
         : level === "L3a"
           ? { icon: Icon.shield, label: "敏感事项 · 全部化名 · 每条检索都要你确认", tone: "pill-blue" }
-          : { icon: Icon.shield, label: `可用 AI · 姓名证件发送前换成代号${fullPseudonym ? " · 公司名称也换" : ""}`, tone: "pill-green" };
+          : { icon: Icon.shield, label: `可用 AI · 姓名证件${fullPseudonym ? "、公司名" : ""}换代号`, tone: "pill-green" };
+  const recorded = !removed && !(viewer && authzPending) && matter.authorization_history !== undefined && !refused && (complete || matter.authorization_history.length > 0);
   return (
     <div className="matter-head">
-      <div className="mh-row">
-        <Field k="客户" v={matter.client_name ?? "—"} />
-        <Field k="相对方" v={matter.counterparty ?? "—"} />
+      {onPartiesPicked && <WhoIsClient matter={matter} onPick={onPartiesPicked} />}
+      <div className="mh-row mh-facts">
+        {matter.client_name && <Field k="客户" v={matter.client_name} />}
+        {matter.counterparty && <Field k="相对方" v={matter.counterparty} />}
         <Field k="立场" v={stanceLabel(matter.stance)} />
-        <Field k="法域" v={jurisdictionLabel(matter.jurisdiction)} />
+        {/* 中国大陆是绝大多数，不逐件写；别的法域才写出来 */}
+        {!["中国大陆", "内地民商事"].includes(jurisdictionLabel(matter.jurisdiction)) && <Field k="法域" v={jurisdictionLabel(matter.jurisdiction)} />}
         {matter.stage && matter.stage in STAGE_LABELS && <Field k="阶段" v={STAGE_LABELS[matter.stage as Stage]} />}
         {dates.slice(0, 2).map(([k, v]) => (
-          <Field key={k} k={k === "analysis_as_of" ? "分析截止日" : k} v={v} />
+          <Field key={k} k={k} v={v} />
         ))}
       </div>
-      <div className="mh-row">
-        {/* 保护状态（UIUX 增量评审 §3.2）：一个胶囊说清“能不能用 AI、发出去前替换了什么”，展开四行；技术细节在设置页 */}
-        {!removed && <details className="protect">
-          <summary className={`pill ${protect.tone}`} aria-label={`保护状态：${protect.label}`}>
-            <protect.icon /> {protect.label} <Icon.down />
-          </summary>
-          <div className="protect-pop" role="group" aria-label="本事项的保护状态">
+      {/* 能不能用 AI、发出去前换了什么、谁授权的、名单里有谁：并成标题下右侧一个胶囊，点开看（V57 界面评审 5、10） */}
+      <div className="mh-row mh-side">
+        {!removed && <HeadPop
+          pill={protect.tone}
+          aria={`保护与授权：${protect.label}`}
+          popLabel="本事项的保护与授权"
+          label={<><protect.icon /> {protect.label}</>}
+        >
+          {(close) => <>
             <div className="protect-line">
               <span className="protect-k">客户授权</span>
-              <span title={complete && matter.basis_ref ? `授权依据出处：${matter.basis_ref}` : undefined}>{refused ? "客户要求不上云（已记录）" : complete ? authorizationLineWithRecorder(matter) : pendingText.line}</span>
+              {recorded ? <AuthorizationTrail matter={matter} bare /> : <span title={complete && matter.basis_ref ? `授权依据出处：${matter.basis_ref}` : undefined}>{refused ? "客户要求不上云（已记录）" : complete ? authorizationLineWithRecorder(matter) : pendingText.line}</span>}
               {onEditBasis && !refused && (
-                <button className="btn-link" onClick={onEditBasis}>
+                <button className="btn-link" onClick={() => { close(); onEditBasis(); }}>
                   {complete ? "调整" : "记录授权"}
                 </button>
               )}
@@ -121,18 +132,21 @@ export function MatterHeader({ matter, policy, onEditBasis, onToggleFullPseudony
                 <span>已遮挡：截图、录屏和远程会议共享屏幕时，看不到本事项的页面</span>
               </div>
             )}
-          </div>
-        </details>}
-        {onParties && (
-          <button className="pill pill-link" onClick={onParties}>
-            当事人名单
-          </button>
-        )}
+            {onParties && (
+              <div className="protect-line">
+                <span className="protect-k">当事人名单</span>
+                <span>换代号按这份名单认人：当事人、代理人、证人和关联公司</span>
+                <button className="btn-link" onClick={() => { close(); onParties(); }}>打开</button>
+              </div>
+            )}
+          </>}
+        </HeadPop>}
         {team && onMembers && <TeamPill view={team.view} failed={!!team.error} onMembers={onMembers} />}
+        {/* 要重新确认、要补出处的是待办，留在外面；记过的历史在胶囊里看 */}
+        {recorded && authzPending && <AuthorizationTrail matter={matter} onReconfirm={onEditBasis} />}
       </div>
       {/* D-225：客户授权一行只读，点开看每一次记录（只有 matters.get 带历史时显示） */}
       {/* 还没有任何记录时不再单列一行“尚未记录”（上面的胶囊已经说了；第 56 批走查：同一件事在事项头说了三遍） */}
-      {!removed && !(viewer && authzPending) && matter.authorization_history !== undefined && !refused && (complete || matter.authorization_history.length > 0) && <AuthorizationTrail matter={matter} onReconfirm={onEditBasis} />}
       {refused && (
         <div className="mh-note mh-red">
           客户拒绝云端处理（已记录）：不用云端 AI，也不联网检索，只能用律所私有模型（如已部署）或本机能力；补填客户授权情况也不改变这一点。如已取得新的书面同意，核实后再清除这条记录。
@@ -163,6 +177,37 @@ export function MatterHeader({ matter, policy, onEditBasis, onToggleFullPseudony
         </div>
       )}
       {level === "L3b" && !refused && <div className="mh-note mh-red">客户要求不上云：不用云端 AI，也不联网检索；任何人都不能放开。</div>}
+    </div>
+  );
+}
+
+/** 客户、相对方都空着：把材料里写明的双方列出来，点一下就记；立场对得上的直接写明，对不上的问哪一方是客户。 */
+function WhoIsClient({ matter, onPick }: { matter: Matter; onPick: (client: string, counterparty: string) => void }) {
+  const empty = !matter.client_name && !matter.counterparty;
+  const [g, setG] = useState<{ a: string; b: string; ours: "a" | "b" | null } | null>(null);
+  useEffect(() => {
+    let on = true;
+    setG(null);
+    if (empty) api.partyGuess(matter.matter_id).then((r) => on && setG(r.guess)).catch(() => {});
+    return () => void (on = false);
+  }, [matter.matter_id, matter.stance, empty]);
+  if (!empty || !g) return null;
+  const pick = (x: "a" | "b") => onPick(x === "a" ? g.a : g.b, x === "a" ? g.b : g.a);
+  return (
+    <div className="mh-who">
+      {g.ours ? (
+        <>
+          <span>材料里写的：客户 <b>{g.ours === "a" ? g.a : g.b}</b>，相对方 <b>{g.ours === "a" ? g.b : g.a}</b>。</span>
+          <button type="button" className="btn-ghost btn-sm" onClick={() => pick(g.ours!)}>对，记下</button>
+          <button type="button" className="btn-link" onClick={() => pick(g.ours === "a" ? "b" : "a")}>反了</button>
+        </>
+      ) : (
+        <>
+          <span>材料里的双方，哪一方是客户？</span>
+          <button type="button" className="btn-ghost btn-sm" onClick={() => pick("a")}>{g.a}</button>
+          <button type="button" className="btn-ghost btn-sm" onClick={() => pick("b")}>{g.b}</button>
+        </>
+      )}
     </div>
   );
 }

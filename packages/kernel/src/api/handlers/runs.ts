@@ -1,7 +1,18 @@
 /**
  * 任务：发起、状态、确认卡、提纲、意图与首页。
  */
+import { settleCards } from "../../services/card-marks.ts";
+import { commitBeforeRun } from "../../services/doc-page.ts";
+import { itemsForLawyer } from "../../services/lawyer-words.ts";
+import { searchBlocked } from "@zr-legal/firm-trust";
+import { governanceBody } from "../../services/firm-governance.ts";
 import { BRIEF_EVENT, briefText } from "../../services/argument-brief.ts";
+import { withoutLikelyNames } from "@zr-legal/tokenizer";
+import { movedDates, servedFacts, staleDates } from "../../services/served-dates.ts";
+import { declineReviewItem, openReviewCount, settledReviewItems } from "../../services/reviewer-requests.ts";
+import { noteKnowledgeUse } from "../../services/kb-run.ts";
+import { snapshotWords } from "../../services/prompt-words.ts";
+import { THOUGHT_EVENTS, thoughtsOf } from "../../services/run-thoughts.ts";
 import { BUILTIN_MODEL_IDS, catalogProblemText, catalogReasonText } from "../../services/model-catalog.ts";
 import { CollabScope, DomainError, RunStatus, TERMINAL_RUN_STATUSES, assertIdempotencyKey, forbidden, newId, notFound, sha256Hex, validation } from "@zr-legal/domain";
 import { type DeviceCertificate, verifyBytes } from "@zr-legal/keys";
@@ -16,56 +27,153 @@ import { certInDirectory } from "../../device-directory.ts";
 import { certVerifying, verifyCertSignature } from "../../ledger-signer.ts";
 import { chargedDisplay, estimateDisplay } from "../../services/usage-display.ts";
 import { decideFact } from "../../services/review-cards.ts";
-import { decideOutline, listOutlines, outlineFactsToConfirm, refreshOutlineFacts } from "../../services/argument-outlines.ts";
+import { elementsFromOutline } from "../../services/analysis.ts";
+import { oursFromOutline } from "../../services/issues.ts";
+import { confirmedView, decideOutline, listOutlines, looseFacts, outlineFactsToConfirm, refreshOutlineFacts } from "../../services/argument-outlines.ts";
 import { errFields, slog } from "@zr-legal/safe-log";
 import { estimatePoints, scenarioCap } from "../../services/estimate.ts";
-import { expectedMinutes, expectedQuotaPct, intentMessages, pickedOption, sanitizeOptions } from "../../services/intent.ts";
+import { expectedMinutes, expectedQuotaPct } from "../../services/intent.ts";
 import { getWritingPrefs, hasPrefs } from "../../services/writing-prefs.ts";
-import { inboxDrafts } from "../../services/home-inbox.ts";
+import { failedRunsFor, inboxDrafts, inboxUnsigned, unsureSendsFor } from "../../services/home-inbox.ts";
+import { askOrder, type RouteContext, routeCatalog, parsePick, routeIntent, routeMessages } from "../../services/intent-route.ts";
 import { isLibrary, pendingFor } from "../../services/library.ts";
 import { isToolOperationInFlight } from "../../local-server.ts";
 import { isolationTodos } from "../../services/isolation.ts";
-import { latestVersionOf, withFileVersions } from "../../services/artifact-lineage.ts";
+import { latestVersionOf, latestVersionRow, runNamer, threadTitle, withFileVersions } from "../../services/artifact-lineage.ts";
 import { localRunSql, runIsLocal } from "../../services/run-ownership.ts";
+import { matterSide } from "../../services/route-context.ts";
 import { markFactWrite } from "../../services/fact-sync.ts";
 import { markLocalWrite } from "../../services/review-flow.ts";
 import { markRunSourcesQuarantined, quarantineText } from "../../services/material-removal.ts";
 import { noteNodeTaskStarted, noteTaskFinished, noteTaskStarted, runAttemptNo } from "../../services/activity-outbox.ts";
 import { refundOf } from "../../services/firm-duties.ts";
 import { returnedToMe } from "../../services/matter-todos.ts";
-import { runModeOf } from "../../identity.ts";
+import { type Identity, runModeOf } from "../../identity.ts";
 import { saveModelPref, selectedModelOf } from "../../services/model-prefs.ts";
 import { skillSnapshot } from "../../skills-bundle.ts";
 import { syncExport } from "../../sync-engine.ts";
-import { viewingOf } from "../../services/matter-ask.ts";
-import { type Handler, SCENARIOS, audit, docIdsOf, estimates, liveAgentRunOf, parseJson, requireMatterAccess, requireRunAccess, researchSourcesOf, runOut } from "../model.ts";
+import { readyFor, waitingCounts } from "../../services/asked-next.ts";
+import { removedAfterUse } from "../../services/run-materials.ts";
+import { loadedPrimaryOutput } from "../../executor/outcome-text.ts";
+import { primaryFileOf } from "../../services/doc-type.ts";
+import { followUpChain } from "../../services/run-answers.ts";
+import { saidBefore, viewingOf } from "../../services/matter-ask.ts";
+import { citesLaw } from "../../services/deliverable-check.ts";
+import { defaultsUsed, runAccount } from "../../services/run-account.ts";
+import { type Handler, SCENARIOS, artifactCitationsFor, audit, docIdsOf, estimates, liveAgentRunOf, parseJson, requireMatterAccess, requireRunAccess, researchSourcesOf, runOut } from "../model.ts";
 import type { ApiContext } from "./context.ts";
+import { chainEditTargets } from "../../executor/review-material.ts";
+import { refuseMarkedDraft } from "../../services/classified-typed.ts";
+import { workbookText } from "../../services/independent-review.ts";
+import { docxParagraphs } from "../../services/rewrite-check.ts";
+import { keptBack, keptInTalk, withoutKept, withSources } from "../../services/source-reach.ts";
+
+/** 这个任务（连同它接着的那几轮）读过的材料后来移除了：对话记录里还有原话，接着问、重新运行都会再发给 AI，不放行（D-655）。 */
+function refuseRemoved(db: Parameters<typeof removedAfterUse>[0], matterId: string, runId: string): void {
+  const removed = [...new Set(removedAfterUse(db, matterId, followUpChain(db, runId)).map((r) => r.filename))];
+  if (removed.length > 0) throw validation(`这个任务读过的材料《${removed[0]!.replace(/\.[A-Za-z0-9]{2,5}$/, "")}》${removed.length > 1 ? `等 ${removed.length} 份` : ""}已经从事项里移除，前面的对话里还有它的原话，不能接着问。请新建任务；已经写好的文书，在成果页点“作为底稿继续修改”接着改。`);
+}
+
+/** 前面几轮带过的知识、要点、技能，来源事项的客户后来拒绝上云了：对话里已有原话，去不掉，请另开一个任务（V57 隐私复评第二轮 C2）。 */
+function refuseKept(db: Parameters<typeof keptInTalk>[0], matterId: string, userId: string, runId: string): void {
+  const hit = keptInTalk(db, matterId, userId, runId);
+  if (hit) throw validation(`前面的对话里带过${hit.part === "method" ? "技能" : hit.part === "items" ? "要点" : "知识"}〈${hit.title}〉，现在不能再发给 AI：${hit.why}。请新建任务；已经写好的文件不受影响`, { reason: "source_blocked" });
+}
+
+/** 接着问，助手会去读前面几轮交出来的文件：律师在里面写进了国家秘密标志的，不接（V57 隐私复评第三轮 D3）。 */
+function refuseMarked(cx: ApiContext, matterId: string, runId: string, id: Identity): void {
+  for (const t of chainEditTargets(cx.db, followUpChain(cx.db, runId), matterId)) {
+    if (t.kind === "html") continue;
+    const row = cx.db.get<{ u: string }>(`SELECT storage_uri AS u FROM artifact_versions WHERE artifact_version_id = ?`, [t.artifact_version_id]);
+    let texts: string[] = [];
+    try {
+      const bytes = cx.blobs.read(row!.u);
+      texts = t.kind === "docx" ? docxParagraphs(bytes) : workbookText(bytes).split("\n");
+    } catch {
+      // 读不出文字的助手也读不出
+      continue;
+    }
+    refuseMarkedDraft(texts, t.filename, (level) => audit(cx.db, id, "ai.classified_refused", "artifact", t.artifact_version_id, sha256Hex(JSON.stringify({ level, where: "draft" })), cx.keyctx));
+  }
+}
+
+/** 认做法时模型回过的话（只在内存里，键是摘要）：同一句话不重新认一次 */
+const routeSaid = new Map<string, string>();
 
 export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
   // V55 §3.2 一句话入口：关键词认不出时的一次小调用；预计多久
-  "intent.match": async (p, id) => {
-    const mid = String(p?.matter_id ?? "");
-    requireMatterAccess(cx.db, mid, id);
-    cx.requireMatterWriter(cx.db, mid, id, { action: "add" });
+  /** 这次看了什么、没看什么（V56）。 */
+  "runs.account": (p, id) => {
+    const run = requireRunAccess(cx.db, String(p?.run_id ?? ""), id);
+    const a = runAccount(cx.db, run.run_id, run.matter_id);
+    // 取不到条文的是哪几条（P2-11）：按这次成果里本机法规库核不了的引用列出（法规名与条号是公开文本；账本摘要不记名字）
+    const arts = cx.db.all<{ artifact_version_id: string; matter_id: string; filename: string; storage_uri: string }>(`SELECT artifact_version_id, matter_id, filename, storage_uri FROM artifact_versions WHERE run_id = ? AND status <> 'superseded'`, [run.run_id]);
+    const titles = cx.db.all<{ filename: string }>(`SELECT DISTINCT filename FROM document_versions WHERE matter_id = ?`, [run.matter_id]).map((x) => x.filename);
+    const names = [...new Set(arts.flatMap((x) => artifactCitationsFor(cx.db, cx.blobs, cx.lawdb, x)?.items.filter((i) => i.kind === "outside" && citesLaw(i.raw, titles)).map((i) => i.raw) ?? []))];
+    const m = cx.db.get<{ key_dates: string | null; event_date: string | null; region: string | null; stage: string | null }>(`SELECT key_dates, event_date, region, stage FROM matters WHERE matter_id = ?`, [run.matter_id]);
+    const defaults = run.scenario === "a1.agent_task" && m ? defaultsUsed(m, String(run.created_at ?? "").slice(0, 10)) : [];
+    return { ...a, ...(names.length > 0 ? { law: { ...a.law, missing_names: names.slice(0, 12) } } : {}), defaults };
+  },
+  /**
+   * 统一匹配（V56 D-492）：一句话 → 方法、参数、数据源及状态、通路、交付物、备选、一句理由。
+   * 清单来自签名的方法文件头；能不能查、走不走得通由代码判断。没有选事项时只用规则与本机比对，不调用模型。
+   */
+  "intent.route": async (p, id) => {
     const text = typeof p?.text === "string" ? [...p.text.trim()].slice(0, 2000).join("") : "";
-    const options = sanitizeOptions(p?.options);
-    if ([...text].length < 4 || options.length === 0) return { id: null, reason: "none" };
-    if (cx.modelBlockReason(cx.db.get(`SELECT * FROM matters WHERE matter_id = ?`, [mid]))) return { id: null, reason: "offline" };
-    const names = [text, ...options.flatMap((o) => [o.title, o.gets])];
-    const t = cx.tokens ? cx.tokens.tokenizeAll(mid, names).map((r) => r.text) : names;
-    const shown = options.map((o, i) => ({ id: o.id, title: t[1 + i * 2]!, gets: t[2 + i * 2]! }));
-    const ac = new AbortController();
-    // 入口上的等待要短：到点就当没认出来，按描述交给助手
-    const timer = setTimeout(() => ac.abort(), 20_000);
-    try {
-      const r = await cx.shortChat(id, mid, "intent", intentMessages(t[0]!, shown), "一句话认方法", ac.signal);
-      const hit = pickedOption(r.content, options);
-      return { id: hit?.id ?? null, reason: hit ? "matched" : "none" };
-    } catch {
-      return { id: null, reason: ac.signal.aborted ? "slow" : "failed" };
-    } finally {
-      clearTimeout(timer);
+    if ([...text].length < 2) throw validation("请先写一句要做什么");
+    const mid = typeof p?.matter_id === "string" && p.matter_id ? p.matter_id : null;
+    if (mid) {
+      requireMatterAccess(cx.db, mid, id);
+      cx.requireMatterWriter(cx.db, mid, id, { action: "add" });
     }
+    const m = mid ? cx.db.get<Record<string, unknown>>(`SELECT * FROM matters WHERE matter_id = ?`, [mid])! : null;
+    const skills = cx.deps.skills?.ok ? cx.deps.skills.skills : [];
+    // 名称在 body 里（V56 修：原先读条目顶层的 title，律师存过自己的技能之后，这里每次都抛错，首页一句话开不了任务）
+    type Saved = { item_id: string; status?: string; body: { title: string; base_skill?: string | null; foreign?: unknown } };
+    const lib = (await cx.api["learned.methods"]!({}, id)) as { import_allowed: boolean; mine: Saved[]; shared: Saved[] };
+    const own = [...lib.mine.filter((x) => x.status === "active" && (lib.import_allowed || !x.body.foreign)), ...lib.shared].slice(0, 40).map((x) => ({ id: x.item_id, title: String(x.body.title), base: x.body.base_skill ?? null }));
+    const entries = routeCatalog(skills, { line: typeof p?.line === "string" ? p.line : null, own });
+    const office = cx.deps.office?.() ?? null;
+    const oa = office?.access(id.tenantId, id.userId) ?? null;
+    const research = (cx.deps.controlPlane?.cachedQuota()?.view as { research?: { sources?: unknown } } | undefined)?.research;
+    const context: RouteContext = {
+      ...matterSide(cx.db, mid, !!mid && !!cx.deps.governance && !!cx.deps.firmGov && searchBlocked(governanceBody(cx.db, id.tenantId), cx.deps.governance.anonIdOf(mid))),
+      researchSources: Array.isArray(research?.sources) ? research.sources.filter((x): x is string => typeof x === "string") : cx.deps.controlPlane && !cx.deps.controlPlane.cachedQuota() ? null : [],
+      prodbSources: cx.deps.prodb?.()?.connectedSources() ?? [],
+      ...(cx.deps.controlPlane ? {} : { local: true }),
+      lawdb: !!cx.deps.lawdb,
+      office: !office ? { ok: false, reason: "这台电脑没有启用通用办公" } : oa?.state === "closed" ? { ok: false, reason: "本所还没有给你开通通用办公，请找管理员" } : { ok: true, reason: null },
+      aiBlocked: m ? cx.modelBlockReason(m) : null,
+    };
+    // 同一事项里同一句话，认出来的做法要一样（V57 第五轮界面评审该改 2：同一句话三次认出三种技能，交付件都不同）；技能清单变了重新认
+    const seen = sha256Hex([mid ?? "", text.replace(/\s+/g, ""), ...entries.map((e) => e.id)].join("\n"));
+    const askModel = async (): Promise<{ reply: string } | { failed: "slow" | "failed" }> => {
+      const had = routeSaid.get(seen);
+      if (had) return { reply: had };
+      // 内置清单不含事项内容，只有原话与自己的方法名要换成代号
+      const t = cx.tokens ? cx.tokens.tokenizeAll(mid!, [text, ...entries.filter((e) => e.learned).map((e) => e.title)]).map((x) => x.text) : [text, ...entries.filter((e) => e.learned).map((e) => e.title)];
+      let k = 0;
+      const shown = askOrder(entries).map((e) => (e.learned ? { ...e, title: t[++k]! } : e));
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 20_000);
+      try {
+        const reply = (await cx.shortChat(id, mid!, "intent", routeMessages(withoutLikelyNames(t[0]!), shown), "一句话认方法", ac.signal)).content;
+        if (parsePick(reply, askOrder(entries))) {
+          if (routeSaid.size >= 200) routeSaid.delete(routeSaid.keys().next().value!);
+          routeSaid.set(seen, reply);
+        }
+        return { reply };
+      } catch {
+        return { failed: ac.signal.aborted ? "slow" : "failed" };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    // 原话提到的当事人不在这个事项、却在本人另一个事项里：多半放错了事项，界面先问一句再开始；没问清之前原话不交给模型（D-524）
+    const other = mid ? cx.otherMatters?.look(mid, text, id) : undefined;
+    const elsewhere = other?.ask ? other.hits.slice(0, 3).map((x) => ({ matter_id: x.matter_id, title: x.title, ...(x.no_cloud ? { no_cloud: true } : {}), ...(x.alias || cx.tokens?.fullPseudonym(mid!) ? { alias: true } : {}) })) : [];
+    const routed = await routeIntent({ text, entries, context, ...(mid && cx.tokens ? { parties: (x: string) => cx.tokens!.tokenizer(mid).findParties(x) } : {}), askModel: mid && !context.aiBlocked && elsewhere.length === 0 ? askModel : null });
+    return { ...routed, ...(elsewhere.length > 0 ? { elsewhere } : {}) };
   },
   /** 首页“等我处理的”（V55 06 §3）：待我看的稿子、待我决定、期限与待办。 */
   "home.inbox": async (_p, id) => {
@@ -76,10 +184,16 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     return {
       today: work.today,
       drafts,
+      unsigned: inboxUnsigned(cx.pageDeps(id), id.tenantId, id.userId),
       decide: [
         ...pend.pending.map((x) => ({ kind: "sign", matter_id: x.matter_id, matter_title: x.matter_title, artifact_version_id: x.artifact_version_id, filename: x.filename, at: x.created_at, from: x.submitted_by_name, due: null })),
         ...pend.returned.map((x) => ({ kind: "returned", matter_id: x.matter_id, matter_title: x.matter_title ?? "", artifact_version_id: x.artifact_version_id, filename: x.filename, at: x.returned_at, from: x.returned_by_name, due: null })),
         ...work.items.filter((x) => x.kind === "issues" || x.kind === "procedural"),
+        // 没做成、也没重来过的任务（P2-7）：本人发起、近 7 天
+        ...failedRunsFor(cx.db, id.userId).map((x) => ({ kind: "failed", ...x, from: null, due: null })),
+        // 上一件做完了、排着的这件等他看一眼（D-617）
+        ...readyFor(cx.db, id.userId).map((x) => ({ kind: "next", matter_id: x.matter_id, matter_title: x.matter_title, text: x.text.replace(/\s+/g, " ").slice(0, 60), at: x.at, from: null, due: null })),
+        ...unsureSendsFor(cx.db, id, cx.keyctx.device.deviceId).map((x) => ({ kind: "sends", matter_id: x.matter_id, matter_title: x.matter_title, open: x.n, at: x.at, from: null, due: null })),
         ...isolationTodos(cx.db, id.userId).map((x) => ({ kind: "isolation", matter_id: x.matter_id, matter_title: x.matter_title, text: x.members.map((u) => nm(u) ?? "你").join("、"), at: x.at, from: null, due: null })),
         ...pendingFor(cx.learnedDeps(id), id.userId).map((x) => ({ kind: "library", matter_id: x.matter_id, matter_title: `知识库〈${x.name}〉`, entry_id: x.entry_id, text: x.text, type: x.type, at: x.at, from: nm(x.by), due: null })),
       ].sort((a, b) => String(a.due ?? "9999").localeCompare(String(b.due ?? "9999")) || String(a.at ?? "").localeCompare(String(b.at ?? ""))),
@@ -203,9 +317,10 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     // L3a 事项还有未核对的疑似姓名时不能发起（发起时内核再核一次）
     let sendSummary: SendSummary | null = null;
     if (usesModel && !exitMode && !blockReason && cx.tokens && level !== "L3b") {
-      sendSummary = summarizeSend(cx.db, cx.tokens, matterId, docIds, String(p?.goal ?? ""), level === "L3a" || matter.full_pseudonym === 1, { fullScan: level === "L3a", extraTexts: [String(matter.stance ?? ""), String(matter.jurisdiction ?? "")] }).summary;
+      sendSummary = summarizeSend(cx.db, cx.tokens, matterId, docIds, String(p?.goal ?? ""), level === "L3a" || matter.full_pseudonym === 1, { fullScan: level === "L3a" || matter.full_pseudonym === 1, extraTexts: [String(matter.stance ?? ""), String(matter.jurisdiction ?? "")] }).summary;
     }
-    const suspectsBlock = level === "L3a" && (sendSummary?.suspects.unreviewed ?? 0) > 0;
+    // 律师选了“全部换成代号”的事项同样要核对完（V56，D-578）：提示了却照发，等于没有做到全部化名
+    const suspectsBlock = (level === "L3a" || matter.full_pseudonym === 1) && (sendSummary?.suspects.unreviewed ?? 0) > 0;
     // 律师先看的几句短话（v9.4 认知减负：确认卡默认只显示要点，完整说明 preview 收进“完整说明”）。口径与 preview 一致，不另立规则；
     // 复核 Q1-11：要点不能只说“替换了什么”——按原文发送的类别、没认出的姓名按原文发、服务方是否保存，都要在要点里（隐私安全增量评审 P0-3）
     const route: Record<string, string> = { standard: "发给 Kimi AI（经中软转发）", byok: "发给律所自己的 Kimi 账号（不经中软）", private: "发给律所自己的 AI（不经中软）", none: "不使用 AI" };
@@ -251,7 +366,7 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
       // 第 73 批（P2-3）：事项的数据去向（只有我：案卷只存这台电脑；团队共享：同事电脑、中软加密副本）——授权卡“系统另外做到 / 去向”按它写
       collab_scope: matter.collab_scope,
       data_flows: cx.dataFlowsOf(matterId, matter.collab_scope),
-      subprocessors: subprocessorsFor(matter.collab_scope),
+      subprocessors: subprocessorsFor(matter.collab_scope, cx.externalReach(id.tenantId, id.userId)),
       bullets,
       bullet_kinds: bulletKinds,
       ...(previewRows.length ? { preview_rows: previewRows } : {}),
@@ -270,7 +385,7 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
         : busyMessage
           ? busyMessage
         : suspectsBlock
-          ? `这是敏感事项：发送前还有 ${sendSummary!.suspects.unreviewed} 处像姓名的文字没有换成代号，请先逐个核对（是姓名的加入当事人名单）再开始`
+          ? `${level === "L3a" ? "这是敏感事项" : "这个事项要求姓名和公司名称全部换成代号"}：发送前还有 ${sendSummary!.suspects.unreviewed} 处像姓名的文字没有换成代号，请先逐个核对（是姓名的加入当事人名单）再开始`
         : usesModel && blockReason
           ? p.scenario === "a1.agent_task"
             ? `${blockReason}。开放任务离不开模型：补齐后才能发起`
@@ -318,6 +433,9 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     if (!matter.jurisdiction) {
       throw validation("请先确认法域与地域（香港法和跨境案件不能默默套内地规则）", { field: "jurisdiction" });
     }
+    for (const x of commitBeforeRun(cx.pageDeps(id), id.userId, matterId)) audit(cx.db, id, "draft.commit", "artifact", x, sha256Hex("run"), cx.keyctx);
+    // 律师在修订稿里定的，先记回审查意见：助手接着做这件事时读的是意见
+    if (cx.tokens) for (const c of settleCards({ ...cx.pageDeps(id), tokens: cx.tokens }, matterId, id.userId)) audit(cx.db, id, "riskcard.decided", "risk_card", c.card_id, sha256Hex(JSON.stringify({ decision: c.decision, from: "revision" })), cx.keyctx);
     const est = estimates.get(String(p.estimate_id));
     if (!est || est.matter_id !== matterId || est.expires < Date.now()) throw validation("估算单不存在或已过期，请重新估价");
     const cap = scenarioCap(est.scenario);
@@ -354,6 +472,7 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     const pace = p?.pace === "fast" && est.scenario === "a1.agent_task" ? "fast" : null;
     // V55 恢复第 3、9 项：律师说话时正在看的那一项；目标篇幅（追问没另定就沿用上一轮的）
     const viewing = est.scenario === "a1.agent_task" ? viewingOf(cx.askDeps(), matterId, p?.viewing, id) : null;
+    const said = est.scenario === "a1.agent_task" ? saidBefore(cx.askDeps(), matterId, p?.reply_of, id) : null;
     let lengthTarget = est.scenario === "a1.agent_task" ? lengthTargetOf(p?.length_target) : null;
     // 任务名（第 26 批）：律师点的场景卡名，列表与执行页用它当标题，不再拿拼好的任务说明（“请审查这份买卖合同，我方立场以事项为准；”）当标题。
     // 只存本机快照、不进提示词；固定文字，不含案情
@@ -362,33 +481,33 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     let skill: string | undefined;
     if (p && !p.skill && p.method_id) p.skill = cx.learned.hooks.baseOf(id, String(p.method_id)) ?? undefined;
     if (p?.skill !== undefined && p?.skill !== null && p?.skill !== "") {
-      if (est.scenario !== "a1.agent_task") throw validation("方法模板只用于 Agent 任务");
+      if (est.scenario !== "a1.agent_task") throw validation("技能只用于 Agent 任务");
       const installed = cx.deps.skills?.ok ? cx.deps.skills.skills.map((x) => x.id) : [];
-      if (typeof p.skill !== "string" || !installed.includes(p.skill)) throw validation("方法模板不存在或未安装（请在“方法与模板”页查看可用模板）");
+      if (typeof p.skill !== "string" || !installed.includes(p.skill)) throw validation("技能不存在或未安装（请在“技能”页查看可用模板）");
       skill = p.skill;
     }
     // 场景卡指定的主交付物（第 29 批）：同一方法的不同卡交付不同（尽调“清单”与“发现与报告”），须是方法前言 outputs 里的一项
     let primaryOutput: string | undefined;
     if (p?.primary_output !== undefined && p?.primary_output !== null && p?.primary_output !== "") {
-      if (!skill) throw validation("主交付物只能和方法模板一起指定");
+      if (!skill) throw validation("主交付物只能和技能一起指定");
       const outs = cx.deps.skills?.ok ? (cx.deps.skills.skills.find((x) => x.id === skill)?.outputs ?? []) : [];
-      if (typeof p.primary_output !== "string" || !outs.includes(p.primary_output)) throw validation("主交付物须是这个方法列出的交付物之一");
+      if (typeof p.primary_output !== "string" || !outs.includes(p.primary_output)) throw validation("主交付物须是这个技能列出的交付物之一");
       primaryOutput = p.primary_output;
     }
     // 场景卡字段作为方法参数显式传给 Agent（v9.4 S1 §6.2 第 10 项：原来只拼进任务说明的文字里，真实模型可能读不到）。
     // 只收简单键值：≤ 8 项，键为小写字母与下划线，值为字符串（多选用“、”连接），每项 ≤ 300 字
     let skillArgs: Record<string, string> | undefined;
     if (p?.skill_args !== undefined && p?.skill_args !== null) {
-      if (!skill) throw validation("方法参数只能和方法模板一起使用");
+      if (!skill) throw validation("技能参数只能和技能一起使用");
       if (typeof p.skill_args !== "object" || Array.isArray(p.skill_args)) throw validation("skill_args 须为对象");
       const entries = Object.entries(p.skill_args as Record<string, unknown>);
-      if (entries.length > 8) throw validation("方法参数至多 8 项");
+      if (entries.length > 8) throw validation("技能参数至多 8 项");
       skillArgs = {};
       for (const [k, v] of entries) {
-        if (!/^[a-z][a-z_]{0,31}$/.test(k)) throw validation(`方法参数名不合法：${k}`);
+        if (!/^[a-z][a-z_]{0,31}$/.test(k)) throw validation(`技能参数名不合法：${k}`);
         const val = Array.isArray(v) ? v.map(String).join("、") : typeof v === "string" ? v : null;
-        if (val === null) throw validation(`方法参数 ${k} 须为文字`);
-        if ([...val].length > 300) throw validation(`方法参数 ${k} 超过 300 字`);
+        if (val === null) throw validation(`技能参数 ${k} 须为文字`);
+        if ([...val].length > 300) throw validation(`技能参数 ${k} 超过 300 字`);
         if (val.trim()) skillArgs[k] = val.trim();
       }
       if (Object.keys(skillArgs).length === 0) skillArgs = undefined;
@@ -405,7 +524,7 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     if (p?.review_apply !== undefined && p?.review_apply !== null && typeof p.review_apply !== "boolean") throw validation("review_apply 须为 true / false");
     if (p?.review_apply === true && !(typeof p?.followup_of === "string" && p.followup_of)) throw validation("按复核意见修改只能在已完成的任务上以追问发起");
     const rulesActive = skill && RULES_SKILLS.includes(skill) && p?.review_rules !== false ? activeRules(cx.db, matter.matter_id) : null;
-    if (p?.review_rules === true && !rulesActive) throw validation(skill && RULES_SKILLS.includes(skill) ? "这个事项还没有在用的审查要点" : "这个方法不按审查要点审");
+    if (p?.review_rules === true && !rulesActive) throw validation(skill && RULES_SKILLS.includes(skill) ? "这个事项还没有在用的审查要点" : "这个技能不按审查要点审");
     let rulesSnap: RulesSnapshot | null = rulesActive ? snapshotOf(rulesActive) : null;
     const prefsNow = est.scenario === "a1.agent_task" ? getWritingPrefs(cx.db, id.tenantId, id.userId) : null;
     const prefsSnap = prefsNow && hasPrefs(prefsNow) ? prefsNow : null;
@@ -434,6 +553,10 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
       const started = cx.db.all<{ payload: string }>(`SELECT payload FROM run_events WHERE run_id = ? AND type = 'agent.started' ORDER BY event_id DESC LIMIT 1`, [prev.run_id])[0];
       const sid = started ? parseJson<any>(started.payload, {})?.session_id : null;
       if (typeof sid !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(sid)) throw validation("上一次任务没有可继续的对话记录，请新建任务");
+      // 上一轮用过的材料后来移除了：对话记录里还有它的原话，接着问会再发给 AI（D-655）
+      refuseRemoved(cx.db, matterId, prev.run_id);
+      refuseKept(cx.db, matterId, id.userId, prev.run_id);
+      refuseMarked(cx, matterId, prev.run_id, id);
       // 追问可以补勾材料（V18 第 43 批续三）：勾选即边界（D-183）之后，漏勾一份不必整单重来。以上一轮的勾选为底，只能补、不能改成不限：
       // 上一轮勾了材料的，追问一份都不带等于把边界放开到本事项全部材料，拒绝；补了哪几份由内核比对得出（不信客户端），随提示词告诉模型
       const prevDocs = docIdsOf(parseJson<any>(prev.input_snapshot, {})?.document_version_ids);
@@ -458,7 +581,10 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
       const prevRules = parseJson<any>(prev.input_snapshot, {})?.review_rules;
       rulesSnap = !prevRules || typeof prevRules !== "object" ? null : (prevRules as RulesSnapshot);
       // 档位沿用上一轮（复核 B3-B09）：律师选过“问答（只读）”，追问不能静默变成可写；要提高档位须明确选择（mode_raise_confirmed）并留痕
-      const prevMode = runModeOf(prev.input_snapshot);
+      // 上一轮只是“直接答，不出文件”问了一句的，接着追问时回到那之前的档位，不会从此只能问不能改
+      const before = parseJson<any>(prev.input_snapshot, {})?.run_options?.back_to;
+      const prevMode = before === "manual" || before === "default" || before === "auto" ? before : runModeOf(prev.input_snapshot);
+      if (runOptions?.mode === "chat" && prevMode !== "chat") runOptions = { ...runOptions, back_to: prevMode };
       if (p?.mode === undefined) {
         // 沿用上一轮档位，但不高于事项策略当前的上限（复核 C-B02：策略在两轮之间收紧时取更严者）
         const pol = cx.deps.matterPolicy?.(matterId);
@@ -522,18 +648,28 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     // 同一事项同时只运行一个 Agent 任务（宿主按事项划定执行域取消与路由，审查 S3-16）：发起前如实拒绝，不受理后再失败。
     // 放在幂等重放与参数、追问条件校验之后：更具体的原因先报
     // L3a 事项：疑似未替换的姓名核对完才能发起（估价之后材料或名单可能变了，界面的禁用也可能被绕过）
-    if ((est.scenario === "a1.agent_task" || est.scenario === "s1.contract_review") && cx.tokens && dataLevelOf(matter.confidentiality, matter.consent_status) === "L3a") {
+    if ((est.scenario === "a1.agent_task" || est.scenario === "s1.contract_review") && cx.tokens && (matter.full_pseudonym === 1 || dataLevelOf(matter.confidentiality, matter.consent_status) === "L3a")) {
       // 方法参数也会发给模型（v9.4 复核 Q1-08）：一并核对，不假设前端已把它们拼进任务说明
       const s = summarizeSend(cx.db, cx.tokens, matterId, (est.input.document_version_ids as string[] | undefined) ?? [], String(p?.goal ?? est.input.goal ?? ""), true, { fullScan: true, extraTexts: [String(matter.stance ?? ""), String(matter.jurisdiction ?? ""), ...Object.values(skillArgs ?? {})] }).summary;
-      if (s.suspects.unreviewed > 0) throw validation(`这是敏感事项：还有 ${s.suspects.unreviewed} 处像姓名的文字没有核对，核对完才能开始`, { start_blocked: true, block_kind: "suspects" });
+      if (s.suspects.unreviewed > 0) throw validation(`${matter.full_pseudonym === 1 ? "这个事项要求全部换成代号" : "这是敏感事项"}：还有 ${s.suspects.unreviewed} 处像姓名的文字没有核对，核对完才能开始`, { start_blocked: true, block_kind: "suspects" });
     }
+    // 说明、参数里写了别的事项的当事人（D-524）：不上云的拒绝；其余先问律师，确认过的登记成代号再发
+    if (usesModel) cx.guardRecord(matterId, id);
+    const otherOk = usesModel ? (cx.otherMatters?.start(matterId, [p?.goal, est.input.goal, ...Object.values(skillArgs ?? {})], id, p?.other_matter_ok === true) ?? false) : false;
     if (est.scenario === "a1.agent_task") {
       const busy = liveAgentRunOf(cx.db, matterId, cx.keyctx.device.deviceId);
       if (busy) throw new DomainError("conflict", `这个事项里还有一个任务在进行${busy.goal ? `（“${busy.goal}”）` : ""}。请等它完成，或在它的执行页取消后再开始`, 409, { run_id: busy.run_id });
     }
 
     // V55 B3/C3：这次用哪些写法、要点、本案指示与哪个自己的方法。追问沿用上一轮的（引擎已有上下文），只带上一轮之后新定的本案指示
-    const learnedSnap = est.scenario !== "a1.agent_task" ? null : cx.learnedForRun(p, id, matter, skill ?? null, followup?.followup_of ?? null);
+    const learnedSnap = est.scenario !== "a1.agent_task" ? null : cx.learnedForRun(p, id, matter, skill ?? null, followup?.followup_of ?? null, Array.isArray(est.input?.document_version_ids) ? est.input.document_version_ids.map(String) : []);
+
+    // V57（D-746）：律师在开始前勾的知识条目；开始这一刻再核一遍能不能用到这个事项。追问只带这次新勾的
+    const { knowledge, learned } = withSources(cx.db, { learned: learnedSnap, knowledge: est.scenario === "a1.agent_task" ? cx.kb.hooks.snapshot(p, id, matterId, String(p?.goal ?? est.input.goal ?? "")) : null });
+
+    // 这次任务要用的全部输入；里面每一段律师写的话都核一遍（审查要点、自己的方法、写作偏好都是先写好的，那之后别的客户才改成不上云的也要拦住，D-541）
+    const snapshot = { ...est.input, estimate_id: est.estimate_id, goal: p?.goal, ...(typeof p?.goal_card === "string" && p.goal_card.trim() ? { goal_card: p.goal_card.slice(0, 4000) } : {}), ...(title || followup ? { title: title || threadTitle(cx.db, followup!.followup_of) } : {}), topic_hint: p?.topic_hint ?? est.input.topic_hint, ...(runOptions ? { run_options: { ...runOptions, ...(p?.trigger === "schedule" ? { trigger: "schedule" } : {}) } } : {}), ...(pace ? { pace } : {}), ...(viewing ? { viewing } : {}), ...(said ? { said } : {}), ...(lengthTarget ? { length_target: lengthTarget } : {}), ...(skill ? { skill, ...skillSnapshot(cx.deps.skills, skill, primaryOutput) } : {}), ...(skillArgs ? { skill_args: skillArgs } : {}), ...(rulesSnap ? { review_rules: rulesSnap } : {}), ...(prefsSnap ? { writing_prefs: prefsSnap } : {}), ...(learned ? { learned } : {}), ...(knowledge ? { knowledge } : {}), ...(followup ?? {}), ...(followup && p?.review_apply === true ? { review_apply: true } : {}) };
+    if (usesModel) cx.guardRecord(matterId, id, snapshotWords(snapshot));
 
     const runId = newId("run");
     // 第 75 批（V49）：任务行与使用统计 task.started 同一事务（示例事项、幂等键 sample- 开头的不记；节点设备上下文为空不记）
@@ -548,7 +684,7 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
           matterId,
           est.scenario,
           String(p.idempotency_key),
-          JSON.stringify({ ...est.input, estimate_id: est.estimate_id, goal: p?.goal, ...(title ? { title } : {}), topic_hint: p?.topic_hint ?? est.input.topic_hint, ...(runOptions ? { run_options: runOptions } : {}), ...(pace ? { pace } : {}), ...(viewing ? { viewing } : {}), ...(lengthTarget ? { length_target: lengthTarget } : {}), ...(skill ? { skill, ...skillSnapshot(cx.deps.skills, skill, primaryOutput) } : {}), ...(skillArgs ? { skill_args: skillArgs } : {}), ...(rulesSnap ? { review_rules: rulesSnap } : {}), ...(prefsSnap ? { writing_prefs: prefsSnap } : {}), ...(learnedSnap ? { learned: learnedSnap } : {}), ...(followup ?? {}), ...(followup && p?.review_apply === true ? { review_apply: true } : {}) }),
+          JSON.stringify(snapshot),
           Math.min(est.points, budgetCap),
           Math.min(est.points, budgetCap),
           est.estimate_id,
@@ -558,8 +694,11 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
       );
       noteTaskStarted(cx.db, cx.deps.activity, runId);
       if (learnedSnap) cx.learned.hooks.onStarted(id, runId, matterId, learnedSnap);
+      if (knowledge) noteKnowledgeUse(cx.db, runId, matterId, knowledge);
+      if (est.scenario === "a1.agent_task" && followup?.followup_of && !(snapshot as { review_apply?: unknown }).review_apply && !(snapshot as { resume?: unknown }).resume) cx.learned.hooks.onFollowup(id, followup.followup_of, String(p?.goal ?? ""));
     });
     cx.queue.enqueue(runId);
+    if (otherOk) audit(cx.db, id, "run.other_matter_confirmed", "run", runId, undefined, cx.keyctx);
     if (followupModeRaised) audit(cx.db, id, "run.followup_mode_raised", "run", runId, sha256Hex(followupModeRaised), cx.keyctx);
     return { run_id: runId, status: "queued", points_reserved: Math.min(est.points, budgetCap), ...(runModel ? { model: runModel, model_label: cx.modelLabel(runModel) } : {}) };
   },
@@ -571,7 +710,7 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
            FROM artifact_versions WHERE run_id = ? ORDER BY created_at`,
         [run.run_id],
       )
-      .map(({ storage_uri, ...r }) => ({ ...r, title: cx.artifactTitle(String(r.artifact_version_id), String(r.filename), String(storage_uri)), ...artifactLength(cx.pageDeps(id), String(r.artifact_version_id)) }));
+      .map(({ storage_uri, ...r }) => ({ ...r, title: cx.artifactTitle(String(r.artifact_version_id), String(r.filename), String(storage_uri)), ...artifactLength(cx.pageDeps(id), String(r.artifact_version_id), id.userId) }));
     const artifactsOut = withFileVersions(cx.db, run.matter_id, artifacts as any[]).map(({ lineage: _l, ...r }) => r);
     // 在途出站（闸门已预写、尚未补全的去向记录）：执行位置徽标据此显示“模型推理中/联网检索中”，不靠推断（复核 S5-A04）
     const open = cx.db.all<{ destination_kind: string; n: number }>(
@@ -601,7 +740,32 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     const foreign = !runIsLocal(cx.db, run.run_id, cx.keyctx.device.deviceId);
     const foreignOut = foreign ? { foreign: true, by_name: run.created_by === id.userId ? null : cx.personNameOf(run.created_by, id.tenantId), on_my_other_device: run.created_by === id.userId } : { foreign: false };
     const refund = refundOf(cx.db, id.tenantId, run.run_id, runAttemptNo(cx.db, run.run_id));
-    return { run: { ...runOut(run), ...foreignOut, ...(refund ? { refund } : {}), is_mine: run.created_by === id.userId, usage_display: chargedDisplay(Number(run.points_charged) || 0, Number(run.budget_points) || 0), model: run.model ?? null, model_label: run.model ? cx.modelLabel(String(run.model)) : null }, artifacts: artifactsOut, inflight, unresolved_operations, waiting_ahead };
+    // 收到日期更正过的（V56 第六轮界面评审 Q3）：答复里还写着旧届满日的在摘要旁说一声；停掉的从头再来时换成现在登记的日期
+    let dates: { stale_dates?: string[]; moved_dates?: { was: string; now: string }[] } = {};
+    if (TERMINAL_RUN_STATUSES.includes(run.status as RunStatus)) {
+      const facts = servedFacts(cx.pageDeps(id), run.matter_id).filter((f) => f.was.length > 0);
+      if (facts.length > 0) {
+        const last = [...artifacts].reverse().find((a: any) => String(a.kind).startsWith("a1_agent_draft"));
+        const uri = last && cx.db.get<{ u: string }>(`SELECT storage_uri AS u FROM artifact_versions WHERE artifact_version_id = ?`, [String((last as any).artifact_version_id)])?.u;
+        // 同一个日期两种写法（“12月29日”“2026-12-29”）只说一遍
+        const stale = uri ? [...new Map(staleDates(cx.blobs.read(uri).toString("utf8").split("\n"), facts).map((h) => [h.title.replace(/写的是 [^，]*/, ""), h.title] as const).reverse()).values()].reverse().slice(0, 3) : [];
+        const moved = run.status === "cancelled" ? movedDates(facts, String(run.input_snapshot ?? "")) : [];
+        dates = { ...(stale.length > 0 ? { stale_dates: stale } : {}), ...(moved.length > 0 ? { moved_dates: moved } : {}) };
+      }
+    }
+    const settled = TERMINAL_RUN_STATUSES.includes(run.status as RunStatus) ? settledReviewItems(cx.pageDeps(id), run) : [];
+    const review_open = TERMINAL_RUN_STATUSES.includes(run.status as RunStatus) ? openReviewCount(cx.pageDeps(id), run) : 0;
+    // 同一张卡片做过几回时，写明这是哪一笔（与“记录”同一个说法）
+    const about = runNamer(cx.db, cx.tokens ? (m, t) => cx.tokens!.restore(m, t) : null)(run.matter_id, run.run_id).about;
+    return { ...dates, review_open, ...(settled.length > 0 ? { review_settled: settled } : {}), run: { ...runOut(run), ...(about ? { about } : {}), ...foreignOut, ...(refund ? { refund } : {}), primary_file: primaryFileOf(cx.db, run.run_id, () => loadedPrimaryOutput(cx.db, run.run_id, (k) => (cx.deps.skills?.ok ? cx.deps.skills.skills.find((x) => x.id === k)?.primary_output : null))), is_mine: run.created_by === id.userId, usage_display: chargedDisplay(Number(run.points_charged) || 0, Number(run.budget_points) || 0), model: run.model ?? null, model_label: run.model ? cx.modelLabel(String(run.model)) : null }, artifacts: artifactsOut, inflight, unresolved_operations, waiting_ahead };
+  },
+  /** 任务页上一条复核意见标“不用改”，或撤回。 */
+  "runs.review_item": (p, id) => {
+    const run = requireRunAccess(cx.db, String(p?.run_id ?? ""), id);
+    cx.requireMatterWriter(cx.db, run.matter_id, id);
+    const deps = cx.pageDeps(id);
+    cx.db.tx(() => declineReviewItem(deps, run, id.userId, Number(p?.no), p?.undo === true));
+    return { review_settled: settledReviewItems(deps, run), review_open: openReviewCount(deps, run) };
   },
   "runs.events": (p, id) => {
     const run = requireRunAccess(cx.db, String(p?.run_id ?? ""), id);
@@ -610,12 +774,16 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     // 第 74 批 FX4：同事电脑上发起的任务，过程以发起电脑写的事件为准——这台电脑自己写进去的（修前误执行留下的，本机账本有签名见证）不显示
     const foreign = !runIsLocal(cx.db, run.run_id, cx.keyctx.device.deviceId);
     const rows = cx.db.all(
-      `SELECT event_id, seq, type, payload, created_at FROM run_events re
+      `SELECT event_id, attempt_id, seq, type, payload, created_at FROM run_events re
         WHERE run_id = ? AND event_id > ?${foreign ? ` AND NOT EXISTS (SELECT 1 FROM signed_events s WHERE s.kind = 'run_event' AND s.ref_id = CAST(re.event_id AS TEXT))` : ""} ORDER BY event_id LIMIT ?`,
       [run.run_id, Number.isFinite(cursor) ? cursor : 0, limit],
     );
     // 说理参考的正文只在本机的表里（材料移除后就没有了），读的时候带上
-    const events = rows.map((e: any) => ({ ...e, payload: { ...parseJson(e.payload, {}), ...(e.type === BRIEF_EVENT ? { text: briefText(cx.db, run.run_id) } : {}) } }));
+    // 思考过程与过程中写的话（D-540）同样只在本机的表里
+    const thoughts = rows.some((e: any) => THOUGHT_EVENTS.has(e.type)) ? thoughtsOf(cx.db, run.run_id) : null;
+    // 按解析版本读材料的那一步只记了内部编号：换成文件名
+    const nameOf = (arg: unknown): string | null => cx.db.get<{ filename: string }>(`SELECT d.filename FROM parse_versions p JOIN document_versions d USING (document_version_id) WHERE p.parse_version_id = ? AND d.matter_id = ?`, [String(arg), run.matter_id])?.filename ?? null;
+    const events = rows.map(({ attempt_id, ...e }: any) => ({ ...e, payload: { ...parseJson(e.payload, {}), ...(e.type === "agent.tool_started" && String(e.payload).includes('"arg":"psv_') ? { arg: nameOf((parseJson(e.payload, {}) as any).arg) } : {}), ...(thoughts && THOUGHT_EVENTS.has(e.type) ? { text: thoughts.get(`${attempt_id}#${e.seq}`) ?? null } : {}), ...(e.type === BRIEF_EVENT ? { text: briefText(cx.db, run.run_id) } : {}), ...(e.type === "review.completed" ? { items: itemsForLawyer((parseJson(e.payload, {}) as any).items) } : {}) } }));
     const nextCursor = events.length > 0 ? (events.at(-1) as any).event_id : cursor;
     return { events, next_cursor: nextCursor, run_status: run.status };
   },
@@ -799,9 +967,30 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
         throw new DomainError("conflict", `这个事项里还有一个任务在进行${busy.goal ? `（“${busy.goal}”）` : ""}。请等它完成，或在它的执行页取消后再重新运行`, 409, { run_id: busy.run_id });
       }
     }
+    // 追问重新运行会接着原来的对话：对话里读过、后来移除了的材料，与再追问一样不放行（第十四轮技术评审 M1）
+    if (retried && parseJson<any>(cx.db.get<{ s: string | null }>(`SELECT input_snapshot AS s FROM runs WHERE run_id = ?`, [runId])?.s ?? null, {})?.followup_of) {
+      refuseRemoved(cx.db, retried.matter_id, runId);
+      refuseKept(cx.db, retried.matter_id, id.userId, runId);
+      refuseMarked(cx, retried.matter_id, runId, id);
+    }
+    let left: { title: string; why: string }[] = [];
+    let cleaned: string | null = null;
+    // 说明会再发一遍：这期间别的事项改成不上云的，照样拦（D-524）
+    {
+      let snap = parseJson<any>(cx.db.get<{ s: string | null }>(`SELECT input_snapshot AS s FROM runs WHERE run_id = ?`, [runId])?.s ?? null, {});
+      // 发起时带的知识、要点、技能逐条再核来源：不能再发的去掉，并告诉律师
+      const back = retried ? keptBack(cx.db, retried.matter_id, id.userId, snap) : [];
+      if (back.length > 0) {
+        snap = withoutKept(snap, back);
+        cleaned = JSON.stringify(snap);
+        left = back.map(({ title, why }) => ({ title, why }));
+      }
+      if (retried) cx.guardRecord(retried.matter_id, id, snapshotWords(snap));
+      if (retried) cx.otherMatters?.start(retried.matter_id, [snap?.goal, ...Object.values(snap?.skill_args ?? {})], id, true);
+    }
     const r = cx.db.run(
-      `UPDATE runs SET status = 'queued', status_version = status_version + 1, updated_at = ?, terminal_reason = NULL, points_reserved = budget_points WHERE run_id = ? AND status = 'failed' AND status_version = ?`,
-      [new Date().toISOString(), runId, expected],
+      `UPDATE runs SET status = 'queued', status_version = status_version + 1, updated_at = ?, terminal_reason = NULL, points_reserved = budget_points${cleaned ? ", input_snapshot = ?" : ""} WHERE run_id = ? AND status = 'failed' AND status_version = ?`,
+      [new Date().toISOString(), ...(cleaned ? [cleaned] : []), runId, expected],
     );
     if (r.changes === 0) {
       const cur = cx.db.get(`SELECT status, status_version FROM runs WHERE run_id = ?`, [runId]) as any;
@@ -809,7 +998,7 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     }
     audit(cx.db, id, "run.retry", "run", runId, undefined, cx.keyctx);
     cx.queue.enqueue(runId);
-    return { run_id: runId, status: "queued" };
+    return { run_id: runId, status: "queued", ...(left.length > 0 ? { left } : {}) };
   },
   "runs.cancel": (p, id) => {      const runId = String(p?.run_id ?? "");
     cx.ownRun(requireRunAccess(cx.db, runId, id), id);
@@ -986,8 +1175,8 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
   "runs.list_recent": (p, id) => {
     // 全局搜索（Z3 §8.2 #31）一次取至多 100 条
     const limit = Math.max(1, Math.min(100, Number(p?.limit ?? 5) || 5));
-    const rows = cx.db.all<{ run_id: string; matter_id: string; matter_title: string; scenario: string; status: string; updated_at: string; input_snapshot: string | null; local: number }>(
-      `SELECT r.run_id, r.matter_id, m.title AS matter_title, r.scenario, r.status, r.updated_at, r.input_snapshot, CASE WHEN ${localRunSql("r")} THEN 1 ELSE 0 END AS local
+    const rows = cx.db.all<{ run_id: string; matter_id: string; matter_title: string; scenario: string; status: string; updated_at: string; created_by: string; input_snapshot: string | null; local: number }>(
+      `SELECT r.run_id, r.matter_id, m.title AS matter_title, r.scenario, r.status, r.updated_at, r.created_by, r.input_snapshot, CASE WHEN ${localRunSql("r")} THEN 1 ELSE 0 END AS local
          FROM runs r JOIN matters m ON m.matter_id = r.matter_id
          JOIN open_matter_members mm ON mm.matter_id = r.matter_id AND mm.user_id = ? AND mm.removed_at IS NULL
         WHERE r.tenant_id = ? AND m.lifecycle <> 'purged'
@@ -999,21 +1188,30 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
         WHERE r.tenant_id = ? AND r.status IN ('waiting_approval','waiting_input') AND ${localRunSql("r")} ORDER BY r.updated_at DESC LIMIT 50`,
       [id.userId, id.tenantId, cx.keyctx.device.deviceId],
     );
+    const next = waitingCounts(cx.db, id.userId);
+    // 追问算同一件事：列表里一件事只占一行。同一张卡片在一个事项里做过几回的，靠成果的对象分清是哪一件
+    const naming = runNamer(cx.db, cx.tokens ? (m, s) => cx.tokens!.restore(m, s) : null);
     return {
       runs: rows.map((r) => ({
         run_id: r.run_id,
         matter_id: r.matter_id,
+        ...naming(r.matter_id, r.run_id),
+        // 这件做完还排着几件（D-617）
+        ...(next.get(r.matter_id) ? { next: next.get(r.matter_id) } : {}),
         matter_title: r.matter_title,
         scenario: r.scenario,
         status: r.status,
         // 在这台电脑上跑的（同事电脑同步过来的为 false）
         local: r.local === 1,
         updated_at: r.updated_at,
-        goal: String(parseJson<any>(r.input_snapshot, {})?.goal ?? "").replace(/\s+/g, " ").slice(0, 24),
+        // 界面按句子、逗号收短（labels.ts runName）；这里多给一些，别先在半句上切断
+        goal: String(parseJson<any>(r.input_snapshot, {})?.goal ?? "").replace(/\s+/g, " ").slice(0, 160),
         // 任务名（第 26 批）：场景卡名；自由描述的任务没有，界面用 goal
         title: typeof parseJson<any>(r.input_snapshot, {})?.title === "string" ? parseJson<any>(r.input_snapshot, {}).title : null,
         // 方法模板（界面按它找场景卡名称）
         skill: typeof parseJson<any>(r.input_snapshot, {})?.skill === "string" ? parseJson<any>(r.input_snapshot, {}).skill : null,
+        // 能不能设成定时再做（口径同 services/recurring.ts 的 sample）
+        can_repeat: r.local === 1 && r.created_by === id.userId && r.scenario === "a1.agent_task" && ["succeeded", "partial"].includes(r.status) && !parseJson<any>(r.input_snapshot, {})?.followup_of,
       })),
       waiting: waiting.map((w) => ({ run_id: w.run_id, matter_id: w.matter_id })),
     };
@@ -1031,8 +1229,18 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
           AND (rs.assignee_id IS NULL OR rs.assignee_id = ?)
         ORDER BY av.created_at ASC LIMIT 100`,
       [id.userId, id.tenantId, id.userId],
-    ) as { submitted_by: string | null }[];
-    const pending = rows.map(({ submitted_by, ...r }) => ({ ...r, submitted_by_name: submitted_by && submitted_by !== id.userId ? cx.realNameOf(submitted_by, id.tenantId) : null }));
+    ) as { submitted_by: string | null; artifact_version_id: string; version: number }[];
+    // V56（D-523）：同一份稿子只列一行（送过几版的，取最后送来的那一版）；后面的新版已送签或签过的，不再列；是我自己接着改出来的，指到最新的一版
+    const one = new Map<string, (typeof rows)[number]>();
+    for (const r of rows) {
+      const last = latestVersionRow(cx.db, r.artifact_version_id);
+      const moved = last && last.artifact_version_id !== r.artifact_version_id;
+      if (moved && last.status !== "draft") continue;
+      // rows 按先后排：同一份的后一次送来盖掉前一次
+      one.set(last?.artifact_version_id ?? r.artifact_version_id, moved && last.created_by === id.userId ? { ...r, artifact_version_id: last.artifact_version_id, version: last.version } : r);
+    }
+    const live = [...one.values()];
+    const pending = live.map(({ submitted_by, ...r }) => ({ ...r, submitted_by_name: submitted_by && submitted_by !== id.userId ? cx.realNameOf(submitted_by, id.tenantId) : null }));
     // 第 74 批 FX9（A·P3-2）：我提交、被同事退回的成果（首页“某某退回了 1 份”）；只列我仍在册的事项
     const mine = new Set(cx.db.all<{ matter_id: string }>(`SELECT matter_id FROM open_matter_members WHERE user_id = ? AND removed_at IS NULL`, [id.userId]).map((r) => r.matter_id));
     const returned = returnedToMe(cx.db, id.userId)
@@ -1043,7 +1251,7 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
   // 起草前的论点与依据（v9.4 第 19 批 C-04）：任务页逐条确认；文字为令牌形态，界面还原显示
   "outlines.list": (p, id) => {
     const matter = requireMatterAccess(cx.db, String(p?.matter_id ?? ""), id);
-    return { outlines: listOutlines(cx.db, matter.matter_id, { run_id: p?.run_id }) };
+    return { outlines: listOutlines(cx.db, matter.matter_id, { run_id: p?.run_id }).map((o) => (o.status === "proposed" ? { ...o, loose_facts: looseFacts(cx.db, matter.matter_id, o) } : o)) };
   },
   "outlines.decide": (p, id) => {
     const matter = requireMatterAccess(cx.db, String(p?.matter_id ?? ""), id);
@@ -1051,9 +1259,18 @@ export const runsHandlers = (cx: ApiContext): Record<string, Handler> => ({
     // confirm_facts（第 28 批）：同一事务里先确认留下的论点引用的待确认事实，再确认提纲，提纲里的事实状态随之刷新
     const { outline, factIds } = cx.db.tx(() => {
       const ids = p?.confirm_facts === true ? outlineFactsToConfirm(cx.db, matter.matter_id, p?.outline_id, p?.decisions) : [];
+      // 论点没引用、律师在卡上逐条勾了的（T3）：只认本事项里仍待确认的
+      const also = new Set(Array.isArray(p?.also_facts) ? p.also_facts.map(String) : []);
+      const row = also.size > 0 ? listOutlines(cx.db, matter.matter_id).find((x) => x.outline_id === p?.outline_id && x.status === "proposed") : undefined;
+      if (row) for (const f of looseFacts(cx.db, matter.matter_id, row)) if (also.has(f.fact_id)) ids.push(f.fact_id);
       for (const fid of ids) decideFact(cx.db, matter.matter_id, id.userId, { fact_id: fid, decision: "confirm" });
       const o = decideOutline(cx.db, matter.matter_id, id.userId, { outline_id: p?.outline_id, decisions: p?.decisions, note: p?.note });
       if (ids.length > 0) refreshOutlineFacts(cx.db, o.outline_id);
+      // 我方发起的（起诉状、申请书）：定过的论点一并写进争点页（D-621）
+      if (/起诉状|申请书/.test(o.doc_kind) && !/反诉|答辩|保全|执行/.test(o.doc_kind)) {
+        const view = confirmedView(o);
+        for (const x of oursFromOutline(cx.chainDeps(id), matter.matter_id, id.userId, view)) elementsFromOutline({ ...cx.chainDeps(id), ...(cx.tokens ? { tokens: cx.tokens } : {}) }, { matterId: matter.matter_id, userId: id.userId }, x.issue_id, view[x.at]!.basis);
+      }
       return { outline: ids.length > 0 ? (listOutlines(cx.db, matter.matter_id, { run_id: o.run_id ?? undefined }).find((x) => x.outline_id === o.outline_id) ?? o) : o, factIds: ids };
     });
     for (const fid of factIds) {

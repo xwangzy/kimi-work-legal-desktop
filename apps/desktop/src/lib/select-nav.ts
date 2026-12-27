@@ -1,7 +1,8 @@
 /**
  * 统一下拉框（Z3 #15、V-c）的键盘导航：纯函数，跳过不可选项，供 components/Select.tsx 与用例共用。
  */
-export type SelectOption = { value: string; label: string; disabled?: boolean; hint?: string };
+/** group：同组的排在一起，组名只在每组最前写一次。 */
+export type SelectOption = { value: string; label: string; disabled?: boolean; hint?: string; group?: string };
 
 export type NavKey = "ArrowDown" | "ArrowUp" | "Home" | "End";
 

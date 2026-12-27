@@ -3,31 +3,11 @@
  * 律师层（默认可见）与处理细节（默认收起；UIUX P0-4）分开；工程原因码经映射表转中文。
  */
 import type { RunEvent, RunMode } from "../api.ts";
-import { ARTIFACT_LABELS, methodName, MODE_LABELS, RUN_STATUS_LABELS } from "./labels.ts";
+import { askedLine } from "./question-answers.ts";
+import { ARTIFACT_LABELS, methodName, MODE_LABELS, RUN_STATUS_LABELS, skillLine } from "./labels.ts";
+import { planWords } from "./lawyer-words.ts";
 import { modeChipLabel } from "./mode-options.ts";
-
-export const TOOL_LABELS: Record<string, string> = {
-  // V16：与 materials.read_excerpt 同名（原“读取材料 / 阅读材料”交替出现）
-  Read: "阅读材料",
-  Glob: "查找文件",
-  Grep: "检索材料内容",
-  Write: "写草稿",
-  Edit: "修改草稿",
-  Bash: "在本机计算 / 整理数据",
-  WebSearch: "联网查资料",
-  FetchURL: "打开网页",
-  Agent: "子任务",
-  AgentSwarm: "同时做几项核对",
-  TodoList: "任务清单",
-  TaskList: "正在计算",
-  TaskOutput: "查看计算结果",
-  TaskStop: "停下一项计算",
-  EnterPlanMode: "制定计划",
-  ExitPlanMode: "提交计划",
-  AskUserQuestion: "向你提问",
-  ReadMediaFile: "查看图片",
-  Skill: "使用方法模板",
-};
+import { LEGAL_TOOL_LABELS, TOOL_LABELS } from "./tool-labels.ts";
 
 /** 上游说的是余额或额度不足（不是连不上）：与内核给律师的失败说明同一口径（V16 第 41 批真实走查：额度用完时这一步写成“AI 服务连不上”，下一行又写“余额或额度不足”） */
 const QUOTA_RE = /额度不足|预扣费|余额不足|insufficient[_ ]?(?:quota|balance|credit)|quota[_ ]?exceeded|billing|欠费/i;
@@ -52,40 +32,6 @@ const SKIP_REASONS: Record<string, string> = {
   limit: "超过数量上限",
   instructions: "助手指令文件，不作为成果",
   unreadable: "无法解密读取（文件损坏，或不是经本软件写入的）",
-};
-
-/** 法律工具的中文名（律师层；原始工具名只在“处理细节”里出现）。 */
-const LEGAL_TOOL_LABELS: Record<string, string> = {
-  "materials.read_excerpt": "阅读材料",
-  "materials.digest": "通读材料要点",
-  "law.get_version": "查法条版本",
-  "law.get_article": "查看条文原文",
-  "law.search": "检索法规",
-  "citations.verify": "核对引用",
-  "calc.interest": "计算利息与违约金",
-  "calc.deadline": "计算期限",
-  "calc.labor": "计算经济补偿",
-  "calc.court_fee": "计算诉讼费",
-  "calc.ledger": "计算欠款、利息与抵充",
-  "evidence.rules_check": "核对证据形式规则",
-  "calc.litigation_budget": "测算诉讼成本与回收",
-  "viz.case_board": "生成诉讼可视化图表",
-  "rules.propose": "起草审查要点",
-  "redact.scan": "检查个人信息",
-  "materials.list": "阅读材料",
-  "riskcards.submit": "找出风险",
-  "outline.submit": "列出论点与依据",
-  "outline.get": "读取你确认的论点",
-  "riskcards.list": "查看审查结论",
-  "facts.submit": "整理事实",
-  "facts.list": "查看事实",
-  "xlsx.render_table": "生成表格",
-  "xlsx.edit_cells": "修改表格",
-  "docx.render_report": "生成 Word 文书",
-  "docx.revise": "在原件上修订",
-  "docx.amend_revision": "补交修订",
-  "docx.edit_draft": "修改文书草稿",
-  "docx.compare": "比对两版合同",
 };
 
 /** 没交出文书的原因（与内核 primaryDeliverableMissing 的 cause 对应）。 */
@@ -122,7 +68,6 @@ export interface Step {
   at?: string;
   /** 时刻之外的补充说明。 */
   meta?: string;
-  agent?: string;
   detail?: string;
   /** 较长的正文：收起，点开看。 */
   fold?: { label: string; text: string } | undefined;
@@ -130,66 +75,33 @@ export interface Step {
   drafts?: string[];
   /** 这一行是一次运行的开始（run.started；“重新运行”会再来一次）。 */
   attemptStart?: true;
+  /** 这一行是一次工具调用（V56）：工具名（决定图标）与一小段细节（哪份文件、哪一条）。 */
+  tool?: { name: string; arg: string };
+  /** 这一行是一段思考（V56 D-540）。 */
+  thought?: { text: string; startedAt?: string; durationMs?: number };
+  /** 这一行是助手动手之前写的话（V56 D-540），按正文排。 */
+  said?: string;
+  /** 律师在任务进行中补的一句 */
+  asked?: string;
+  /** 结束时内核列出的没做完、要律师核对的事（run.partial / run.succeeded 的 remaining）。 */
+  remaining?: string[];
 }
 
-/** 时间线的一行：普通步骤，或同一子任务的若干步骤合成的一组（Y4 #33：子任务折叠，默认只显示一行）。 */
-export type TimelineItem =
-  | { kind: "step"; step: Step; label?: string }
-  | { kind: "sub"; key: string; agent: string; label: string; steps: Step[]; failed: boolean; done: boolean };
+/** 查阅、核对、计算这一类步骤：助手没查成会换个办法接着做，不当成“没做完的事”报给律师。 */
+const LOOKUPS = /^(?:阅读材料|检索材料内容|找出风险|查看条文原文|查法条版本|检索法规|核对引用|计算\S.*)$/;
 
-/** 连续多次只算一步的律师层动作（Z3 #29）：看目录、读原文都是“阅读材料”；每张风险卡一次提交合成“找出 n 处风险”。 */
-const MERGEABLE_TITLES = new Set(["阅读材料", "找出风险"]);
-/**
- * 连续多次合成一行并写出次数的律师层动作（V16：真实任务里连续 8 行“查看条文原文”刷屏）。
- * 值为次数的量词；“计算…”类（计算利息与违约金、计算期限等）按前缀归入。
- */
-const COUNTED_TITLES: Record<string, string> = {
-  查看条文原文: "条",
-  查法条版本: "条",
-  检索法规: "次",
-  核对引用: "次",
-};
-function countUnit(title: string): string | undefined {
-  return COUNTED_TITLES[title] ?? (/^计算\S/.test(title) ? "次" : undefined);
-}
-
-/**
- * 合并连续的同类步骤（Z3 #29；V16 扩到查条文、检索法规、核对引用、计算类）：同一子任务里紧挨着的同名律师层步骤合成一行
- * （中间夹着的处理细节不打断）；查条文等写出次数（“查看条文原文（8 条）”）；有风险卡总数时写“找出 n 处风险”。
- * 只合并律师层工具步骤，不碰联网与确认。纯函数。
- */
-export function mergeRepeatSteps(steps: Step[], riskTotal?: number): Step[] {
-  const out: Step[] = [];
-  /** out 下标 → 合并前的标题与次数（只给计次的步骤）。 */
-  const counted = new Map<number, { base: string; n: number }>();
+/** 连续生成多份草稿合成一行“生成 n 份草稿，待你复核”，名称放进说明（v9.4 U1 #12：原来 6 行逐份列出）。纯函数。 */
+export function mergeRepeatSteps(steps: Step[]): Step[] {
   const DRAFT = /^草稿已生成：(.*)$/;
+  const out: Step[] = [];
   for (const s of steps) {
     const prev = out[out.length - 1];
-    // 连续生成多份草稿合成一行“生成 n 份草稿，待你复核”，名称放进说明（v9.4 U1 #12：原来 6 行逐份列出）
     const m = s.level === "lawyer" ? DRAFT.exec(s.title) : null;
-    if (m && prev && prev.level === "lawyer" && prev.agent === s.agent && (prev.drafts || DRAFT.test(prev.title))) {
+    if (m && prev && prev.level === "lawyer" && (prev.drafts || DRAFT.test(prev.title))) {
       const names = [...(prev.drafts ?? [DRAFT.exec(prev.title)![1]!]), m[1]!];
-      out[out.length - 1] = { ...prev, title: `生成 ${names.length} 份草稿，待你复核`, drafts: names, detail: names.join("、"), at: s.at ?? prev.at };
-      continue;
-    }
-    if (s.level === "lawyer" && (MERGEABLE_TITLES.has(s.title) || countUnit(s.title))) {
-      // 往回找上一条律师层步骤（处理细节不打断合并）
-      let j = out.length - 1;
-      while (j >= 0 && out[j]!.level === "detail") j--;
-      const last = j >= 0 ? out[j]! : undefined;
-      const lastBase = counted.get(j)?.base ?? last?.title;
-      if (last && lastBase === s.title && last.agent === s.agent) {
-        const icon = last.icon === "fail" || s.icon === "fail" ? "fail" : last.icon === "wait" || s.icon === "wait" ? "wait" : "ok";
-        const unit = countUnit(s.title);
-        const n = (counted.get(j)?.n ?? 1) + 1;
-        if (unit) counted.set(j, { base: s.title, n });
-        out[j] = { ...last, icon, at: s.at ?? last.at, detail: last.detail ?? s.detail, title: unit ? `${s.title}（${n} ${unit}）` : last.title };
-        continue;
-      }
-    }
-    out.push(s);
+      out[out.length - 1] = { ...prev, title: `生成 ${names.length} 份草稿，等你核对`, drafts: names, detail: names.join("、"), at: s.at ?? prev.at };
+    } else out.push(s);
   }
-  if (riskTotal && riskTotal > 0) return out.map((s) => (s.title === "找出风险" && s.icon !== "wait" ? { ...s, title: `找出 ${riskTotal} 处风险` } : s));
   return out;
 }
 
@@ -220,57 +132,11 @@ export function isMethodReference(tool: string, description: unknown): boolean {
 const NETWORK_TITLES = new Set(["联网查资料", "打开网页"]);
 
 /**
- * 子任务折叠（复核 S7B-05）：同一子任务的全部步骤（并发子任务交错出现时也归到一起）合成一组，放在它第一次出现的位置；
- * 只有一步的不包成组；联网步骤不折叠；子任务按出现顺序称“子任务 1、2……”，不显示引擎内部编号。纯函数。
- */
-export function groupSubtaskSteps(steps: Step[]): TimelineItem[] {
-  const order: string[] = [];
-  const byAgent = new Map<string, Step[]>();
-  for (const s of steps) {
-    if (!s.agent) continue;
-    if (!order.includes(s.agent)) order.push(s.agent);
-    if (NETWORK_TITLES.has(s.title)) continue;
-    if (!byAgent.has(s.agent)) byAgent.set(s.agent, []);
-    byAgent.get(s.agent)!.push(s);
-  }
-  const labelOf = (agent: string) => `子任务 ${order.indexOf(agent) + 1}`;
-  const out: TimelineItem[] = [];
-  const placed = new Set<string>();
-  for (const s of steps) {
-    if (!s.agent) {
-      out.push({ kind: "step", step: s });
-      continue;
-    }
-    const group = byAgent.get(s.agent);
-    if (NETWORK_TITLES.has(s.title) || !group) {
-      out.push({ kind: "step", step: s, label: labelOf(s.agent) });
-      continue;
-    }
-    if (group.length === 1) {
-      out.push({ kind: "step", step: s, label: labelOf(s.agent) });
-      continue;
-    }
-    if (placed.has(s.agent)) continue;
-    placed.add(s.agent);
-    out.push({
-      kind: "sub",
-      key: `sub-${s.key}`,
-      agent: s.agent,
-      label: labelOf(s.agent),
-      steps: group,
-      failed: group.some((x) => x.icon === "fail"),
-      done: group.every((x) => x.icon !== "wait"),
-    });
-  }
-  return out;
-}
-
-/**
  * 律师层只在关键步骤显示时刻（Y4 R-12，复核 S7B-06）：第一步、最后一步、需要你处理或没有完成的步骤；其余律师层步骤不显示时刻。
  * 返回应显示时刻的步骤 key（处理细节层另按时分秒显示）。纯函数。
  */
 export function keyStepKeys(steps: Step[]): Set<string> {
-  const lawyer = steps.filter((s) => s.level === "lawyer");
+  const lawyer = steps.filter((s) => s.level === "lawyer" && !s.tool && !s.thought && !s.said && !s.asked);
   const keys = new Set<string>();
   if (lawyer[0]) keys.add(lawyer[0].key);
   if (lawyer.at(-1)) keys.add(lawyer.at(-1)!.key);
@@ -283,7 +149,7 @@ export function keyStepKeys(steps: Step[]): Set<string> {
  * 步数是律师层的步骤数（处理细节不算）。纯函数。
  */
 export function processSummary(steps: readonly Step[], startedAt?: string | null): string {
-  const lawyer = steps.filter((s) => s.level === "lawyer");
+  const lawyer = steps.filter((s) => s.level === "lawyer" && !s.thought && !s.said && !s.asked);
   const times = steps.map((s) => (s.at ? Date.parse(s.at) : NaN)).filter((t) => Number.isFinite(t));
   const start = startedAt && Number.isFinite(Date.parse(startedAt)) ? Math.min(Date.parse(startedAt), ...times) : times.length ? Math.min(...times) : NaN;
   const end = times.length ? Math.max(...times) : NaN;
@@ -301,12 +167,13 @@ export function durationText(ms: number): string {
   return `${Math.floor(s / 3600)} 小时 ${Math.floor((s % 3600) / 60)} 分`;
 }
 
+const LOOKED_BACK = "复核人回看：";
 /**
  * 结束后要一眼看到的问题（V18 A1 #3）：律师层里没有完成（fail）或只完成一部分（dot）的步骤，去掉最后那条“部分完成 / 失败”本身
  * （状态已写在结果区标题里），同名的只留最后一条。纯函数。
  */
 export function problemSteps(steps: readonly Step[]): Step[] {
-  const STATUS_TITLES = new Set(["部分完成", "失败", "已取消", "已超时", "已过期", "对账中"]);
+  const STATUS_TITLES = new Set(["部分完成", "失败", "已停止", "已取消", "已超时", "已过期", "对账中"]);
   const out = new Map<string, Step>();
   // 只看最后一次运行：“重新运行”之后，上一次的失败（例如额度暂停、连不上）已经过去了，不再列成“没做完的地方”（第 44 批真实验收）
   let from = 0;
@@ -316,17 +183,33 @@ export function problemSteps(steps: readonly Step[]): Step[] {
       break;
     }
   }
+  // 内核写明了没做完的是哪几件：照它列。助手中途换了办法做成的工具步骤不再当成“没做完”（V56：律师看到的是“检索材料内容”四个字）
+  const left = remainingOf(steps);
+  // 改了两轮的回看两次：只有最后一次算数，头一次说没改好的后来可能已经改好；内核的清单里已经写了的也不再列一遍（第九轮走查）
+  const looked = steps.slice(from).filter((s) => s.title.startsWith(LOOKED_BACK));
   for (const s of steps.slice(from)) {
+    if (looked.includes(s) && (s !== looked.at(-1) || left.some((t) => /没有落实|还没改好/.test(t)))) continue;
+    if (left.length > 0 && s.tool) continue;
     if (s.level !== "lawyer" || (s.icon !== "fail" && s.icon !== "dot")) continue;
     if (STATUS_TITLES.has(s.title) && !s.detail) continue;
     // 自动重试中的失败后来恢复了，不算问题；读材料、查条文这类工具步骤失败时助手会换个办法接着做，单写一个“阅读材料”也说明不了什么
-    if (/正在自动重试/.test(s.title) || MERGEABLE_TITLES.has(s.title) || countUnit(s.title.replace(/（\d+ [条次]）$/, ""))) continue;
+    if (/正在自动重试/.test(s.title) || LOOKUPS.test(s.title)) continue;
     // “失败”这类状态行带原因时，直接写原因
     const item = STATUS_TITLES.has(s.title) ? { ...s, title: s.detail!, detail: undefined } : s;
     out.delete(item.title);
     out.set(item.title, item);
   }
-  return [...out.values()];
+  // 同一件事两处都写了（“没有交出《X》”与“没有交出《X》：助手只交了表格……”）：留写得全的那条
+  const all = [...left.map((title, i): Step => ({ key: `left:${i}`, level: "lawyer", icon: "dot", title })), ...out.values()];
+  return all.filter((s) => !all.some((o) => o !== s && o.title.length > s.title.length && o.title.startsWith(s.title)));
+}
+/** 最后一次运行结束时内核列出的、没做完或要律师核对的事。纯函数。 */
+export function remainingOf(steps: readonly Step[]): string[] {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if (steps[i]!.remaining) return steps[i]!.remaining!;
+    if (steps[i]!.attemptStart) break;
+  }
+  return [];
 }
 
 /** 联网检索/抓取实际发出的内容（来自本机去向记录，按工具调用编号关联；v9.2 Y4 P0-A）。 */
@@ -382,6 +265,8 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
   const toolIndex = new Map<string, number>();
   const approvalIndex = new Map<string, number>();
   const questionIndex = new Map<string, number>();
+  const back = events.filter((e) => e.type === "review.followup").at(-1)?.payload ?? null;
+  const allSettled = back !== null && back.failed !== true && Array.isArray(back.open) && back.open.length === 0 && Array.isArray(back.unknown) && back.unknown.length === 0;
   for (const e of events) {
     const p = e.payload ?? {};
     // 时间不拼进说明文字：执行页按层级显示（律师层相对时间、处理细节时分秒、悬停完整时间；Y4 R-12）
@@ -398,16 +283,26 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
         steps.push({ key: `${e.event_id}`, level: "detail", icon: "ok", title: `做法：${p.mode in MODE_LABELS ? modeChipLabel({ mode: p.mode as RunMode, planFirst: !!p.plan_first }) : String(p.mode ?? "—")}`, at });
         break;
       case "materials.loaded":
-        steps.push({ key: `${e.event_id}`, level: "lawyer", icon: p.failed ? "fail" : "ok", title: Number(p.requested) === 0 ? "开始处理" : `已读完 ${p.loaded}/${p.requested} 份材料${p.failed ? `，${p.failed} 份无法读取` : ""}`, at });
+        steps.push({ key: `${e.event_id}`, level: "lawyer", icon: p.failed ? "fail" : "ok", title: Number(p.requested) === 0 ? "开始处理" : `备好 ${p.loaded}/${p.requested} 份材料${p.failed ? `，${p.failed} 份无法读取` : ""}`, at });
         break;
       case "plan.created":
         // 内核的内部步骤（“启动 Agent 宿主（独立进程，非系统沙箱）→ 执行并镜像事件 → 结算”）对律师没有信息量，还会被读成安全缺陷：
         // 不进时间线，只留在任务事件与诊断包里（第 27 批，评审 U3-02）
         break;
+      // 思考与过程中写的话只留在发起任务的那台电脑上：同事电脑上没有正文，这一行就不出现
+      case "agent.thought":
+        if (typeof p.text === "string" && p.text) steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "ok", title: "思考", at, thought: { text: p.text, ...(p.started_at ? { startedAt: String(p.started_at) } : {}), ...(Number.isFinite(p.duration_ms) ? { durationMs: Number(p.duration_ms) } : {}) } });
+        break;
+      case "agent.said":
+        if (typeof p.text === "string" && p.text) steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "ok", title: "助手说明", at, said: p.text });
+        break;
+      case "agent.user_said":
+        if (typeof p.text === "string" && p.text) steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "ok", title: "你补充的要求", at, asked: p.text });
+        break;
       case "agent.tool_started": {
         const name = String(p.tool ?? "");
         // 进展通知只在“进展”面板显示（复核 S5B-01：上游每隔几次工具调用会催一次通知，不能每条都成为时间线步骤）
-        if (name === "AskUserQuestion" || name === "ExitPlanMode" || name === "EnterPlanMode" || name === "NotifyUser") break;
+        if (name === "AskUserQuestion" || name === "ExitPlanMode" || name === "NotifyUser") break;
         toolIndex.set(String(p.tool_call_id), steps.length);
         // 联网检索与抓取：不显示 Agent 自述（可能是改写前、含当事人名称的检索式，UIUX 增量评审 P0-A）——实际发出的内容见“数据去向”
         const network = name === "WebSearch" || name === "FetchURL";
@@ -423,10 +318,10 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
           // 任务清单每更新一次就是一步（真实任务里出现 6 次）：对律师没有信息量，收进处理细节（V16）
           level: name === "Skill" || name === "TodoList" || methodRef ? "detail" : "lawyer",
           icon: "wait",
-          title: methodRef ? "查阅方法参考资料" : toolLabel(name),
+          title: methodRef ? "查阅技能参考资料" : toolLabel(name),
+          tool: { name, arg: typeof p.arg === "string" && !methodRef ? p.arg : "" },
           at,
           meta: network && !s ? "实际发出的内容见右侧“数据去向”" : undefined,
-          agent: p.agent_id && p.agent_id !== "main" ? String(p.agent_id) : undefined,
           detail: s ? sentDetail(s) : desc,
         });
         break;
@@ -460,13 +355,21 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
         steps.push({ key: `${e.event_id}`, icon: "wait", level: "lawyer", title: `需要${who}确认：${toolLabel(String(p.tool ?? ""))}`, at });
         break;
       case "agent.approval_auto":
-        steps.push({ key: `${e.event_id}`, icon: "ok", level: "detail", title: "未要求先看计划，直接执行", at });
+        if (p.reason === "invalid_request") steps.push({ key: `${e.event_id}`, icon: "fail", level: "detail", title: "有一条检索请求写得不合格，没有发出，助手在改", at });
+        else if (p.reason === "lookup_blocked") steps.push({ key: `${e.event_id}`, icon: "fail", level: "lawyer", title: /关掉/.test(String(p.why ?? "")) ? "没有查外部数据库：负责人关掉了这个事项的外部检索。任务接着做" : "没有查外部数据库：这个事项的客户授权没列到。任务接着做；要查的话，先到“客户授权”里补记", at });
+        else if (p.reason === "plan_agreed") steps.push({ key: `${e.event_id}`, icon: "ok", level: "lawyer", title: "按你定的改好了计划，接着做", at, ...(typeof p.text === "string" && p.text.trim() ? { fold: { label: "看改好的计划", text: planWords(p.text) } } : {}) });
+        else steps.push({ key: `${e.event_id}`, icon: "ok", level: "detail", title: "未要求先看计划，直接执行", at });
         break;
       case "agent.approval_decided": {
         const i = approvalIndex.get(String(p.approval_id));
         // 退回计划（第 29 批真实走查）：律师写了修改意见退回计划，助手会按意见重写计划——不是“跳过”
         const plan = i !== undefined && /提交计划/.test(steps[i]?.title ?? "");
         if (i !== undefined && steps[i]) steps[i] = { ...steps[i]!, icon: p.decision === "approve" ? "ok" : "fail" };
+        // 同意了就在原来那一行上改写，不再另起一行“你已同意”（V57：一次确认占了三行）
+        if (p.decision === "approve" && i !== undefined && steps[i]) {
+          steps[i] = { ...steps[i]!, title: `${steps[i]!.title.replace(/^需要.*?确认：/, "你已同意：")}${p.scope === "task" ? "（这个任务里同类的不再问）" : ""}` };
+          break;
+        }
         steps.push({ key: `${e.event_id}`, icon: p.decision === "approve" ? "ok" : "fail", level: "lawyer", title: p.decision === "approve" ? `你已同意${p.scope === "task" ? "（本任务内同类不再询问）" : ""}` : plan ? "你退回了计划，助手按你的意见修改" : "你没有同意，已跳过", at });
         break;
       }
@@ -476,11 +379,6 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
         steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "fail", title: "确认已超时，已跳过这一步", at });
         break;
       }
-      case "agent.subagent":
-        // 子任务起止：进展面板里逐项显示；时间线只在没有完成时提醒律师
-        if (p.event === "failed") steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "fail", title: "有一个子任务没有完成，主任务会继续", at });
-        else steps.push({ key: `${e.event_id}`, level: "detail", icon: p.event === "spawned" ? "wait" : "ok", title: p.event === "spawned" ? "开始一个子任务" : `子任务${p.event === "done" ? "完成" : p.event === "cancelled" ? "已停止" : "暂停"}`, at });
-        break;
       case "agent.compaction":
         steps.push(
           p.event === "failed"
@@ -489,16 +387,31 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
         );
         break;
       case "agent.skill":
-        steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "ok", title: `按《${methodName(skillTitles[String(p.skill)] ?? String(p.skill))}》的方法处理`, at });
+        steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "ok", title: skillLine(skillTitles[String(p.skill)] ?? String(p.skill)), at, tool: { name: "Skill", arg: "" } });
         break;
       case "agent.question":
         questionIndex.set(String(p.question_id), steps.length);
-        steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "wait", title: `需要${who}定一下`, at });
+        steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "wait", title: `等${who}定一下`, at });
         break;
       case "agent.question_answered": {
         const i = questionIndex.get(String(p.question_id));
-        if (i !== undefined && steps[i]) steps[i] = { ...steps[i]!, icon: "ok" };
-        steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "ok", title: "已回答", at });
+        // 问的那一行换成助手问的话，答的画成律师自己的话（V57：原来只剩“需要你定一下”“已回答”两行，看不出问了什么、答了什么）
+        const qa = (Array.isArray(p.answer_lines) ? p.answer_lines : []).flatMap((l: unknown) => {
+          const m = typeof l === "string" ? /^问：([\s\S]*?)　答：([\s\S]+)$/.exec(l) : null;
+          return m ? [{ q: m[1]!.trim(), a: m[2]!.trim() }] : [];
+        });
+        if (!p.dismissed && qa.length > 0 && i !== undefined && steps[i]) {
+          const skipped = (Array.isArray(p.skipped) ? p.skipped : []).filter((x: any): x is { no: number; q: string } => typeof x?.no === "number" && typeof x?.q === "string");
+          // 题号照提问卡上的；没答的题也列着问了什么
+          const nos = Array.from({ length: qa.length + skipped.length }, (_, k) => k + 1).filter((n) => !skipped.some((x) => x.no === n));
+          const all = [...qa.map((x, k) => ({ no: nos[k]!, q: x.q })), ...skipped].sort((a, b) => a.no - b.no).map((x) => ({ no: x.no, q: askedLine(x.q) }));
+          steps[i] = { ...steps[i]!, icon: "ok", title: `问你：${all.length === 1 ? all[0]!.q : all.map((x) => `${x.no}. ${x.q}`).join(" ")}` };
+          steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "ok", title: "你的回答", at, asked: all.length === 1 ? qa[0]!.a : qa.map((x, k) => `${nos[k]!}. ${x.a}`).join("\n") });
+          if (skipped.length > 0) steps.push({ key: `${e.event_id}-skip`, level: "lawyer", icon: "ok", title: `第 ${skipped.map((x) => x.no).join("、")} 题没答：助手按自己的判断往下写，在答复里写明是怎么处理的`, at });
+          break;
+        }
+        if (i !== undefined && steps[i]) steps[i] = { ...steps[i]!, icon: "ok", ...(p.dismissed ? { level: "detail" as const } : { title: "助手问了你几个问题" }) };
+        steps.push({ key: `${e.event_id}`, level: p.dismissed ? "detail" : "lawyer", icon: "ok", title: p.dismissed ? "助手收回了这个问题" : "你跳过了，助手按自己的判断往下做", at });
         break;
       }
       case "agent.workspace_skipped":
@@ -516,19 +429,20 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
       }
       // 独立复核（V13 第 38 批）：文书交出后由内核另起一次不带起草上下文的复核，意见交回助手逐条处理
       case "review.started":
-        steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "wait", title: "独立复核：另一位“复核人”只看委托、材料和交出的文书，逐项复核", at });
+        steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "wait", title: p.small === true ? "改动不大：只核对改过的几处和它们牵连到的地方，不整份重核" : "独立复核：另一位“复核人”只看委托、材料和交出的文书，逐项复核", at });
         break;
       case "review.completed": {
         const n = Number(p.findings ?? 0);
         const must = Number(p.must ?? 0);
+        const small = events.some((x) => x.type === "review.started" && x.payload?.small === true);
         // D-223：只有建议、没有必须改的不再自动交回修改（是否交回由紧随其后的事件说明：review.skipped suggestions_only 或 review.fix_started）
         steps.push({
           key: `${e.event_id}`,
           level: "lawyer",
           icon: "ok",
-          title: n === 0 ? "独立复核未发现实质问题" : must > 0 ? `独立复核提出 ${n} 条意见（其中必须改 ${must} 条），已交回助手处理` : `独立复核提出 ${n} 条建议，没有必须改的`,
+          title: n === 0 ? (small ? "改过的几处没有发现实质问题" : "独立复核未发现实质问题") : must > 0 ? `独立复核提出 ${n} 条意见（其中必须改 ${must} 条），已交回助手处理` : `独立复核提出 ${n} 条建议，没有必须改的`,
           at,
-          detail: n === 0 ? undefined : must > 0 ? "意见见成果《独立复核意见》；处理结果见最终答复的“独立复核处理情况”" : "意见见成果《独立复核意见》",
+          detail: n === 0 ? undefined : must > 0 ? "意见和逐条怎么处理的，都在成果《独立复核意见》里" : "意见见成果《独立复核意见》",
         });
         break;
       }
@@ -560,7 +474,7 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
       // V16 第 41 批（偏离 D-178）：审查与出建议修订稿分两段，各有各的时限
       case "argument_brief.ready":
         if (typeof p.text === "string" && p.text)
-          steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "ok", title: "起草前先单独想了一遍说理，供助手选用", fold: { label: "看说理参考（不是成果，没有经过核对）", text: p.text }, at });
+          steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "ok", title: `${p.about === "premise" ? "动笔前先核了一遍材料里的事实，供助手对照" : (p.about === "opinion" || p.about === "contract") ? "动笔前先单独想了一遍难点，供助手对照" : "起草前先单独想了一遍说理，供助手选用"}${p.cut === true ? "（到点停下，没写完）" : ""}`, fold: { label: p.about === "premise" ? "看对出了什么（不是成果，没有经过核对）" : (p.about === "opinion" || p.about === "contract") ? "看想到了什么（不是成果，没有经过核对）" : "看说理参考（不是成果，没有经过核对）", text: p.text }, at });
         break;
       case "redline.started":
         steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "wait", title: "审查已交出，助手接着在原件上写建议修订稿", at });
@@ -582,7 +496,10 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
         steps.push(
           // V16 第 41 批：有必须改的意见、修改轮正常结束却没改动任何文书或表格（revised 为 0）——如实提示律师核对，不写“已处理完”
           p.status === "succeeded" && Number(p.must ?? 0) > 0 && p.revised !== undefined && Number(p.revised) === 0
-            ? { key: `${e.event_id}`, level: "lawyer", icon: "dot", title: `独立复核提出 ${Number(p.must)} 条必须改的意见，修改轮没有改动任何文书或表格`, at, detail: "处理理由见最终答复的“独立复核处理情况”，请对照《独立复核意见》核对" }
+            ? // 回看认定这几条都处理妥了的（文件里本来就写对了，或者不改有道理），不是没做完
+              allSettled
+              ? { key: `${e.event_id}`, level: "lawyer", icon: "ok", title: "助手逐条核过复核意见，文件没有再改", at, detail: "每条的理由在《独立复核意见》末尾" }
+              : { key: `${e.event_id}`, level: "lawyer", icon: "dot", title: `独立复核提出 ${Number(p.must)} 条必须改的意见，助手没有改动文件`, at, detail: "每条的理由在《独立复核意见》末尾，请逐条看一眼" }
             : p.status === "succeeded"
             ? { key: `${e.event_id}`, level: "lawyer", icon: "ok", title: p.patch_up === true ? "补改已交回，系统再核对一遍" : "复核意见已处理完", at }
             : reviewFixUnfinished(e.event_id, p, at),
@@ -595,13 +512,16 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
         const kept = Array.isArray(p.kept) ? p.kept.length : 0;
         const outlines = Number(p.outlines ?? 0);
         const parts = [
-          n > 0 ? `上一次运行的 ${n} 份文件收进“上一次运行的文件”，不算这次的成果，也不交给复核` : "",
+          n > 0 ? `上一次运行的 ${n} 份文件收进“上一次运行的文件”，不算这次的成果，也不送签发` : "",
           outlines > 0 ? "上一次确认的论点与依据不再沿用，这次起草前会重新请你确认" : "",
-          kept > 0 ? `你已提交复核或签发的 ${kept} 份保留不动` : "",
+          kept > 0 ? `你已送签发或已签发的 ${kept} 份保留不动` : "",
         ].filter(Boolean);
         steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "ok", title: "重新运行：按这一次的回答和计划重新做", at, ...(parts.length > 0 ? { detail: parts.join("；") } : {}) });
         break;
       }
+      case "agent.finish_resumed":
+        steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "ok", title: "程序中途退出过，这次从收尾接着做", at, detail: "文书已经写好、没有重写；没做完的核对和修改接着做" });
+        break;
       case "agent.primary_missing":
         // 主交付物核对（第 28 批）：文书类方法没交出 Word 文书——如实告诉律师，任务记部分完成
         steps.push({ key: `${e.event_id}`, level: "lawyer", icon: "fail", title: `没有交出《${String(p.primary ?? "文书")}》`, at, detail: PRIMARY_MISSING_CAUSES[String(p.cause)] ?? "" });
@@ -616,10 +536,10 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
         // 律师层只给一句可理解的说明（不显示英文错误与状态码）；原文进“处理细节”（UIUX 增量评审 P0-D）。
         // retryable 由内核保留（复核 B4-B21：此前被裁掉，“正在自动重试”永远不出现）
         // 模型通道不可达（provider.*，第 28 批演练）：直说 AI 服务连不上，不写“任务会尽量继续”
-        steps.push({ key: `${e.event_id}-l`, level: "lawyer", icon: "fail", title: p.retryable === true ? "AI 服务出了点问题，正在自动重试" : String(p.code ?? "").startsWith("provider.") ? (CLOUD_TLS_RE.test(String(p.message ?? "")) ? "连接云端的加密核对未通过，这一步没有发出：请联系律所 IT（设置 → 备份与安全 → 检测连接）" : OWN_QUOTA_RE.test(String(p.message ?? "")) ? "AI 额度暂时用到限制，这一步暂停" : QUOTA_RE.test(String(p.message ?? "")) ? "AI 服务账户的余额或额度不足，这一步没有完成" : "AI 服务连不上，这一步没有完成") : "这一步没有完成，任务会尽量继续", at });
+        steps.push({ key: `${e.event_id}-l`, level: "lawyer", icon: "fail", title: p.retryable === true ? "AI 服务出了点问题，正在自动重试" : String(p.code ?? "").startsWith("provider.") ? (CLOUD_TLS_RE.test(String(p.message ?? "")) ? "连接云端的加密核对未通过，这一步没有发出：请联系律所 IT（设置 → 帮助与诊断 → 检测连接）" : OWN_QUOTA_RE.test(String(p.message ?? "")) ? "AI 额度暂时用到限制，这一步暂停" : QUOTA_RE.test(String(p.message ?? "")) ? "AI 服务账户的余额或额度不足，这一步没有完成" : "AI 服务连不上，这一步没有完成") : "这一步没有完成，任务会尽量继续", at });
         // V16（审计第 8 条）：处理细节里只写出错代码，原始错误原文（常为英文）只进诊断信息
         // 第 46 批：执行页上不再出现“出错代码 provider.xxx”这类研发字样——写“出错详情已记录”，代码只进诊断信息
-        steps.push({ key: `${e.event_id}`, level: "detail", icon: "fail", title: "出错详情已记录", at, detail: "需要时可在 设置 → 备份与安全 导出诊断信息交给客服" });
+        steps.push({ key: `${e.event_id}`, level: "detail", icon: "fail", title: "出错详情已记录", at, detail: "需要时可在 设置 → 帮助与诊断 导出诊断信息交给客服" });
         break;
       case "agent.cancel_unconfirmed":
         // 停止请求与强制停止都没有得到本机助手的确认（复核 B4-B07：原文案“已强制停止”与事实相反）
@@ -636,7 +556,7 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
         steps.push({ key: `${e.event_id}`, level: "detail", icon: "ok", title: "AI 分析完成", at });
         break;
       case "artifact.drafted":
-        steps.push({ key: `${e.event_id}`, icon: "ok", level: "lawyer", title: `草稿已生成：${p.kind === "a1_workspace_file" ? p.filename : ARTIFACT_LABELS[p.kind] ?? p.filename ?? "成果"}`, at });
+        steps.push({ key: `${e.event_id}`, icon: "ok", level: "lawyer", title: String(p.kind).startsWith("a1_agent_draft") ? "答复写好了" : `草稿已生成：${p.kind === "a1_workspace_file" ? p.filename : ARTIFACT_LABELS[p.kind] ?? p.filename ?? "成果"}`, at });
         break;
       case "agent.outcome":
         // 原因码转中文（复核 B4-B23：不直接显示英文原因码）
@@ -657,6 +577,7 @@ export function buildSteps(events: RunEvent[], skillTitles: Record<string, strin
           at,
           // 超时、过期同样写明原因与下一步（第 29 批上游不回应演练：原先只显示“已超时”）
           detail: e.type === "run.failed" || e.type === "run.timed_out" || e.type === "run.expired" ? String(p.error ?? p.reason ?? "") : undefined,
+          ...(Array.isArray(p.remaining) && p.remaining.length > 0 ? { remaining: p.remaining.filter((x: unknown): x is string => typeof x === "string" && x !== "") } : {}),
         });
         break;
       default:
@@ -685,7 +606,7 @@ export function cancelCauseLabel(cause: string): string {
 
 /** 助手结束原因（resolveAgentOutcome 与宿主收尾原因）→ 中文；未登记的原因码不直接显示英文。 */
 const OUTCOME_REASON_LABELS: Record<string, string> = {
-  cancelled: "已取消",
+  cancelled: "已停止",
   timed_out: "超过时限",
   expired: "已过期",
   host_reported_failure: "助手报告失败",
@@ -705,6 +626,7 @@ const OUTCOME_REASON_LABELS: Record<string, string> = {
   run_wall_deadline_exceeded: "超过总时长上限",
   run_stalled: "长时间没有进展，已停止（可以接着做）",
   prompt_rejected: "助手没能接这个任务，请换个说法再试",
+  tools_unavailable: "读材料、查法条的工具没有连上，这一次没有开始。请再试一次；还是不行，重新打开应用",
   host_exited: "处理意外中断，可以重新运行",
   start_failed: "启动失败",
   unknown_task: "任务不存在",
@@ -733,30 +655,36 @@ export function reusedArtifacts(events: readonly RunEvent[]): { artifact_version
   return out;
 }
 
-/** 时间线上的一段“已完成的步骤”（第 55 批）：折成一行，展开看逐步。 */
-export type FoldedItem = TimelineItem | { kind: "fold"; key: string; items: TimelineItem[] };
+/** 过程里的一段：连续的思考与工具步骤合成一个活动组（原厂 ActivityRun），助手写的话按正文排，其余是一行一件事。 */
+export type FlowItem = { kind: "step"; step: Step } | { kind: "activity"; key: string; steps: Step[] } | { kind: "said"; key: string; text: string } | { kind: "asked"; key: string; text: string; at?: string };
 
 /**
- * 把连续做完的步骤折起来（第 55 批）：一单任务常有十几步“阅读材料、查法条版本、查看条文原文……”，全部摊开后“现在在做什么 / 等你定什么”
- * 被挤到一屏之外。规则：连续做完的普通步骤里，去掉最前 head 个与最后 tail 个后中间至少还有 minFold 个，才把中间折成一行“已完成 N 步”
- * （只折两三步省不了地方，反而多一次点击）；
- * 失败的、等待中的、子任务组、联网步骤（律师要能直接看到实际发出了什么）不折，遇到它们这一段就结束。纯函数。
+ * 时间线排成原厂的样子（V56 D-540）：思考、读材料、查条文连着的合成一组，做完收成一行“查看条文原文 9 条 · 阅读材料 6 次”，点开逐条看；
+ * 确认、交稿、复核、失败这些要律师知道的事单独一行。联网步骤也单独一行：律师要能直接看到实际发出了什么。纯函数。
  */
-export function foldDoneSteps(items: readonly TimelineItem[], head = 1, tail = 2, minFold = 4): FoldedItem[] {
-  const foldable = (it: TimelineItem) => it.kind === "step" && it.step.icon === "ok" && !NETWORK_TITLES.has(it.step.title);
-  const out: FoldedItem[] = [];
-  let i = 0;
-  while (i < items.length) {
-    let j = i;
-    while (j < items.length && foldable(items[j]!)) j++;
-    const run = items.slice(i, j);
-    if (run.length >= head + tail + minFold) {
-      const mid = run.slice(head, run.length - tail);
-      const first = mid[0]!;
-      out.push(...run.slice(0, head), { kind: "fold", key: `fold:${first.kind === "step" ? first.step.key : i}`, items: mid }, ...run.slice(run.length - tail));
-    } else out.push(...run);
-    if (j < items.length) out.push(items[j]!);
-    i = j + 1;
+export function flowOf(steps: readonly Step[]): FlowItem[] {
+  const out: FlowItem[] = [];
+  for (const s of steps) {
+    if (s.said) {
+      out.push({ kind: "said", key: s.key, text: s.said });
+      continue;
+    }
+    if (s.asked) {
+      out.push({ kind: "asked", key: s.key, text: s.asked, ...(s.at ? { at: s.at } : {}) });
+      continue;
+    }
+    if (!s.thought && (!s.tool || NETWORK_TITLES.has(s.title))) {
+      out.push({ kind: "step", step: s });
+      continue;
+    }
+    const last = out.at(-1);
+    if (last?.kind === "activity") last.steps.push(s);
+    else out.push({ kind: "activity", key: s.key, steps: [s] });
   }
   return out;
+}
+
+/** 步骤图标对应的类名：dot 不能拼成 step-dot，那是圆点本身的类（V56 UI 评审：“部分完成”被压成 18px 宽一字一行）。 */
+export function stepClass(icon: string): string {
+  return icon === "dot" ? "note" : icon;
 }

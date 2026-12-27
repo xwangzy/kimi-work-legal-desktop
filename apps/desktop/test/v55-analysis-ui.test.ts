@@ -30,7 +30,7 @@ test("分析台五页各有地址；旧地址照常可用", () => {
 test("读到哪里了：没有文字的不算进应读；在读、没读、读完说法不同；失败的写文件名和原因", () => {
   const ev = (id: string, done: boolean) => ({ document_version_id: id, filename: `${id}.pdf`, digest: done ? {} : null }) as unknown as AnalysisView["evidence"][number];
   assert.equal(readLine({ evidence: [], reading: [], no_text: [] }), "还没有材料");
-  assert.equal(readLine({ evidence: [ev("a", false), ev("b", false)], reading: [], no_text: ["b"] }), "1 份材料，AI 还没开始读");
+  assert.equal(readLine({ evidence: [ev("a", false), ev("b", false)], reading: [], no_text: ["b"] }), "1 份材料，还没逐份摘要点");
   assert.equal(readLine({ evidence: [ev("a", true), ev("b", false)], reading: ["b"], no_text: [] }), "正在读 1 份，已读 1 / 2");
   assert.equal(readLine({ evidence: [ev("a", true), ev("b", false)], reading: [], no_text: [] }), "2 份材料，读过 1 份");
   assert.equal(readLine({ evidence: [ev("a", true), ev("b", false)], reading: [], no_text: ["b"] }), "1 份材料都读过了");
@@ -41,7 +41,7 @@ test("读到哪里了：没有文字的不算进应读；在读、没读、读�
 test("自动先读：敏感事项写明不会自动读；为本事项打开的、律所统一打开的说法不同", () => {
   assert.match(readAheadHint({ ...CASE, sensitive: true }), /敏感事项不会自动读/);
   assert.match(readAheadHint({ ...CASE, sensitive: true, read_ahead: true, read_ahead_by: "matter" }), /单独打开/);
-  assert.match(readAheadHint(CASE), /缺省关着/);
+  assert.match(readAheadHint(CASE), /默认关闭/);
   assert.match(readAheadHint({ ...CASE, read_ahead: true, firm_default: true }), /律所设为自动/);
 });
 

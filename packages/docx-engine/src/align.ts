@@ -5,7 +5,7 @@
  * 表格格子短、改一个数字就认不出，位置相同（同表同行同列）的给足相似度。
  */
 import { sha256Hex } from "@zr-legal/domain";
-import { BLOCK_RULE_VERSION, projectDocx, type BlockView, type DocProjection } from "./tracked.ts";
+import type { BlockView, DocProjection } from "./tracked.ts";
 
 export interface AlignItem {
   text: string;
@@ -118,12 +118,4 @@ const keyFor = (fileSha: string, i: number): string => `b${sha256Hex(`${fileSha}
 export function childBlockKeys(parent: { items: readonly AlignItem[]; keys: readonly string[] }, child: { items: readonly AlignItem[]; fileSha: string }): string[] {
   const map = alignItems(parent.items, child.items);
   return map.map((i, j) => (i === null ? keyFor(child.fileSha, j) : parent.keys[i]!));
-}
-
-/** 一份文件的投影与键（没有父版本时是根）。 */
-export function keyedProjection(docx: Buffer, parent?: { items: readonly AlignItem[]; keys: readonly string[] } | undefined): { projection: DocProjection; keys: string[]; items: AlignItem[]; rule: number } {
-  const projection = projectDocx(docx);
-  const items = alignItemsOf(projection);
-  const sha = sha256Hex(docx);
-  return { projection, items, keys: parent ? childBlockKeys(parent, { items, fileSha: sha }) : rootBlockKeys(sha, items.length), rule: BLOCK_RULE_VERSION };
 }

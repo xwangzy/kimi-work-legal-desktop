@@ -28,7 +28,10 @@ export function MattersPage() {
   };
   useEffect(load, []);
   // 示例事项置顶（Y4 §5 D-6）
-  const list = (matters ?? []).filter((m) => !q || [m.title, m.client_name, m.counterparty].some((x) => x?.includes(q))).sort((a, b) => Number(!!b.is_sample) - Number(!!a.is_sample));
+  const noParty = (matters ?? []).filter((m) => !m.is_sample && !m.client_name && !m.counterparty).length;
+  // 照右边写的时间排：最近动过的在前
+  const lastAt = (m: Matter): string => new Date(m.activity?.last_at ?? m.created_at).toISOString();
+  const list = (matters ?? []).filter((m) => !q || [m.title, m.client_name, m.counterparty].some((x) => x?.includes(q))).sort((a, b) => Number(!!b.is_sample) - Number(!!a.is_sample) || lastAt(b).localeCompare(lastAt(a)));
   return (
     <main className="main">
       <div className="main-wide">
@@ -49,6 +52,7 @@ export function MattersPage() {
         {/* 第 55 批：表格改成列表行——事项名是主角（下面一行小字写客户与相对方），右侧依次是我方立场、进展、最近活动；
             进展只在有事时出现（等你确认的橙、进行中的蓝、待签发的灰）。密级、依据等系统属性仍收在悬停说明里（v9.2 §4.4；Y4 M-1）。
             第 73 批（D-310）：团队共享改为名称后的可见标签（键盘与读屏都拿得到），悬停里不再重复“协作：…”。 */}
+        {!q && noParty > 1 && <p className="mt-hint muted">{noParty} 个事项还没填客户与相对方，打开事项就能按材料记下；填了才能按客户找、起草时写进首部。</p>}
         {list.length > 0 && (
           <div className="mt-list" role="list" aria-label="事项">
             {list.map((m) => {
@@ -77,11 +81,11 @@ export function MattersPage() {
                       {m.lifecycle === "closed" && <span className="tag tag-gray">已结案</span>}
                       {m.legal_hold && <span className="tag tag-warn">保全</span>}
                     </span>
-                    <span className="mt-sub">{parties || "还没有填客户与相对方"}</span>
+                    {parties && <span className="mt-sub">{parties}</span>}
                   </span>
-                  <span className="mt-stance">{stanceLabel(m.stance)}</span>
+                  <span className="mt-stance" title={stanceLabel(m.stance) || undefined}>{stanceLabel(m.stance)}</span>
                   <span className="mt-prog">{prog.map((p) => <span key={p.text} className={`pill pill-${p.tone}`}>{p.text}</span>)}</span>
-                  <span className="mt-when">{fmtRelative(m.activity?.last_at ?? m.created_at)}</span>
+                  <span className="mt-when">{fmtRelative(lastAt(m))}</span>
                   <span className="mt-go" aria-hidden="true"><Icon.right /></span>
                 </button>
               );

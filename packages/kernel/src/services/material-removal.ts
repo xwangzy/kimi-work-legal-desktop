@@ -19,9 +19,12 @@
  * - R4-02：已隔离（律师移除或国家秘密标志）的材料，以它为父的派生行与副本块同步时一律不收、导出时不发（materialGone / blobOnlyForGoneMaterial）。
  * - R4-07：任务结束时、同事的成果到本机时，按任务所用材料补标“依据材料已被移除 / 已隔离”（markRunSourcesQuarantined）。
  */
+import { usedByArtifact, withdrawNotes } from "./pdf-notes.ts";
+import { dropThoughts } from "./run-thoughts.ts";
+import { materialIdsUsed } from "./material-reads.ts";
 import { createHash } from "node:crypto";
 import type { SyncRow } from "@zr-legal/sync";
-import type { KernelDb } from "../db.ts";
+import { parseJson, type KernelDb } from "../db.ts";
 import type { BlobStore } from "../blobs.ts";
 import { scrubOutlineFacts } from "./argument-outlines.ts";
 import { scrubRelatedQuotes } from "./review-cards.ts";
@@ -47,15 +50,6 @@ export function quarantineText(reason: string | null | undefined): { openItem: s
     estimate: "所选材料中有已隔离的材料（带国家秘密标志），不能用于任务",
     preview: "该材料已隔离（带国家秘密标志），不能预览",
   };
-}
-
-function parseJson<T>(s: string | null | undefined, fallback: T): T {
-  if (typeof s !== "string") return fallback;
-  try {
-    return JSON.parse(s) as T;
-  } catch {
-    return fallback;
-  }
 }
 
 /** 成果待处置项“依据材料已被移除 / 已隔离”（国家秘密标志的不带 reason，沿用原形态）。 */
@@ -88,6 +82,7 @@ export function quarantineRows(
   );
   let affectedArtifacts = 0;
   let affectedRuns = 0;
+  const notes: string[] = [];
   const ids = same.map((x) => x.document_version_id);
   db.tx(() => {
     const at = new Date().toISOString();
@@ -103,16 +98,27 @@ export function quarantineRows(
       db.run(`DELETE FROM review_cells WHERE document_version_id = ?`, [id]);
       scrubOutlineFacts(db, doc.matter_id, db.all<{ fact_id: string }>(`SELECT fact_id FROM matter_facts WHERE document_version_id = ?`, [id]).map((f) => f.fact_id));
       db.run(`DELETE FROM matter_facts WHERE document_version_id = ?`, [id]);
+      notes.push(...withdrawNotes(db, id));
       db.run(`UPDATE document_versions SET quarantined_at = ?, quarantine_reason = ? WHERE document_version_id = ?`, [at, reason, id]);
     }
     // 隔离前已生成的成果：用过这些材料的任务的成果标出“待处置”（不自动删除——律师须决定成果是否含有涉密内容）；
     // 律师移除的（第 66 批）同一机制：标“依据材料已被移除”，已签发的不自动撤回
     const usedRuns: string[] = [];
     for (const run of db.all<{ run_id: string; input_snapshot: string | null }>(`SELECT run_id, input_snapshot FROM runs WHERE matter_id = ?`, [doc.matter_id])) {
-      const used = parseJson<any>(run.input_snapshot, {})?.document_version_ids;
-      if (!Array.isArray(used) || !used.some((x: unknown) => ids.includes(String(x)))) continue;
+      const picked = parseJson<any>(run.input_snapshot, {})?.document_version_ids;
+      const used = Array.isArray(picked) ? picked.map(String) : [];
+      // 没勾材料的任务，助手自己去读：读过这份的一样算用过；推演和另算的那张单子拿的是当时事项里的全部材料（架构第二十轮 S5：
+      // 单子里还留着原话，却告诉律师已经删除）
+      if (used.length === 0) {
+        db.run(`DELETE FROM argument_briefs WHERE run_id = ? AND EXISTS (SELECT 1 FROM document_versions d WHERE d.document_version_id IN (${ids.map(() => "?").join(",")}) AND d.created_at <= argument_briefs.created_at)`, [run.run_id, ...ids]);
+        const seen = materialIdsUsed(db, doc.matter_id, run.run_id);
+        if (!ids.some((x) => seen.has(x))) continue;
+      } else if (!used.some((x) => ids.includes(x))) continue;
       usedRuns.push(run.run_id);
       db.run(`DELETE FROM argument_briefs WHERE run_id = ?`, [run.run_id]); // 说理参考里有材料原话
+      // 检查点里有材料原文（载入材料那一步每份前 5 万字，另有逐条核对引用、两稿比对）：留着的话，移除之后点“重新运行”又会发给 AI，本机也没有删干净（第十一轮技术评审 M2）
+      db.run(`DELETE FROM step_checkpoints WHERE run_id = ? AND step_name IN ('load_materials', 'verify_citations', 'compare')`, [run.run_id]);
+      dropThoughts(db, run.run_id); // 思考过程里也会引用材料原话（D-540）
       for (const a of db.all<{ artifact_version_id: string; open_items: string }>(`SELECT artifact_version_id, open_items FROM artifact_versions WHERE run_id = ?`, [run.run_id])) {
         const items = parseJson<unknown[]>(a.open_items, []);
         items.push(quarantinedSourceItem(reason));
@@ -134,7 +140,7 @@ export function quarantineRows(
       ]);
     }
   });
-  return { storage: same.map((s) => ({ storage_mode: s.storage_mode, storage_uri: s.storage_uri })), affected_runs: affectedRuns, affected_artifacts: affectedArtifacts };
+  return { storage: [...same.map((s) => ({ storage_mode: s.storage_mode, storage_uri: s.storage_uri })), ...notes.map((u) => ({ storage_mode: "import", storage_uri: u }))], affected_runs: affectedRuns, affected_artifacts: affectedArtifacts };
 }
 
 /**
@@ -145,7 +151,7 @@ export function dropOrphanBlobs(db: KernelDb, blobs: BlobStore, storage: readonl
   for (const s of storage) {
     if (s.storage_mode !== "import") continue;
     const others = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM document_versions WHERE storage_uri = ? AND quarantined_at IS NULL`, [s.storage_uri])!.n;
-    if (others > 0 || db.get(`SELECT 1 AS x FROM artifact_versions WHERE storage_uri = ?`, [s.storage_uri])) continue;
+    if (others > 0 || usedByArtifact(db, s.storage_uri)) continue;
     blobs.remove(s.storage_uri);
   }
 }
@@ -170,7 +176,7 @@ export function blobOnlyForGoneMaterial(db: KernelDb, storageUri: string): boole
     [storageUri],
   );
   if (!r || r.n === 0 || r.live > 0) return false;
-  return !db.get(`SELECT 1 AS x FROM artifact_versions WHERE storage_uri = ?`, [storageUri]);
+  return !usedByArtifact(db, storageUri);
 }
 
 /**
@@ -208,7 +214,9 @@ export function markRunSourcesQuarantined(db: KernelDb, runId: string | null | u
   if (!runId) return 0;
   const run = db.get<{ matter_id: string; input_snapshot: string | null }>(`SELECT matter_id, input_snapshot FROM runs WHERE run_id = ?`, [runId]);
   if (!run) return 0;
-  const used = docIdsOfSnapshot(run.input_snapshot);
+  // 没勾材料的，按正文到过模型那里的算（隐私第七轮 S4）
+  const picked = docIdsOfSnapshot(run.input_snapshot);
+  const used = picked.length > 0 ? picked : [...materialIdsUsed(db, run.matter_id, runId)];
   if (used.length === 0) return 0;
   const reasons = new Set<string>();
   for (const id of used) {

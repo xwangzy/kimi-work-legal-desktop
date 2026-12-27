@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
 import { importResultText, MATERIAL_ORIGIN_LABELS, materialOrigin, visibleMaterials } from "../src/lib/material-folder.ts";
 import { materialStateLabel, removalTeamNote } from "../src/lib/labels.ts";
@@ -71,9 +71,8 @@ test("MaterialPicker：勾选列表 + 选择文件 + 拖放 + 逐份结果；导
 
 test("事项页：材料区用 MaterialPicker 添加；行内预览、用于 n 次任务、来源标签、移除二次确认；旧版本与已移除的默认折叠；输入框导入后自动勾选", () => {
   const m = src("pages/Matter.tsx");
-  assert.match(m, /<MaterialPicker[\s\S]{0,200}showList=\{false\}/);
-  assert.match(m, /api\s*\.materialText\(d\.document_version_id\)/);
-  assert.match(m, /<SafePreview filename="预览\.txt" text=\{preview\.text\} \/>/);
+  assert.match(m, /<MaterialPicker[\s\S]{0,400}showList=\{false\}/);
+  assert.match(m, /<MaterialViewer\s/, "行内预览能看原件，也能和识别出的文字对照");
   assert.match(m, /用于 \{usage\.get\(d\.document_version_id\)!\.used_by\.length\} 次任务/);
   assert.match(m, /nav\(`\/run\/\$\{r\.run_id\}\/\$\{matterId\}`\)/);
   assert.match(m, /MATERIAL_ORIGIN_LABELS\[materialOrigin\(d\)\]/);
@@ -83,8 +82,7 @@ test("事项页：材料区用 MaterialPicker 添加；行内预览、用于 n �
   assert.doesNotMatch(m, /同事电脑上的副本也会在下次同步时一并移除/, "不再无条件承诺同事电脑上一并移除");
   assert.match(m, /api\.removeMaterial\(d\.document_version_id\)/);
   assert.match(m, /const \[showOld, setShowOld\] = useState\(false\)/, "旧版本默认折叠");
-  assert.match(m, /onImport=\{\(f\) => void upload\(f, "import", true\)\}/, "输入框导入后自动勾选");
-  assert.match(m, /documents=\{visibleMaterials\(docs\)\}/);
+  assert.match(src("components/Composer.tsx"), /for \(const id of r\.documentIds\) latest\.current\.onToggleDoc\(id, true\);/, "输入框附上的文件存进事项后自动勾选");
   assert.match(m, /materialStateLabel\(d\)/);
   assert.doesNotMatch(m, /已隔离（国家秘密标志）<\/span>/, "不再一律写国家秘密标志");
 });
@@ -94,7 +92,7 @@ test("追问“补充材料”：用 MaterialPicker，可上传新文件（存�
   assert.match(rv, /return visibleMaterials\(docs\)\.filter\(\(d\) => !had\.has\(d\.document_version_id\)\)/);
   assert.match(rv, /<MaterialPicker[\s\S]{0,200}selected=\{followAdd\}[\s\S]{0,600}onImport=\{\(f\) => api\.importMaterial\(matterId, f\)/);
   // 有上一轮勾选（有边界）时才出现；没有可补的旧材料也能上传新的
-  assert.match(rv, /\{inputDocs\.length > 0 && \(\s*<div className="followup-mats">/);
+  assert.match(rv, /inputDocs\.length > 0 \? \{ addItems: \[\{ id: "mats"/);
 });
 
 test("成果复核页：依据材料被律师移除与国家秘密标志隔离分开说明", () => {

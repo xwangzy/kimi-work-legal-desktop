@@ -14,10 +14,10 @@ process.env.ZR_INTERNAL_SECRET = process.env.ZR_INTERNAL_SECRET ?? "b76-r4-remov
 process.env.ZR_MOCK_SCRIPT = "1";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEMO_CONTRACT, LAWDB_FIXTURE, importText, makeKernel, runScenario, type TestKernel } from "./helpers.ts";
+import { DEMO_CONTRACT, LAWDB_FIXTURE, importBytes, importText, makeKernel, runScenario, type TestKernel } from "./helpers.ts";
 import { createKernel, getDeviceKeys, keysDirOf } from "../src/index.ts";
 import { unwrapMatterKey } from "@zr-legal/keys";
 import { openSegmentBody, parseSegment, scanSegments, sealSegment, writeSegment } from "@zr-legal/sync";
@@ -165,6 +165,30 @@ test("R4-02：律师移除后，同事尚未收到移除时发出的旧段（解
     const s = copyOn(k, doc, CANARY);
     assert.ok(s.quarantined && s.texts === 0 && s.facts === 0 && !s.blob, `${who}电脑：${JSON.stringify(s)}`);
   }
+});
+
+test("V57 D-1041：PDF 批注稿跟着材料走——移除到了同事电脑，他那边的批注稿一并清掉；同事的旧段也不能把它写回来", { timeout: 300_000 }, async () => {
+  const share = mkdtempSync(join(tmpdir(), "kwl-v57-notes-"));
+  const mid = await teamMatter("批注稿随材料移除", [[YI, "editor"]]);
+  await pass(A, B, share);
+  await pass(B, A, share);
+  await new Promise((r) => setTimeout(r, 20));
+  const pdf = readFileSync(new URL("../../parse-ocr/test/fixtures/mac-quartz-songti.pdf", import.meta.url));
+  const doc = (await importBytes(A.inv, mid, "对方合同.pdf", pdf, "application/pdf")).document_version_id as string;
+  const { artifact_version_id: artv } = await A.inv("materials.annotate", { document_version_id: doc });
+  await pass(A, B, share);
+  const on = (k: TestKernel): { status: string; blob: boolean } | null => {
+    const r = k.kernel.db.get<{ status: string; storage_uri: string }>(`SELECT status, storage_uri FROM artifact_versions WHERE artifact_version_id = ?`, [artv]);
+    return r ? { status: r.status, blob: existsSync(join(k.kernel.blobs.dir, ...r.storage_uri.slice(7).split("/"))) } : null;
+  };
+  assert.deepEqual(on(B), { status: "draft", blob: true }, "同事看得到同一份批注稿");
+  assert.equal((await B.inv("materials.annotate", { document_version_id: doc })).artifact_version_id, artv, "同事点开的是同一份，不另开");
+  await A.inv("materials.remove", { document_version_id: doc });
+  assert.deepEqual(on(A), { status: "withdrawn", blob: false });
+  await pass(B, A, share);
+  assert.deepEqual(on(A), { status: "withdrawn", blob: false }, "同事的旧段没有把它写回来");
+  await pass(A, B, share);
+  assert.deepEqual(on(B), { status: "withdrawn", blob: false }, "同事电脑收到移除后一并清掉");
 });
 
 test("R4-02：因国家秘密标志隔离的材料同样不被同事的旧段写回；已隔离材料的解析文字与副本块不随导出发出", { timeout: 300_000 }, async () => {

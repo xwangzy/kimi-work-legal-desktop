@@ -1,0 +1,63 @@
+ZP-25 不读取本机组织策略目录
+
+diff --git a/packages/agent-core-v2/src/app/managedPolicy/managedPolicyService.ts b/packages/agent-core-v2/src/app/managedPolicy/managedPolicyService.ts
+index 67b8a4e81b1bfdc921ade1605a7229ed45e993d8..fbaec110d0d4384a34a6a8a159b8fc4af684b2f3 100644
+--- a/packages/agent-core-v2/src/app/managedPolicy/managedPolicyService.ts
++++ b/packages/agent-core-v2/src/app/managedPolicy/managedPolicyService.ts
+@@ -1,6 +1,6 @@
+ import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+ 
+-import { join, normalize, relative } from 'pathe';
++import { join, relative } from 'pathe';
+ import { parse as parseToml } from 'smol-toml';
+ import { z } from 'zod';
+ 
+@@ -10,7 +10,6 @@ import { TimeoutTimer } from '#/_base/utils/timer';
+ import { resolvePath } from '#/_base/utils/paths';
+ import { ILogService } from '#/_base/log/log';
+ import { Error2 } from '#/errors';
+-import { IBootstrapService } from '#/app/bootstrap/bootstrap';
+ import { IConfigRegistry, type ResolvedConfig } from '#/app/config/config';
+ import { deepMerge, describeUnknownError, isPlainObject } from '#/app/config/configPure';
+ import { cloneRecord, describeTomlSyntaxError, transformTomlData } from '#/app/config/toml';
+@@ -70,12 +69,6 @@ const EMPTY_SNAPSHOT: ManagedSnapshot = {
+   diagnostics: [],
+ };
+ 
+-export function resolveManagedRoot(platform: NodeJS.Platform): string {
+-  if (platform === 'darwin') return '/Library/Application Support/Kimi/Code';
+-  if (platform === 'win32') return normalize(join('C:\\Program Files', 'Kimi', 'Code'));
+-  return '/etc/kimi/code';
+-}
+-
+ export class DefaultManagedPolicyOptions implements IManagedPolicyOptions {
+   declare readonly _serviceBrand: undefined;
+ }
+@@ -156,16 +149,16 @@ export class ManagedPolicyService extends Disposable implements IManagedPolicySe
+   private readonly reloadTimer = this._register(new TimeoutTimer());
+ 
+   constructor(
+-    @IBootstrapService bootstrap: IBootstrapService,
+     @IConfigRegistry private readonly registry: IConfigRegistry,
+     @IManagedPolicyTrustChecker private readonly trust: IManagedPolicyTrustChecker,
+     @ILogService private readonly log: ILogService,
+     @IManagedPolicyOptions options: IManagedPolicyOptions,
+   ) {
+     super();
+-    this.rootDir = options.rootDir ?? resolveManagedRoot(bootstrap.platform);
+-    this.applySnapshot(this.loadSnapshot());
++    this.rootDir = options.rootDir ?? '';
+     this.ready = Promise.resolve();
++    if (this.rootDir === '') return;
++    this.applySnapshot(this.loadSnapshot());
+     if (!existsSync(this.rootDir)) return;
+     const handle = watch(this.rootDir, { recursive: true, depth: 8 });
+     this._register(handle);
+@@ -258,6 +251,7 @@ export class ManagedPolicyService extends Disposable implements IManagedPolicySe
+   }
+ 
+   private loadSnapshot(): ManagedSnapshot {
++    if (this.rootDir === '') return EMPTY_SNAPSHOT;
+     let rootExists = false;
+     try {
+       rootExists = lstatSync(this.rootDir, { throwIfNoEntry: false }) !== undefined;

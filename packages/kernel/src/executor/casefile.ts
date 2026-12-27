@@ -554,7 +554,7 @@ function qualityRemark(flags: string[]): string {
   const notes: string[] = [];
   if (flags.includes("comments_revisions_ignored")) notes.push("只读了正文文字（批注、修订痕迹未读）");
   else if (flags.includes("tracked_changes_listed")) notes.push("读了正文文字与修订痕迹（批注未读）");
-  else if (flags.includes("v0_crude_docx_parser") || flags.includes("comments_ignored")) notes.push("只读了正文文字（批注未读）");
+  else if (flags.includes("comments_ignored")) notes.push("只读了正文文字（批注未读）");
   if (flags.includes("tables_as_rows")) notes.push("表格按行读取");
   if (flags.some((f) => /ocr/i.test(f))) notes.push("扫描件经文字识别");
   return notes.join("；") || "—";

@@ -42,7 +42,10 @@ test("待我看的稿子：同事存的新版本没看过就在；打开、意�
   d = (await k.inv("home.inbox")).drafts;
   assert.deepEqual(d.map((x: any) => [x.artifact_version_id, x.fresh, x.saved_by_name]), [[C, true, "同事"]]);
   await k.inv("drafts.open", { artifact_version_id: C });
-  assert.deepEqual((await k.inv("home.inbox")).drafts, []);
+  const last = await k.inv("home.inbox");
+  assert.deepEqual(last.drafts, []);
+  // 看过、没有要处理的：进“看过还没签发”，不能从首页消失（V56 P13）
+  assert.deepEqual(last.unsigned.map((x: any) => [x.artifact_version_id, x.due]), [[C, null]]);
 });
 
 test("待我决定：程序性事项临近最后时点才进；开庭日没登记的满 14 天提醒", async () => {

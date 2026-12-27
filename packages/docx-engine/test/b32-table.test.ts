@@ -6,9 +6,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createDocx, extractParagraphs, readZipEntries, renderDocxHtml, restyleDocx } from "../src/index.ts";
+import { createDocx, extractParagraphs, readZipEntries, restyleDocx } from "../src/index.ts";
 
-const docXml = (buf: Buffer) => readZipEntries(buf).get("word/document.xml")?.toString("utf8") ?? "";
+const docXml = (buf: Buffer) => readZipEntries(buf).get("word/document.xml")?.toString("utf8").replace(/\u00a0/g, " ") ?? "";
 
 const CONTRACT = createDocx("设备买卖合同", [
   { heading: "第一条 标的与价款", paragraphs: ["1.1 买方向卖方购买下列设备："], table: {
@@ -52,20 +52,19 @@ test("第 32 批：列宽按内容分配——短列窄、长列宽，各格宽�
   assert.deepEqual([...firstRow.matchAll(/<w:tcW w:w="(\d+)"/g)].map((m) => Number(m[1])), grid);
 });
 
-test("第 32 批：格子里的文字进段落提取（导出还原、待补占位靠它），预览成 HTML 表格，导出套版式后表格还在", () => {
+test("第 32 批：格子里的文字进段落提取（导出还原、待补占位靠它），导出套版式后表格还在", () => {
   const text = extractParagraphs(CONTRACT).map((p) => p.text).join("\n");
   assert.match(text, /立式加工中心/);
   assert.equal((text.match(/【待填】/g) ?? []).length, 2);
-  const html = renderDocxHtml(CONTRACT).html;
-  assert.match(html, /<table><tr><td>[\s\S]*序号[\s\S]*<\/table>/);
-  assert.match(html, /<td>[^]*?760,000\.00/);
   const restyled = docXml(restyleDocx(CONTRACT, { letterhead: { name: "某某律师事务所", lines: [] }, body: "fangsong-san", pageNumbers: true }));
   assert.match(restyled, /<w:tbl>[\s\S]*<w:tblHeader\/>[\s\S]*数控车床[\s\S]*<\/w:tbl>/);
 });
 
 test("复核 A-01：每列都放得下表头（至多 5 个汉字）与最长的金额、型号——序号、数量不竖排，金额不折行；列很多时按保底比例缩", () => {
   // 小四：汉字 240 twip、半角 120；单元格左右边距合计 216
-  const fits = (w: number, halfEms: number) => w >= 216 + 120 * halfEms;
+  const fits = (w: number, halfEms: number, half = 120) => w >= 216 + half * halfEms;
+  // V56（D-626）：列多放不下时整表用五号、小五，每个字窄一些
+  const halfOf = (buf: Buffer) => (/KwlTableS"/.test(docXml(buf)) ? 90 : /KwlTableM"/.test(docXml(buf)) ? 105 : 120);
   const grid = (buf: Buffer) => [...docXml(buf).matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => Number(m[1]));
   const [seq, name, model, qty, price, amount] = grid(CONTRACT) as number[];
   assert.ok(fits(seq!, 4) && fits(qty!, 4), `序号、数量放得下两个汉字：${seq}、${qty}`);
@@ -78,14 +77,16 @@ test("复核 A-01：每列都放得下表头（至多 5 个汉字）与最长的
   assert.ok(g[1]! > g[5]! && g[3]! > g[5]!, "长内容的“问题”“判断依据”比“律师决定”宽");
   assert.ok(g.reduce((a, b) => a + b, 0) <= 8845);
   // 真实走查 W1 的设备价格表（7 列）：大写字母型号不在连字符处断开，长内容的“设备名称”“备注”行数相近，“备注”至少一行 4 个汉字
-  const w1 = grid(createDocx("", [{ heading: "", paragraphs: [], table: { columns: ["序号", "设备名称", "型号", "数量", "单价（元，含税）", "金额（元，含税）", "备注"], rows: [
+  const w1Doc = createDocx("", [{ heading: "", paragraphs: [], table: { columns: ["序号", "设备名称", "型号", "数量", "单价（元，含税）", "金额（元，含税）", "备注"], rows: [
     ["1", "全自动输液器组装机", "HZ-ZZ-8000", "2台", "1,220,000.00", "2,440,000.00", "含上料、组装、检漏、计数包装工位"],
     ["2", "医用 PVC 导管挤出生产线", "HZ-JC-65", "1条", "960,000.00", "960,000.00", "含挤出机、牵引、在线测径、切管"],
     ["合计", "", "", "", "", "3,880,000.00", "人民币叁佰捌拾捌万元整"],
-  ] } }], { mark: false }));
-  assert.ok(fits(w1[2]!, 11), `型号“HZ-ZZ-8000”放得下：${w1.join(",")}`);
-  assert.ok(fits(w1[4]!, 12) && fits(w1[5]!, 12), `金额一行放得下：${w1.join(",")}`);
-  assert.ok(fits(w1[6]!, 8), `备注一行至少 4 个汉字：${w1.join(",")}`);
+  ] } }], { mark: false });
+  const w1 = grid(w1Doc);
+  const half = halfOf(w1Doc);
+  assert.ok(fits(w1[2]!, 11, half), `型号“HZ-ZZ-8000”放得下：${w1.join(",")}`);
+  assert.ok(fits(w1[4]!, 12, half) && fits(w1[5]!, 12, half), `金额一行放得下：${w1.join(",")}`);
+  assert.ok(fits(w1[6]!, 8, half), `备注一行至少 4 个汉字：${w1.join(",")}`);
   // 10 列短表头：保底合计超过版心时按比例缩，总宽仍不超过版心
   const wide = grid(createDocx("", [{ heading: "", paragraphs: [], table: { columns: Array.from({ length: 10 }, (_, i) => `第${i + 1}列标题文字`), rows: [Array.from({ length: 10 }, () => "x")] } }], { mark: false }));
   assert.equal(wide.length, 10);
@@ -94,15 +95,17 @@ test("复核 A-01：每列都放得下表头（至多 5 个汉字）与最长的
 
 test("真实走查 W2：8 列证据目录——保底合计超过版心时表头折行，“证明目的”不再被整表按比例缩到一行 4 个字", () => {
   const grid = (buf: Buffer) => [...docXml(buf).matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => Number(m[1]));
-  const g = grid(createDocx("", [{ heading: "证据目录", paragraphs: [], table: { columns: ["证据编号", "证据名称", "证据来源（我方·对方·第三方）", "页数", "原件或复印件（待核）", "证明目的", "对应诉讼请求", "备注"], rows: [
+  const doc = createDocx("", [{ heading: "证据目录", paragraphs: [], table: { columns: ["证据编号", "证据名称", "证据来源（我方·对方·第三方）", "页数", "原件或复印件（待核）", "证明目的", "对应诉讼请求", "备注"], rows: [
     ["证据1", "购销合同", "我方", "【待核】", "待核", "拟证明双方买卖合同关系，以及付款期限、逾期付款违约金、争议解决等约定。", "第1、2项", "合同原件、签署页及页数待核。"],
     ["证据3", "对账确认函", "我方", "1", "待核", "拟证明被告于2025年10月20日确认截至2025年9月30日欠付货款735,800.00元及各月未付金额。", "第1、2项", "盖章原件待核。"],
     ["证据4", "微信聊天记录摘录", "我方", "【待核】", "待核", "拟证明被告确认对账金额、双方协商还款及被告于2026年1月5日再次承认欠款等事实。", "第1、2项", "文字整理稿；原始记录保存于周启航手机，原始载体及页码待核。"],
-  ] } }], { mark: false }));
+  ] } }], { mark: false });
+  const g = grid(doc);
+  const half = /KwlTableS"/.test(docXml(doc)) ? 90 : /KwlTableM"/.test(docXml(doc)) ? 105 : 120;
   assert.equal(g.length, 8);
   assert.equal(Math.max(...g), g[5], `证明目的最宽：${g.join(",")}`);
-  assert.ok(g[5]! >= 240 + 120 * 12, `证明目的一行至少 6 个汉字（原来按比例缩到 1326）：${g.join(",")}`);
-  assert.ok(g.every((w) => w >= 240 + 120 * 4), "每列至少两个汉字宽");
+  assert.ok(g[5]! >= 240 + half * 14, `证明目的一行至少 7 个汉字（原来按比例缩到 1326）：${g.join(",")}`);
+  assert.ok(g.every((w) => w >= 240 + half * 4), "每列至少两个汉字宽");
   assert.ok(g.reduce((a, b) => a + b, 0) <= 8845);
 });
 
@@ -134,4 +137,32 @@ test("复核 A-03：格子与段落里的控制字符（PDF、OCR 摘录带出�
   assert.equal(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(xml), false);
   assert.match(xml, /第一页第二页续/);
   assert.match(xml, /送货单汇总/);
+});
+
+test("V56（D-626）：八列计算表——“项目”列不再一格一字竖排，日期、金额不折断；改稿后重算列宽时字号一起跟着走", () => {
+  const rows = [
+    ["4月对账款项逾期付款违约金（6月30日收款冲抵本金后）", "2026-06-30", "2026-09-14", "77", "186,700.00", "日万分之四", "5,750.36", "186,700.00 × 日万分之4 × 77 日"],
+    ["5月对账款项逾期付款违约金", "2026-07-10", "2026-09-14", "67", "444,600.00", "日万分之四", "11,915.28", "444,600.00 × 日万分之4 × 67 日"],
+  ];
+  const doc = createDocx("", [{ heading: "计算明细", paragraphs: [], table: { columns: ["项目", "起算日", "截止日（含当日）", "天数", "计算基数（元）", "利率标准", "金额（元）", "计算式"], rows } }], { mark: false });
+  const xml = docXml(doc);
+  const g = [...xml.matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => Number(m[1]));
+  const half = /KwlTableS"/.test(xml) ? 90 : /KwlTableM"/.test(xml) ? 105 : 120;
+  assert.ok(half < 120, "放不下时用小一号的字");
+  assert.ok(g[0]! >= 216 + half * 12, `项目列一行至少 6 个汉字（原来 689）：${g.join(",")}`);
+  for (const [c, n] of [[1, 10], [2, 10], [4, 10], [6, 9]] as const) assert.ok(g[c]! >= 216 + half * n, `第 ${c + 1} 列的日期、金额一行放得下：${g.join(",")}`);
+  assert.ok(g.reduce((a, b) => a + b, 0) <= 8845);
+  const styles = readZipEntries(doc).get("word/styles.xml")!.toString("utf8");
+  assert.match(styles, /w:styleId="KwlTableM"[\s\S]*?<w:sz w:val="21"\/>/);
+  assert.match(styles, /w:styleId="KwlTableS"[\s\S]*?<w:sz w:val="18"\/>/);
+});
+
+test("V56 真实任务 n5：“附：”与日期之间空一行，落款照样右对齐；“合计”行与上一行同页", () => {
+  const xml = docXml(createDocx("民事答辩状", [
+    { heading: "", paragraphs: ["综上，请求驳回。", "此致", "宣城市宣州区人民法院", "", "答辩人：杭州缦纻服饰有限公司（盖章）", "年　　月　　日", "", "附：答辩状副本1份；证据目录及证据1份。"] },
+    { heading: "证据目录", paragraphs: [], table: { columns: ["编号", "金额"], rows: [["1", "10"], ["2", "20"], ["合计", "30"]] } },
+  ]));
+  for (const line of ["答辩人：杭州缦纻服饰有限公司（盖章）", "年　　月　　日"]) assert.match(xml, new RegExp(`KwlRight"\\/>(?:<w:keepNext\\/>)?<\\/w:pPr><w:r><w:t xml:space="preserve">${line.replace(/[（）]/g, "\\$&")}`), line);
+  const rows = [...xml.matchAll(/<w:tr>[\s\S]*?<\/w:tr>/g)].map((m) => m[0]);
+  assert.deepEqual(rows.map((r) => /<w:keepNext\/>/.test(r)), [true, false, true, false]);
 });

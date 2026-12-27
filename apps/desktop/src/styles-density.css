@@ -2,32 +2,30 @@
  * 版式密度按可用高度分档（第 75 批，D-333）。两端同一套 CSS，不按平台分支。
  *
  * 根因：同一版式按 CSS 像素固定，Mac 常见逻辑视口约 1417×869，Windows 1080p 在 125% / 150% 缩放下只有约 1266×716 / 1053×643，
- * 首屏（字标 52px + 10vh 顶距 + 大间距）放不下输入框以下的内容，于是 Windows 显得“大、挤”。
+ * 首屏（字标 52px + calc(10 * var(--vh)) 顶距 + 大间距）放不下输入框以下的内容，于是 Windows 显得“大、挤”。
  * 处理：窗口按工作区比例放大（electron/window-state.cjs）；版式只在可用高度不够时收紧间距与字标，正文字号、行高、点击区不变（可读性优先）。
  * Mac 窗口拖小时同样生效。主入口最后引入（main.tsx），层叠在各页样式之后。
  */
 
 /* 第一档：可用高度 < 820（Windows 125%、Mac 小窗口） */
 @media (max-height: 819.98px) {
-  .home-center { padding-top: 6vh; padding-bottom: var(--sp-5); }
+  .home-center { padding-top: calc(6 * var(--vh)); padding-bottom: var(--sp-5); }
   .home-wordmark { margin-bottom: var(--sp-5); }
   .home-wordmark-svg { height: 44px; }
-  .main { --main-pad-b: 36px; padding-top: 28px; }
+  .main { --main-pad-t: 28px; --main-pad-b: 36px; padding-top: var(--main-pad-t); }
   /* 第 76 批（U-1）：空白问答页示例与输入框之间、整组下方的留白收紧 */
-  .chat-blank .chat-main { padding-bottom: 6vh; }
+  .chat-blank .chat-main { padding-bottom: calc(6 * var(--vh)); }
   .chat-blank .chat-messages { padding-bottom: var(--sp-4); }
 }
 
 /* 第二档：可用高度 < 740（Windows 150%、1366×768 笔记本） */
 @media (max-height: 739.98px) {
-  .home-center { padding-top: 3vh; padding-bottom: var(--sp-4); }
+  .home-center { padding-top: calc(3 * var(--vh)); padding-bottom: var(--sp-4); }
   .home-wordmark { margin-bottom: var(--sp-4); }
   .home-wordmark-svg { height: 38px; }
-  .home .composer textarea { min-height: 44px; }
   .top-notice { margin-top: var(--sp-2); }
-  .main { --main-pad-b: 28px; padding-top: 20px; }
-  .review-preview .sp-frame { min-height: 480px; }
+  .main { --main-pad-t: 20px; --main-pad-b: 28px; padding-top: var(--main-pad-t); }
   /* 第 75 批复评 P2-15：右下角上手浮标 / 新电脑提示浮在方法列表上——列表底部留出浮标的高度，滚到底时最后一行不被盖住 */
-  .chat-blank .chat-main { padding-bottom: 3vh; }
+  .chat-blank .chat-main { padding-bottom: calc(3 * var(--vh)); }
   .chat-blank .chat-messages { padding-top: var(--sp-2); padding-bottom: var(--sp-3); }
 }

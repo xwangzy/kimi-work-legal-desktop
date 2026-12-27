@@ -12,7 +12,7 @@ import { canonicalJson, signSyncWith, verifyBytes, type SyncSignerLike } from "@
 export const EGRESS_PURPOSES = {
   task: "任务",
   review: "复核",
-  mapping: "映射",
+  mapping: "读材料",
   edit: "修改",
   learn: "学习",
   method: "方法",

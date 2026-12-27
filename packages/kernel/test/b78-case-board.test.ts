@@ -4,9 +4,14 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCaseBoard, caseBoardStats, resultWordOf, fmtWan, fmtYuan, matchMaterial, parseBoardDate, validateCaseBoard, type CaseBoardInput } from "../src/tools/tools/case-board.ts";
+import { buildCaseBoard, caseBoardStats, resultWordOf, fmtWan, fmtYuan, matchMaterial, parseBoardDate, parseBoardSpan, validateCaseBoard, type CaseBoardInput } from "../src/tools/tools/case-board.ts";
 import { findTool, validateParams } from "../src/tools/registry.ts";
 import { LEGAL_MCP_TOOLS } from "@zr-legal/domain";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { KernelDb } from "../src/db.ts";
+import { BlobStore } from "../src/blobs.ts";
 
 const materials = ["国禾-执行和解协议.pdf", "（2021）苏01民初101号民事判决书.pdf", "青帆-二审上诉状.docx", "【对方1】-调解书.pdf"];
 
@@ -53,9 +58,12 @@ const input = (): CaseBoardInput => ({
   ],
 });
 
-test("日期：YYYY-MM-DD 与 YYYY-MM 可用（年月放在 15 日），2 月 30 日之类不合法", () => {
+test("日期：YYYY-MM-DD 是一天，YYYY-MM 是整个月（V57：不再放在 15 日），2 月 30 日之类不合法", () => {
   assert.equal(parseBoardDate("2022-06-30"), Date.UTC(2022, 5, 30));
-  assert.equal(parseBoardDate("2022-06"), Date.UTC(2022, 5, 15));
+  assert.equal(parseBoardDate("2022-06"), null);
+  assert.deepEqual(parseBoardSpan("2022-06"), { from: Date.UTC(2022, 5, 1), to: Date.UTC(2022, 5, 30) });
+  assert.deepEqual(parseBoardSpan("2024-02"), { from: Date.UTC(2024, 1, 1), to: Date.UTC(2024, 1, 29) });
+  assert.equal(parseBoardSpan("2022-13"), null);
   assert.equal(parseBoardDate("2022-02-30"), null);
   assert.equal(parseBoardDate("2022/06/30"), null);
   assert.equal(parseBoardDate(20220630), null);
@@ -125,7 +133,7 @@ test("输出：单文件 HTML，零脚本、零外部资源，内联 SVG 两张�
   assert.ok(html.includes("另 1 件未显示"));
   assert.ok(html.includes("已付 材料未显示（2 件）"), "一件也没显示的不写 0 元");
   assert.ok(!html.includes("已付 0 元"));
-  const order = ["2021-11", "2022-01-10", "2022-03-01", "2022-05-20"].map((d) => html.indexOf(`>${d}<`));
+  const order = ["2021-11", "2022-01-10", "2022-03-01", "2022-05-20"].map((d) => html.indexOf(`nowrap">${d}<`));
   assert.ok(order.every((v, i) => v > 0 && (i === 0 || v > order[i - 1]!)), "大事记按日期排序");
   assert.ok(html.includes("达成调解 &amp; 结案"));
 });
@@ -192,4 +200,57 @@ test("viz.case_board 说明：驳回填 0、日期照原件落款不用文件名
   const t = findTool("viz.case_board")!;
   assert.match(t.description, /全部驳回的 adjudicated 写 0/);
   assert.match(t.description, /不用文件名里的日期/);
+});
+
+test("V57 D-702 只知年月的画成横跨整月的一段、图例与大事记都写明；到日的照旧画成点", () => {
+  const { html } = buildCaseBoard(input(), materials, "2026-12-08");
+  const timeline = html.slice(html.indexOf('aria-label="诉讼时间线"'));
+  assert.equal((timeline.match(/data-span="month"/g) ?? []).length, 1, "四个节点里只有一审判决只知年月");
+  assert.match(timeline, /1\. 2021-11（只知年月） 一审判决/);
+  assert.match(html, /只知年月<\/span><\/td>/);
+  // 截至日在当月中间：当月发生、只知年月的节点不算晚于截至日（以前按 15 日算，截至 10 日就被退回）
+  const p = input();
+  p.as_of = "2022-06-10";
+  p.cases[0]!.events.push({ date: "2022-06", event: "收到首笔付款", kind: "payment", source: { document: "国禾-执行和解协议.pdf" } });
+  assert.deepEqual(validateCaseBoard(p, materials), []);
+  p.cases[0]!.events[2]!.date = "2022-07";
+  assert.match(validateCaseBoard(p, materials).join(), /晚于截至日/);
+  p.as_of = "2022-06";
+  assert.match(validateCaseBoard(p, materials).join(), /as_of 须写成/);
+});
+
+test("V57 D-702 引文须在所写的那份材料里逐字找到，找不到整份退回并说清是哪一句", () => {
+  const seen: [string, string][] = [];
+  const has = (m: string, q: string) => (seen.push([m, q]), q.includes("903247.74"));
+  assert.deepEqual(validateCaseBoard(input(), materials, has), []);
+  assert.deepEqual(seen, [["国禾-执行和解协议.pdf", "被执行人于2022年6月15日前……支付人民币903247.74元"]]);
+  const bad = input();
+  bad.cases[1]!.events[0]!.source.quote = "上诉人请求撤销原判";
+  const p = validateCaseBoard(bad, materials, has);
+  assert.equal(p.length, 1);
+  assert.match(p[0]!, /第 2 件（青帆二审）节点 1：quote“上诉人请求撤销原判”在《青帆-二审上诉状\.docx》里找不到/);
+  assert.throws(() => buildCaseBoard(bad, materials, "2026-12-08", 4, has), /图表没有生成/);
+});
+
+test("V57 D-702 工具入口：按所写那份材料的解析文字核引文；代号形态的文件名与引文照样核得上，写到别的材料名下的退回", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kwl-v57-board-"));
+  const db = new KernelDb(join(dir, "l.db"));
+  db.migrate();
+  db.run(`INSERT INTO tenants (tenant_id, name) VALUES ('ten_x','虚构律所')`);
+  db.run(`INSERT INTO users (user_id, tenant_id, display_name) VALUES ('usr_x','ten_x','测试律师')`);
+  db.run(`INSERT INTO matters (matter_id, tenant_id, title, stance, created_by) VALUES ('mat_x','ten_x','虚构事项','买方','usr_x')`);
+  [["dv1", "催告函-林知远.docx", "林知远于2025年3月收到催告函，承诺在2025年4月30日前付清货款。"], ["dv2", "收货单.pdf", "货已收，数量无误。"]].forEach(([id, name, text], i) => {
+    db.run(`INSERT INTO document_versions (document_version_id, matter_id, tenant_id, filename, sha256, size_bytes, mime, storage_mode, storage_uri, uploaded_by) VALUES (?, 'mat_x','ten_x',?,?,1,'x','import','blob://x','usr_x')`, [id, name, `x${i}`]);
+    db.run(`INSERT INTO parse_versions (parse_version_id, document_version_id, parser, parser_version, text_uri) VALUES (?,?,'p','1','x')`, [`p${i}`, id]);
+    db.run(`INSERT INTO parse_texts (parse_version_id, content) VALUES (?, ?)`, [`p${i}`, text]);
+  });
+  const tokens = { tokenizer: () => ({ tokenize: (s: string) => ({ text: s.replaceAll("林知远", "〔自然人·KX92PA〕") }) }) };
+  const ctx = { claims: { mid: "mat_x", tid: "ten_x", uid: "usr_x" }, db, blobs: new BlobStore(join(dir, "blobs")), tokens } as unknown as Parameters<NonNullable<ReturnType<typeof findTool>>["invoke"]>[1];
+  const run = (document: string, quote: string) =>
+    findTool("viz.case_board")!.invoke({ title: "货款", as_of: "2025-06-30", cases: [{ name: "货款纠纷", role: "原告", stage: "未起诉", status: "催告中", direction: "receivable", events: [{ date: "2025-03", event: "收到催告函", source: { document, quote } }] }] }, ctx) as { stats: { events: number } };
+  assert.equal(run("催告函-〔自然人·KX92PA〕.docx", "〔自然人·KX92PA〕于2025年3月收到催告函……承诺在2025年4月30日前付清货款").stats.events, 1);
+  assert.equal(run("收货单", "货已收").stats.events, 1, "不足八个字的引文整句核");
+  assert.throws(() => run("收货单", "承诺在2025年4月30日前付清货款"), /在《收货单\.pdf》里找不到/);
+  assert.throws(() => run("催告函-林知远.docx", "承诺在2025年5月30日前付清货款"), /找不到/);
+  assert.throws(() => run("收货单", "已签收"), /找不到/);
 });

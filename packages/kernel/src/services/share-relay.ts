@@ -16,7 +16,7 @@
  * 读者设备编号取自段里当前纪元的密钥包裹（不含恢复托管、不含本机已知被吊销的设备）——只用来收窄中继上谁能取到密文。
  * 律所策略不允许（share_relay）、未配置中继或未接入控制面、处于退出模式时不收发。
  */
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@zr-legal/domain";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { slog } from "@zr-legal/safe-log";
@@ -26,7 +26,13 @@ import { blobHeaderOf } from "../blobs.ts";
 import { deviceTombstoned } from "../ledger-signer.ts";
 import { directoryNewerThan } from "../device-directory.ts";
 import { openSegmentRows, preverifySegment, RELAY_BLOB_TABLE, relayChunks, syncExport, syncImport, activeSyncAlerts, type RelayBlobRef, type SyncDeps } from "../sync-engine.ts";
+import { LiveFailure, type LiveWire } from "./office-room-log.ts";
 import { DELETE_STATEMENT_MAX, exportEventRows, hasChain, verifyDeleteStatement, chainView } from "../member-log.ts";
+import { WORK_KINDS } from "./work-records.ts";
+
+/** 再试也没用的拒绝：没有权限、事项没了、旧版中继不认得。 */
+const LIVE_DENIED = /^(not_reader|not_matter_member|matter_|member_chain_required|credential_revoked|relay_not_allowed|not_found|live_(?!moved)|relay_live)/;
+type LiveCall = Extract<RelayCall, { step: `live_${string}` }> extends infer T ? (T extends unknown ? Omit<T, "matter_id" | "room"> : never) : never;
 
 export interface ShareRelayDeps extends SyncDeps {
   /** 本机中继目录（<数据根>/relay）：outbox 发件、inbox 已核验待钥待块、ready 待摄取（含暂存的密文块）。 */
@@ -117,7 +123,6 @@ export const RELAY_STAGING_MAX_BYTES = 4 * 1024 ** 3;
 /** 长轮询醒来但没有新段：至多每 60 秒做一次完整收件（重试、待块、摄取）；其余只推进游标（复核 S11B-11）。 */
 const FULL_PULL_EVERY_MS = 60_000;
 
-const sha256Hex = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 const ownedBy = (sid: string, dev: string) => SEGMENT_ID_RE.test(sid) && sid.startsWith(`seg_${dev}_`) && SEGMENT_TAIL_RE.test(sid.slice(`seg_${dev}_`.length));
 
 class RelayError extends Error {
@@ -411,6 +416,28 @@ export class ShareRelaySync {
     } catch {
       throw new RelayError("relay_bad_json");
     }
+  }
+
+  /** V57：一起编辑同一份文书用的房间。能不能用、凭据、出口都和收发段一样；开着共享、中继认得这个事项才给。 */
+  liveRoom(matterId: string, room: string): LiveWire | null {
+    if (this.blocked() || !this.d.db.get(`SELECT 1 AS x FROM relay_matters WHERE matter_id = ? AND (known = 1 OR uploaded_at IS NOT NULL)`, [matterId])) return null;
+    const at = { matter_id: matterId, room };
+    const ask = async (req: LiveCall): Promise<any> => {
+      const why = this.blocked();
+      if (why) throw new LiveFailure("denied", why);
+      try {
+        return (await this.call({ ...at, ...req })).json;
+      } catch (e) {
+        const code = e instanceof RelayError ? e.code : "failed";
+        throw new LiveFailure(code === "live_moved" ? "moved" : LIVE_DENIED.test(code) ? "denied" : "offline", code);
+      }
+    };
+    return {
+      peek: () => ask({ step: "live_peek" }),
+      renew: (expect, next) => ask({ step: "live_new", expect, next }),
+      put: (gen, kind, items) => ask({ step: "live_put", gen, kind, items }),
+      poll: (gen, after, flash, wait) => ask({ step: "live_poll", gen, after, flash, wait }),
+    };
   }
 
   /** 发件与收件分别记结果（复核 S11B-04：一方空转成功不冲掉另一方的失败）。 */
@@ -911,6 +938,7 @@ export class ShareRelaySync {
     this.lastFullPull = this.now();
     const report = this.empty();
     try {
+      this.refetchForNewKinds();
       await this.retryDue(report);
       await this.pullFeed(report);
       await this.pullHistories(report);
@@ -947,6 +975,22 @@ export class ShareRelaySync {
       .slice(0, 2000)
       .map((m) => ({ matter_id: m.matter_id as string, members: ids(m.members), devices: ids(m.devices) }));
     this.setKv("rekey_needed", JSON.stringify({ at: this.iso(), matters }));
+  }
+
+  /**
+   * 这一版比上一版多认了几种工作记录（团队知识库、来源停用……）：旧版本收到时只能拒收，段又记成了收过，升级后不会再来。
+   * 各事项从头重取一遍历史；收过的行认得出来，不会重复（V57 隐私复评第四轮“存疑”）。
+   */
+  private refetchForNewKinds(): void {
+    const known = new Set((this.kv("work_kinds") ?? "").split(" "));
+    if (WORK_KINDS.every((k) => known.has(k))) return;
+    this.d.db.tx(() => {
+      // 不删：第一次收到的时刻、收没收到过对方的段还要用；换个编号，同一段再来时就不算收过。
+      // 编号用种类名的摘要：只用个数，某次升级个数没变、名字换了就会撞上，之后每次同步都停在这里
+      this.d.db.run(`UPDATE sync_segments_seen SET segment_id = segment_id || '#k' || ? WHERE instr(segment_id, '#') = 0 AND matter_id IN (SELECT matter_id FROM relay_matters)`, [sha256Hex(WORK_KINDS.join(" ")).slice(0, 8)]);
+      this.d.db.run(`UPDATE relay_matters SET history_cursor = 0, history_state = 'pending', history_attempts = 0, history_next_at = NULL`, []);
+      this.setKv("work_kinds", WORK_KINDS.join(" "));
+    });
   }
 
   /** 中继实例编号变化（重建、迁移）：从头再取，各事项重取历史（复核 S11B-13）。 */

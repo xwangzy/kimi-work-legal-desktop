@@ -20,18 +20,18 @@ test("分类：已收录且条号正确为已核；条号超范围为错误；�
   const text = [
     "依据《民法典》第五百八十五条，违约金可以调整。",
     "《民法典》第一千三百条规定……",
-    "《证券法》第七十八条规定信息披露义务。",
+    "《证券投资基金法》第七十八条规定信息披露义务。",
     "参见（2023）最高法民终123号判决。",
   ].join("\n");
   const c = checkArtifactCitations(lawdb, "研究备忘录.md", Buffer.from(text), "2026-10-01");
   assert.equal(c.checked, true);
   assert.equal(c.verified, 1);
   assert.equal(c.wrong, 1, "民法典只有 1260 条");
-  assert.equal(c.outside_registry, 1, "证券法不在本机法规库（第 34 批：公司法等 9 部入库，库外的例子改用不在库里的证券法）");
+  assert.equal(c.outside_registry, 1, "证券投资基金法不在本机法规库（第 34 批：公司法等 9 部入库，库外的例子改用不在库里的证券投资基金法）");
   assert.equal(c.unverified_offline, 1);
   assert.equal(artifactCitationBlock(c, {})?.code, "wrong");
   // docx 取可见文字
-  const docx = createDocx("备忘录", [{ heading: "结论", paragraphs: ["《证券法》第七十八条"] }]);
+  const docx = createDocx("备忘录", [{ heading: "结论", paragraphs: ["《证券投资基金法》第七十八条"] }]);
   const d = checkArtifactCitations(lawdb, "备忘录.docx", docx, "2026-10-01");
   assert.equal(d.outside_registry, 1);
   assert.equal(artifactCitationBlock(d, {})?.code, "outside");
@@ -74,7 +74,7 @@ test("签发链：成果含法规库外的引用须勾选人工核对；含错�
     return { artifact_version_id: id, sha256 };
   };
   {
-    const outside = reg("备忘录.docx", "依据《证券法》第七十八条，发行人负有信息披露义务。");
+    const outside = reg("备忘录.docx", "依据《证券投资基金法》第七十八条，发行人负有信息披露义务。");
     const comp = await inv("review.completeness", { artifact_version_id: outside.artifact_version_id });
     assert.equal(comp.completeness.artifact_citations.outside_registry, 1);
     assert.ok(comp.blockers.some((b: string) => b.includes("不在本机法规库")));
@@ -162,6 +162,7 @@ test("材料缺口（Astra M-2）：任务有没读到的材料时，签发须�
     kernel.db.run(`DELETE FROM run_events WHERE run_id = ? AND seq = 2`, [live.rid]);
     assert.ok("name" in comp.reviewer, "复核人（本机本人）");
     assert.equal(comp.approved_by, null);
+    kernel.db.run(`UPDATE runs SET status = 'succeeded' WHERE run_id = ?`, [live.rid]); // 任务没做完的稿子不能签发，先让它做完
     await assert.rejects(
       () => inv("review.approve", { artifact_version_id: id, decision: "approved", expected_sha256: sha256, checklist: {} }),
       (e: any) => e.code === "material_gaps_undisclosed" && /1 份材料没有读到/.test(e.message),
@@ -194,7 +195,7 @@ test("论断—依据（v9.4 第 20 批 C-03）：每处引用给出论断原句
   assert.equal(c.support_pending, 2);
 });
 
-test("论断—依据签发门禁（C-03，C1 §4.4）：系统核到的每条都要逐条决定；标为不支持须改正；已签发后不能再改；新版本重新决定", { timeout: 120_000 }, async () => {
+test("论断—依据签发门禁（C-03，C1 §4.4）：系统核到的每条都要逐条决定；标为不合用须改正；已签发后不能再改；新版本重新决定", { timeout: 120_000 }, async () => {
   const t3 = await makeKernel({}, "claims-firm");
   try {
     const { inv, kernel } = t3;
@@ -211,7 +212,7 @@ test("论断—依据签发门禁（C-03，C1 §4.4）：系统核到的每条�
       );
       return { id, sha256 };
     };
-    const v1 = reg("依据《民法典》第五百八十五条，被告应支付违约金。《民法典》第五百零九条要求全面履行。《证券法》第七十八条规定信息披露义务。");
+    const v1 = reg("依据《民法典》第五百八十五条，被告应支付违约金。《民法典》第五百零九条要求全面履行。《证券投资基金法》第七十八条规定信息披露义务。");
     const { citations } = await inv("artifacts.citations", { artifact_version_id: v1.id });
     assert.equal(citations.support_pending, 2);
     const [k585, k509, kOut] = citations.items.map((i: any) => i.key);
@@ -226,9 +227,9 @@ test("论断—依据签发门禁（C-03，C1 §4.4）：系统核到的每条�
     assert.equal(after.unsupported, 1);
     assert.equal(after.support_pending, 0);
     const comp = await inv("review.completeness", { artifact_version_id: v1.id });
-    assert.ok(comp.blockers.some((b: string) => b.includes("标为不支持")));
+    assert.ok(comp.blockers.some((b: string) => b.includes("标为不合用")));
     await assert.rejects(approve(v1.sha256, v1.id), (e: any) => e.detail?.artifact_citations?.code === "unsupported");
-    // 撤回决定 → 回到待判；改为“我已知悉” → 可签发
+    // 撤回决定 → 回到待判；改为“只作已知悉” → 可签发
     assert.equal((await inv("citations.decide", { artifact_version_id: v1.id, cite_key: k509, decision: null })).citations.support_pending, 1);
     await inv("citations.decide", { artifact_version_id: v1.id, cite_key: k509, decision: "acknowledged" });
     await approve(v1.sha256, v1.id);

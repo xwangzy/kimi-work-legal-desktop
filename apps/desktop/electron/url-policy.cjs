@@ -7,6 +7,7 @@
  * 纯函数（不依赖 electron），可在 Node 下单测。
  */
 const { APP_ORIGIN } = require("./app-protocol.cjs");
+const { OFFICE_ORIGIN } = require("./office-protocol.cjs");
 
 function createUrlPolicy({ isDev, devServer, devOrigins }) {
   function isAppUrl(url) {
@@ -20,17 +21,25 @@ function createUrlPolicy({ isDev, devServer, devOrigins }) {
   function isDevUrl(url) {
     return isDev && devOrigins.some((o) => url === o || url.startsWith(`${o}/`));
   }
+  /** 文书编辑器自己的协议：只在子框架里打开，主窗口不许导航过去。 */
+  function isOfficeUrl(url) {
+    return url.startsWith(`${OFFICE_ORIGIN}/`);
+  }
+  /** 子框架能去的地方：隔离预览（空白、srcdoc）与编辑器的宿主页、编辑器主页。 */
+  function allowedFrameNavigation(url) {
+    return url === "about:srcdoc" || url === "about:blank" || url.startsWith(`${OFFICE_ORIGIN}/host.html?`) || url.startsWith(`${OFFICE_ORIGIN}/web-apps/apps/`);
+  }
   /** 渲染会话的网络请求是否放行。 */
   function allowedRendererUrl(url) {
     if (url.startsWith("devtools://") || url.startsWith("data:") || url.startsWith("blob:") || url === "about:blank" || url === "about:srcdoc") return true;
-    if (isAppUrl(url)) return true;
+    if (isAppUrl(url) || isOfficeUrl(url)) return true;
     return isDevUrl(url);
   }
   /** 主框架导航是否放行（只回到应用自身）。 */
   function allowedMainNavigation(url) {
     return isDev ? url === devServer || url.startsWith(`${devServer}/`) : isAppUrl(url);
   }
-  return { isAppUrl, allowedRendererUrl, allowedMainNavigation };
+  return { isAppUrl, allowedRendererUrl, allowedMainNavigation, allowedFrameNavigation };
 }
 
 module.exports = { createUrlPolicy };

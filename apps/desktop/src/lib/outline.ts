@@ -35,6 +35,8 @@ export interface OutlineView {
   status: "proposed" | "confirmed" | "withdrawn";
   decisions: { arg_id: string; keep: boolean; claim: string | null; basis_keep: number[] | null }[] | null;
   lawyer_note: string | null;
+  /** 材料里记下、论点没引用、还没确认的事实（只在待确认时给） */
+  loose_facts?: { fact_id: string; statement: string; internal?: true }[];
 }
 
 /** 律师在卡上的草稿：每条论点留不留、改写后的文字（空 = 不改）、去掉了哪些依据。 */
@@ -70,7 +72,8 @@ export function unconfirmedFactsOf(o: Pick<OutlineView, "items">, d: OutlineDraf
 /** 至少留一条（与内核一致）。 */
 export const keptCount = (o: Pick<OutlineView, "items">, d: OutlineDraft) => o.items.filter((x) => !d.drop[x.arg_id]).length;
 
-const CONFIRM = /^已确认/;
+/** “已确认……”“已在任务页确认，继续起草”“论点都已逐条确认”都算；“还没确认”“有的已确认、有的要改”不算（V57 真实任务：助手第二次问时换了说法，卡上点了“确认并开始起草”，问话还挂着） */
+const CONFIRM = /^(?:我|论点)?(?:都|均|全部)?已(?:经)?(?:在(?:任务页|卡上|上面)|逐条|全部)*确认(?!的?(?:几条|部分|一部分))/;
 const STOP = /^先不起草/;
 
 /**
@@ -205,10 +208,10 @@ export function elementEvidence(
   facts: readonly ArgFact[],
   live: ReadonlyMap<string, boolean>,
 ): { tone: "ok" | "warn" | "gray"; text: string; refs: number[] } {
-  if (e.status === "to_prove") return { tone: "warn", text: "缺证据", refs: [] };
+  if (e.status === "to_prove") return { tone: "warn", text: "没对上证据", refs: [] };
   if (e.status === "undisputed") return { tone: "gray", text: "双方无争议", refs: [] };
   if (e.status === "opponent_burden") return { tone: "gray", text: "对方举证", refs: [] };
-  if (e.facts.length === 0) return { tone: "warn", text: "缺证据（标了有事实，但没挂上）", refs: [] };
+  if (e.facts.length === 0) return { tone: "warn", text: "没对上证据（标了有事实，但没挂上）", refs: [] };
   const refs = e.facts.map((f) => facts.find((a) => (f.fact_id ? a.fact_id === f.fact_id : a.statement === f.statement))?.n ?? 0).filter((n) => n > 0).sort((a, b) => a - b);
   return e.facts.every((f) => confirmedNow(f, live)) ? { tone: "ok", text: "已确认", refs } : { tone: "warn", text: "待你确认", refs };
 }
@@ -224,7 +227,7 @@ export interface ArgVerdict {
   more: string | null;
   basis: number;
   elements: number;
-  /** 缺证据的要件（待证 + 标了有事实却没挂事实）。 */
+  /** 没对上证据的要件（待证 + 标了有事实却没挂事实）。 */
   missing: number;
   /** 条文需核对的依据（核对不过、未收录、未核实、演示数据、类推）。 */
   basisIssues: number;
@@ -251,8 +254,8 @@ export function sharedPendingFacts(o: Pick<OutlineView, "items">, d: OutlineDraf
 const clip = (s: string, n = 16) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 /**
- * 一条论点的结论：红 = 条文核对不过或法规库未收录；橙 = 条文未核实 / 类推 / 要件缺证据 / 事实待你确认；绿 = 都没有。
- * 只说最要紧的一件事，顺序：依据有问题 → 条文须核 → 类推 → 要件缺证据 → 事实待确认。去掉的依据不算。纯函数。
+ * 一条论点的结论：红 = 条文核对不过或法规库未收录；橙 = 条文未核实 / 类推 / 要件没对上证据 / 事实待你确认；绿 = 都没有。
+ * 只说最要紧的一件事，顺序：依据有问题 → 条文须核 → 类推 → 要件没对上证据 → 事实待确认。去掉的依据不算。纯函数。
  */
 export function argVerdict(x: OutlineItemView, d: OutlineDraft, live: ReadonlyMap<string, boolean>, plain: (s: string) => string = (s) => s, shared: ReadonlySet<string> = new Set()): ArgVerdict {
   const off = new Set(d.dropBasis[x.arg_id] ?? []);
@@ -268,7 +271,7 @@ export function argVerdict(x: OutlineItemView, d: OutlineDraft, live: ReadonlyMa
   if (risk.length > 0) issues.push([risk.length === 1 ? `${basisName(risk[0]!)}${basisBadge(risk[0]!).label}` : `${risk.length} 条依据核对未通过或法规库未收录`, `${risk.length} 条依据有问题`]);
   if (warn.length > 0) issues.push([warn.length === 1 ? `${basisName(warn[0]!)}${basisBadge(warn[0]!).label}，须查官方文本` : `${warn.length} 条依据未核实，须查官方文本`, `${warn.length} 条依据未核实`]);
   if (analogy.length > 0) issues.push([`${analogy.length === 1 ? basisName(analogy[0]!) : `${analogy.length} 条依据`}为类推适用，无直接依据`, "类推适用"]);
-  if (missing.length > 0) issues.push([`${missing.length} 个要件缺证据，如「${clip(plain(missing[0]!.element))}」`, `${missing.length} 个要件缺证据`]);
+  if (missing.length > 0) issues.push([`${missing.length} 个要件没对上证据，如「${clip(plain(missing[0]!.element))}」`, `${missing.length} 个要件没对上证据`]);
   const pendingShared = pending.filter((f) => shared.has(factKey(f))).length;
   if (pending.length > 0) issues.push([`引用 ${pending.length} 条待确认事实${pendingShared > 0 ? `，其中 ${pendingShared} 条与其他论点共用` : ""}`, `${pending.length} 条待确认事实`]);
   const tone: VerdictTone = risk.length > 0 ? "risk" : issues.length > 0 ? "warn" : "ok";
@@ -305,7 +308,7 @@ export function outlineOverview(o: Pick<OutlineView, "items">, d: OutlineDraft, 
   const basis = pick((v) => v.basisIssues - v.basisRisk);
   if (basis.length > 0) out.push({ key: "basis", tone: "warn", text: `${sum(basis, (v) => v.basisIssues - v.basisRisk)} 条依据需核对`, args: basis.map((k) => k.x.arg_id) });
   const missing = pick((v) => v.missing);
-  if (missing.length > 0) out.push({ key: "missing", tone: "warn", text: `${missing.length === kept.length && kept.length > 1 ? `${missing.length} 条论点都有` : `${missing.length} 条论点有`}要件缺证据`, args: missing.map((k) => k.x.arg_id) });
+  if (missing.length > 0) out.push({ key: "missing", tone: "warn", text: `${missing.length === kept.length && kept.length > 1 ? `${missing.length} 条论点都有` : `${missing.length} 条论点有`}要件没对上证据`, args: missing.map((k) => k.x.arg_id) });
   const facts = unconfirmedFactsOf(o, d);
   // 与底部“同时确认这 n 条事实”同一个数（内核 confirm_facts 实际确认的那些）
   if (facts.length > 0) out.push({ key: "facts", tone: "warn", text: `共 ${facts.length} 条事实待你确认（论点之间共用的只算一次）`, args: [] });

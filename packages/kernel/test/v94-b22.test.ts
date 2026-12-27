@@ -11,7 +11,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createDocx, readZipEntries, readZipText } from "@zr-legal/docx-engine";
-import { importBytes, importText, liveTaskIdentity, makeKernel, type TestKernel } from "./helpers.ts";
+import { endRuns, importBytes, importText, liveTaskIdentity, makeKernel, type TestKernel } from "./helpers.ts";
 import { calcDeadline } from "../src/tools/tools/deadline.ts";
 import { MATTER_TEMPLATES } from "../src/services/matter-templates.ts";
 import { listRuleSets, proposeDraft, rulesPromptBlock, snapshotOf } from "../src/services/review-rules.ts";
@@ -206,6 +206,7 @@ test("修订署名只用于对外版：工作台出的内部修订稿一律写�
   const card = (await inv("riskcards.list", { matter_id: m })).cards[0];
   await inv("riskcards.decide", { matter_id: m, card_id: card.card_id, decision: "accept" });
   const authorOf = async () => {
+    endRuns(tk, m);
     const red = await inv("riskcards.redline", { matter_id: m, document_version_id: doc.document_version_id });
     assert.equal(red.status, "applied", JSON.stringify(red));
     const xml = readZipText(Buffer.from((await inv("artifacts.download", { artifact_version_id: red.artifact_version_id, restore: false })).data_base64, "base64"), "word/document.xml")!;
@@ -397,7 +398,7 @@ test("Q4-11：节假日表来源随法规库包换用而变（不是两种取值
   useSignedHolidays([CN_HOLIDAYS.find((y) => y.year === 2026)], "测试包 1");
   const st = await tk.inv("lawdb.status");
   assert.equal(st.holidays.from, "package");
-  assert.match(st.display, /节假日表 2024—2026 年（随法规库更新）/);
+  assert.match(st.display, /节假日表 2024—2027 年（随法规库更新）/);
   useSignedHolidays([], "");
 });
 

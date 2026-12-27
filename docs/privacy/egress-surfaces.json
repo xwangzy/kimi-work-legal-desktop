@@ -6,7 +6,7 @@
   {
    "id": "1",
    "name": "任务",
-   "what": "材料片段、事项记录摘要、文书",
+   "what": "材料片段、事项记录摘要、文书；律师勾了的知识条目",
    "path": "事项路由 → 法律模型网关",
    "recognition": "完整识别",
    "needs_basis": "是",
@@ -41,12 +41,12 @@
     "model"
    ],
    "status": "live",
-   "note": "一句话认出要用的方法（首页输入框）也记“任务”，只发律师写的那句话与方法名称"
+   "note": "一句话认出要用的方法（首页输入框）也记“任务”，只发律师写的那句话与方法名称。勾了几份材料的，没勾的那些只把文件名告诉助手（文件名同样先换代号），正文不发；一份都没勾的，本事项全部材料都读得到。材料里写明是出生日期的，日期换成代号（写法少见、扫描不清的可能认不出，会照原文发出），另附本机算出的结论：劳动类事项写离退休够不够五年、孩子离满一周岁大约还有多久（分三档），其余写满几周岁（说到伤残的另写明年限按不按二十年算）；只写了年份的只给一段岁数。姓名可能认不出，会照原文发出，两个字的更多见；明显像人名的会单独列出来，但列不全。敏感的事项请先把当事人和相关的人加进名单，再点“看看 AI 会看到什么”核对"
   },
   {
    "id": "2",
    "name": "独立复核",
-   "what": "文书与依据",
+   "what": "文书与依据；起草前推演、逐句对前提、另算一遍、提问前核对、独立复核、拿另算的单子对成稿、改后回看与几道专门核对时的委托原话、题目、材料正文与成稿文字",
    "path": "事项路由 → 法律模型网关",
    "recognition": "原件先完整识别，再只换已知名单",
    "needs_basis": "是",
@@ -77,11 +77,36 @@
    "gate_routes": [
     "model"
    ],
-   "status": "live"
+   "status": "live",
+   "note": "每件首稿另有“另算一遍”和“拿单子对成稿”各一次。没有勾材料的任务，对照的是本事项的现行材料（一次最多 40 份）",
+   "steps": {
+    "argument_brief": "起草前推演说理：委托原话、材料正文",
+    "premise_sweep": "起草前逐句对前提：委托原话、材料正文",
+    "second_look": "另算一遍（起草的同时，不看推演单独列要紧的几样）：委托原话、材料正文",
+    "question_check": "提问前对一遍材料：委托原话、这几道题、材料正文、律师先前的回答",
+    "review": "独立复核（只改了几处的，是对这几处的小改核对）：委托原话、材料正文、成稿",
+    "review_followup": "改后回看：复核意见、处理情况、理由里引的话在材料里找没找到、律师说过不写的和确认过的、相关条文、最新版成稿",
+    "added_check": "修改时新写进正文的句子、删过话的段落：律师的交代、复核意见、改过的文书和同一批的另外几份文件",
+    "added_facts": "修改时新写的事实逐句对材料：这几句、材料正文、律师的交代",
+    "look_check": "拿另算的单子对成稿：那张单子、成稿、材料正文、律师的交代",
+    "brief_use": "推演的理由逐条对成稿：推演、律师的交代、成稿",
+    "brief_check": "推演的提醒逐条对成稿：推演、律师的交代、成稿",
+    "ban_check": "律师写明不写的内容：律师的限制、内部说明、对外文书",
+    "order_check": "律师要求正文写的内容：律师的交代、对外文书",
+    "list_check": "律师点名要写进清单的事：律师的交代、委托原话、客户那边的说明、内部清单、答复",
+    "insider_check": "内部说明里的话有没有漏进对外文书：材料正文、律师的交代、对外文书",
+    "insider_clash": "对外文书和内部说明有没有相反的话：内部说明、内部稿、对外文书",
+    "exhibit_check": "证据目录逐项对材料：材料正文、成稿",
+    "sweeping_check": "概括事实的几句话对材料：这几句（对外文书的和写给律师自己的稿子里的）、材料正文、律师的交代与回答",
+    "counter_read": "换到对方或客户那一头通读：成稿、材料正文、律师的交代",
+    "ask_check": "委托原话逐条对成稿：委托原话、律师的答复、确认过的论点、成稿",
+    "concession_check": "我方认下来的话逐句核：这几句、对外文书、材料正文、律师的交代",
+    "choice_check": "律师在提问里选的写法照写了没有：提问与回答、最后一版文书（含给委托人的说明）、答复"
+   }
   },
   {
    "id": "3",
-   "name": "读材料与分析台整理（映射）",
+   "name": "读材料与分析台整理",
    "what": "逐份材料正文；已记下的要点、证据与争点",
    "path": "事项路由 → 法律模型网关",
    "recognition": "完整识别",
@@ -302,15 +327,15 @@
   {
    "id": "9b",
    "name": "平台专业数据库检索（法规、类案、企业信息）",
-   "what": "结构化检索请求；查企业时必然包含对方或关联公司名称",
+   "what": "结构化检索请求：企业名称与检查项、一般性法律问题、法规名与条号、案号；查企业时必然包含对方或关联公司名称",
    "path": "检索路由 → 中软检索代理",
-   "recognition": "结构筛查；自然人不作查询主体；律师逐次确认",
+   "recognition": "结构筛查；自然人不作查询主体；要求隐去案号的事项、客户授权没写明案号的事项不发案号",
    "needs_basis": "是，且授权清单含外部数据源",
    "uses": [
     "prodb"
    ],
    "records": "matter",
-   "default": "逐次确认",
+   "default": "AI 要查时逐次确认（只取法条原文的可以整个任务允许）；律师在数据库页自己点查询即发",
    "cost": "事项",
    "receivers": [
     "search",
@@ -329,7 +354,7 @@
    ],
    "sources": [
     "packages/egress-gate/src/server.ts",
-    "packages/kernel/src/services/research-jobs.ts"
+    "packages/kernel/src/egress/gate-call.ts"
    ],
    "gate_routes": [
     "research"
@@ -339,9 +364,9 @@
   {
    "id": "10",
    "name": "团队同步",
-   "what": "事项记录、版本文件、意见、期限待办；经批准的团队方法与办案要点",
+   "what": "事项记录、版本文件、意见、期限待办；交到团队、本所知识库的方法、办案要点与知识条目（标题、正文、依据、给批准人的话；还没批准的也已同步给库里的人）；几个人一起改同一份文书时的底稿、改动、光标与插图",
    "path": "共享中继",
-   "recognition": "端到端加密，中软只见密文",
+   "recognition": "端到端加密，内容中软只见密文；看得到成员编号、设备编号、时刻与大小",
    "needs_basis": "—",
    "uses": [
     "sync"
@@ -352,7 +377,7 @@
    "receivers": [
     "relay"
    ],
-   "personal_info": "密文；段头明文只有随机事项编号与设备编号",
+   "personal_info": "密文；看得到成员编号、设备编号、随机事项编号、时刻与大小",
    "classes": [
     3,
     23
@@ -556,7 +581,7 @@
    ],
    "sources": [
     "packages/egress-gate/src/server.ts",
-    "packages/kernel/src/services/office-jobs.ts"
+    "packages/kernel/src/egress/gate-call.ts"
    ],
    "gate_routes": [
     "office"
@@ -684,7 +709,7 @@
    ],
    "sources": [
     "packages/egress-gate/src/tls-policy.ts",
-    "packages/kernel/src/services/prodb.ts",
+    "packages/kernel/src/egress/gate-call.ts",
     "packages/kernel/src/services/prodb-callback.ts"
    ],
    "gate_routes": [
@@ -933,6 +958,66 @@
    "personal_info": "律师本人的账号信息",
    "classes": [
     29
+   ],
+   "channels": [
+    "packages/egress-gate/src/cp-relay.ts"
+   ],
+   "destinations": [],
+   "sources": [
+    "packages/egress-gate/src/cp-relay.ts"
+   ],
+   "gate_routes": [],
+   "status": "live"
+  },
+  {
+   "id": "30",
+   "name": "共性问题反馈",
+   "what": "每件做完的任务一条：随机编号、周次、随包技能编号与版本、改动档位、（环节, 原因, 次数）；另有要求删除与取处理结果",
+   "path": "控制面通道",
+   "recognition": "不含文字",
+   "needs_basis": "—",
+   "uses": [
+    "stats"
+   ],
+   "records": "separate",
+   "default": "关；律所管理员与本人都打开才发",
+   "cost": "—",
+   "receivers": [
+    "gateway"
+   ],
+   "personal_info": "律师本人的工作行为（按换过的编号记录）",
+   "classes": [
+    40
+   ],
+   "channels": [
+    "packages/egress-gate/src/cp-relay.ts"
+   ],
+   "destinations": [],
+   "sources": [
+    "packages/egress-gate/src/cp-relay.ts"
+   ],
+   "gate_routes": [],
+   "status": "live"
+  },
+  {
+   "id": "31",
+   "name": "共性问题的一句说明",
+   "what": "本人写的一句话（200 字以内）与它说的是哪一类问题",
+   "path": "控制面通道",
+   "recognition": "当事人先换成“某公司”“某人”，再用本人全部事项的名单与案情规则复扫，命中即不能发；发出的原文先给本人看",
+   "needs_basis": "—",
+   "uses": [
+    "stats"
+   ],
+   "records": "separate",
+   "default": "关；每一句都由本人看过再点发送",
+   "cost": "—",
+   "receivers": [
+    "gateway"
+   ],
+   "personal_info": "律师本人写的话",
+   "classes": [
+    40
    ],
    "channels": [
     "packages/egress-gate/src/cp-relay.ts"

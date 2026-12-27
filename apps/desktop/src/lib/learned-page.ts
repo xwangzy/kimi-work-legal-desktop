@@ -1,5 +1,5 @@
 /** “方法”“写法与要点”“知识库”三页与开始面板共用的纯函数（V55 06 §4.3、§7）。 */
-import type { ForRun, LearnedItem, LibraryEntry, LibraryVersion, LibraryView, MethodBody, MethodItem, PointItem, SharedMethod, StyleItem, UsedIn, UsedView } from "../api-learned.ts";
+import type { Effect, ForRun, LearnedItem, LibraryEntry, LibraryVersion, LibraryView, MethodBody, MethodItem, PointItem, SharedMethod, StyleItem, UsedIn, UsedView } from "../api-learned.ts";
 import { SCENARIOS, type ScenarioCard } from "./scenarios.ts";
 
 export interface Scope {
@@ -20,7 +20,7 @@ export const NO_CHOICE: LearnedChoice = { use: [], skip: [] };
 
 export const DOC_TYPES: Readonly<Record<string, string>> = { answer: "答辩状", complaint: "起诉状、申请书", statement: "代理词", cross_exam: "质证意见" };
 export const BASIS_TEXT: Readonly<Record<string, string>> = { law: "有法律依据", court: "某地法院的做法", client: "客户的要求", judgment: "个人判断" };
-export const METHOD_LIMITS = { title: 30, purpose: 200, steps: 12, step: 400, checks: 10 } as const;
+export const METHOD_LIMITS = { title: 30, purpose: 200, steps: 20, step: 600, checks: 10 } as const;
 export const DELETED_NOTE = "删掉以后不再用，也不会自动再学。";
 
 /** 适用范围说成一句话；不限的返回空串。 */
@@ -47,11 +47,42 @@ export function countText(items: readonly { status: string }[]): string {
   return [on > 0 || off === 0 ? `${on} 条生效` : "", off > 0 ? `${off} 条已暂停` : ""].filter(Boolean).join(" · ");
 }
 /** 写法一行的小字：适用文书、用过几次、被我改回几次。 */
-export function styleMeta(i: Pick<StyleItem, "scope" | "uses" | "reverts">): string {
+export function styleMeta(i: Pick<StyleItem, "scope" | "uses" | "reverts" | "effect">): string {
+  if (i.effect) return [scopeText(i.scope) || "各类文书", effectText(i.effect, "style")].join(" · ");
   return [scopeText(i.scope) || "各类文书", i.uses > 0 ? `用过 ${i.uses} 次` : "还没用过", i.reverts > 0 ? `被我改回 ${i.reverts} 次` : ""].filter(Boolean).join(" · ");
 }
+// ── 管不管用（V57） ──
+/** “带上过 8 次；写完的 6 份里，4 份没再改，2 份你又改了同一处” */
+export function effectText(e: Effect, kind: "style" | "point" | "method"): string {
+  if (e.used === 0) return "还没带上过";
+  if (e.handled === 0) return `带上过 ${e.used} 次，稿子还没处理完`;
+  const again = kind === "style" ? "又改了同一处" : "又说了一遍";
+  const parts = [e.held > 0 ? `${e.held} 份没再改` : "", e.again > 0 ? `${e.again} 份你${again}` : "", e.bad > 0 ? `${e.bad} 份用得不对` : ""].filter(Boolean);
+  return `带上过 ${e.used} 次；处理完的 ${e.handled} 份里，${parts.join("，")}`;
+}
+const share = (r: number): string => (r > 0 && r < 0.01 ? "不到 1%" : ` ${Math.round(r * 100)}%`);
+/** 带上之前和之后各改了多少；份数不够摆不出来的为 null。 */
+export function compareText(e: Effect): string | null {
+  const { before: b, after: a } = e;
+  if (!b || !a) return null;
+  const parts = [
+    b.fixes !== null && a.fixes !== null ? `这种改法，以前 ${b.drafts} 份改过 ${b.fixes} 处，带上之后 ${a.drafts} 份改过 ${a.fixes} 处` : "",
+    b.ratio !== null && a.ratio !== null ? `整份稿子平均改动，以前${share(b.ratio)}，之后${share(a.ratio)}` : "",
+  ].filter(Boolean);
+  return parts.length > 0 ? `${parts.join("；")}。` : null;
+}
+/** 用在这一次的结果 */
+export const OUTCOME_TEXT: Readonly<Record<string, string>> = { again: "你又改了一遍", reverted: "你改回去了", wrong: "你说过用得不对" };
+/** 知识库：同事用下来怎么样。 */
+export function sharedEffect(e: LibraryEntry): string {
+  const x = e.effect;
+  if (!x || x.used === 0) return "";
+  const done = x.held + x.again + x.wrong;
+  return `${x.people} 位同事带上过 ${x.used} 次${done > 0 ? `；处理完的 ${done} 份里 ${x.held} 份没再改` : ""}`;
+}
+
 /** 因为什么停着：被改回两次、换成了相反的写法、全部暂停，或律师自己停的。 */
-export const pausedText = (reason: string | null): string => (reason === "被你改回了两次" ? "这条写法被你改回了两次，已自动暂停" : reason ? `已暂停：${reason}` : "已暂停");
+export const pausedText = (reason: string | null): string => (reason ? `已暂停：${reason}` : "已暂停");
 
 /** 来源事项一句；不在来源事项里的只说看不到，不给名称。 */
 export function sourceText(i: Pick<LearnedItem, "source_state" | "source_title">): string {
@@ -94,6 +125,9 @@ export function carryLine(n: CarryCount, off: number): string {
 export function toggleSkip(c: LearnedChoice, id: string, on: boolean): LearnedChoice {
   return { ...c, skip: on ? c.skip.filter((x) => x !== id) : [...new Set([...c.skip, id])] };
 }
+export function toggleUse(c: LearnedChoice, id: string, on: boolean): LearnedChoice {
+  return { ...c, use: on ? [...new Set([...c.use, id])] : c.use.filter((x) => x !== id) };
+}
 export function answerAsk(c: LearnedChoice, id: string, yes: boolean): LearnedChoice {
   return { use: yes ? [...new Set([...c.use, id])] : c.use.filter((x) => x !== id), skip: yes ? c.skip.filter((x) => x !== id) : [...new Set([...c.skip, id])] };
 }
@@ -122,11 +156,11 @@ export function methodCard(m: { item_id: string; body: MethodBody }): ScenarioCa
     line: "litigation",
     title: m.body.title,
     gives: "相关材料",
-    gets: ["按这个方法写出的文书"],
+    gets: ["按这个技能写出的文书"],
     scenario: "a1.agent_task",
     verb: "开始",
     goal: "{task}",
-    fields: [{ key: "task", label: "这次要做什么", kind: "long", required: true, placeholder: "例如：按这个方法为本案写一份代理意见" }],
+    fields: [{ key: "task", label: "这次要做什么", kind: "long", required: true, placeholder: "例如：按这个技能为本案写一份代理意见" }],
     minMaterials: 0,
     steps,
     intents: [],
@@ -137,15 +171,15 @@ export function methodFor(r: { mine: readonly MethodItem[]; shared: readonly Sha
   const mine = r.mine.find((m) => m.item_id === id && m.status === "active");
   const m = mine ?? r.shared.find((x) => x.item_id === id);
   if (!m) return null;
-  const who = "library" in m ? `来自${LIB_SCOPE[m.library.scope]}知识库〈${m.library.name}〉的方法` : "你自己的方法";
-  return { card: methodCard(m), from: `${who}，${m.base_title ? `以内置方法〈${m.base_title}〉为底` : "没有用内置方法"}。` };
+  const who = "library" in m ? `来自${LIB_SCOPE[m.library.scope]}知识库〈${m.library.name}〉的技能` : "你自己的技能";
+  return { card: methodCard(m), from: `${who}，${m.base_title ? `以内置技能〈${m.base_title}〉为底` : "没有用内置技能"}。` };
 }
 /** #/start/my-<编号> */
 export const methodStart = (id: string): string => `/start/my-${id}`;
 export const methodIdOf = (start: string | undefined): string | null => (start?.startsWith("my-") ? start.slice(3) : null);
 
 export function methodProblem(m: Pick<MethodBody, "title" | "steps">): string | null {
-  if (!m.title.trim()) return "先给方法起个名字";
+  if (!m.title.trim()) return "先给技能起个名字";
   return m.steps.some((s) => s.text.trim()) ? null : "至少写一步";
 }
 export const moveStep = <T,>(list: readonly T[], i: number, d: -1 | 1): T[] => {
@@ -171,6 +205,7 @@ export const libTitle = (v: LibraryVersion): string => v.content.title ?? v.cont
 export function versionState(e: LibraryEntry, v: LibraryVersion): { text: string; tone: "ok" | "gray" | "warn" | "bad" } {
   if (v.status === "pending") return { text: "等批准", tone: "warn" };
   if (v.status === "rejected") return { text: "已退回", tone: "bad" };
+  if (v.status === "stopped") return { text: "来源事项不能往外带，已停用", tone: "gray" };
   if (v.status === "expired") return { text: "30 天没人处理，已失效", tone: "gray" };
   return e.current?.submission === v.submission ? { text: "正在用", tone: "ok" } : { text: "以前用过", tone: "gray" };
 }
@@ -200,3 +235,6 @@ export function methodRows(a: LibraryVersion["content"] | null, b: LibraryVersio
 }
 /** 提交前先选知识库：能提交的（不是只看的成员）。 */
 export const canSubmitTo = (l: { my_role: string | null }): boolean => l.my_role !== null && l.my_role !== "viewer";
+/** 技能用过几次、其中几次又补了要求：说成一句（V56 D-522）。 */
+export const hintLine = (h: { title: string; runs: number; corrected: number; kind: "mine" | "builtin" }): string =>
+  `用〈${h.title}〉做过 ${h.runs} 次，${h.corrected === h.runs ? "每次" : `其中 ${h.corrected} 次`}之后你都又补了要求。${h.kind === "mine" ? "要写进技能吗？" : "要存成自己的一份、把这些写进去吗？"}`;

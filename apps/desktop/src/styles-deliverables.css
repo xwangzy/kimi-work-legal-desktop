@@ -4,14 +4,15 @@
    .dl-search 也用在事项、方法库页，.dl-ficon 也用在 @ 材料弹层：这里的改动都限定在 .dl-page 之内，不动它们。 */
 
 /* ── 页头 ── */
-.main-wide.dl-page { max-width: 860px; }
+/* 与期限、方法、事项同宽：换页时标题不跳 */
+.main-wide.dl-page { max-width: 1120px; }
 /* 第三轮（独立评审 #6）：页头只有一行——标题与搜索框垂直居中对齐，不再有一句与“草稿 N”重复的副标题 */
 .dl-page .dl-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); min-height: 36px; margin-bottom: var(--sp-5); }
 .dl-page .dl-head .page-title { margin: 0; }
 .dl-head-text { min-width: 0; }
 .dl-page .dl-sub { margin: var(--sp-1) 0 0; font-size: var(--fs-caption); color: var(--text-secondary); }
 .dl-sub-lead { font-weight: var(--fw-regular); color: var(--text-secondary); }
-.dl-page .dl-search { flex: 0 1 260px; height: 36px; border-color: var(--border-subtle); background: var(--bg-surface); transition: border-color var(--motion-fast) ease; }
+.dl-page .dl-search { flex: 0 1 260px; height: 36px; border-color: var(--border-subtle); background: var(--bg-surface); transition: border-color var(--motion-base) var(--ease-standard); }
 .dl-page .dl-search:hover { border-color: var(--border-default); }
 .dl-page .dl-search:focus-within { border-color: var(--focus-ring); }
 .dl-page .dl-search .dl-search-icon svg { width: 16px; height: 16px; }
@@ -30,26 +31,7 @@
 .dl-ws .dl-list { flex: 1; min-height: 0; overflow: auto; margin: 0 calc(-1 * var(--sp-2) - var(--scrollbar-size)) 0 calc(-1 * var(--sp-2)); padding: 0 var(--sp-2) var(--sp-5); scrollbar-gutter: stable; }
 .dl-toolbar { flex: none; margin-bottom: var(--sp-4); }
 
-/* ── 复核流程筛选：一条安静的分段（与侧栏 Work / Chat 切换同一种样子）。全部 | 草稿 › 待复核 › 已签发；含义在悬停提示 ── */
-.dl-page .dl-flow { display: inline-flex; align-items: center; gap: 0; max-width: 100%; margin: 0; padding: 3px; border-radius: var(--r-md); background: var(--bg-muted); overflow-x: auto; scrollbar-width: none; }
-.dl-flow-seg { display: inline-flex; align-items: center; }
-.dl-page .dl-flow-step { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 30px; min-width: 0; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: transparent; box-shadow: none; color: var(--text-secondary); font-size: var(--fs-caption); white-space: nowrap; transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
-.dl-page .dl-flow-step:hover { background: transparent; color: var(--text-primary); }
-.dl-page .dl-flow-step.on, .dl-page .dl-flow-step.on:hover { background: var(--bg-seg-on); color: var(--text-primary); box-shadow: var(--shadow-xs); }
-.dl-page .dl-flow-step:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-.dl-page .dl-flow-label { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-caption); font-weight: var(--fw-regular); color: inherit; white-space: nowrap; }
-.dl-page .dl-flow-step.on .dl-flow-label { font-weight: var(--fw-medium); }
-.dl-page .dl-flow-label::before { content: ""; width: 6px; height: 6px; border-radius: var(--r-full); background: var(--status-neutral-solid); }
-.dl-page .dl-flow-all .dl-flow-label::before { content: none; }
-.dl-page .dl-flow-pending_review .dl-flow-label::before { background: var(--status-warning-solid); }
-.dl-page .dl-flow-approved .dl-flow-label::before { background: var(--status-success-solid); }
-.dl-page .dl-flow-rejected .dl-flow-label::before { background: var(--status-danger-solid); }
-.dl-page .dl-flow-n { min-width: 0; font-size: var(--fs-xs); font-weight: var(--fw-regular); line-height: 1; letter-spacing: 0; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
-.dl-page .dl-flow-step.on .dl-flow-n { color: var(--text-label); }
-.dl-page .dl-flow-step.zero:not(.on) { color: var(--text-secondary); }
 /* 第三轮（独立评审 #1）：只当筛选标签用，段与段之间不再画流程箭头 */
-.dl-flow-seg + .dl-flow-seg { margin-left: 2px; }
-.dl-flow-div { flex: none; width: 1px; height: 14px; margin: 0 var(--sp-1); background: var(--border-default); }
 
 /* ── 事项：一行安静的分组标题（在列表里吸顶），不是卡片 ── */
 .dl-page .dl-matter { margin: 0 0 var(--sp-5); }
@@ -57,7 +39,7 @@
 .dl-page .dl-matter-title { display: inline-flex; align-items: center; gap: 2px; min-width: 0; border: 0; padding: 0; background: transparent; font-size: var(--fs-caption); font-weight: var(--fw-strong); color: var(--text-label); text-align: left; }
 .dl-matter-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dl-page .dl-matter-title:hover { color: var(--text-primary); }
-.dl-page .dl-matter-go { flex: none; display: inline-flex; color: transparent; transform: translateX(-2px); transition: transform var(--motion-fast) ease, color var(--motion-fast) ease; }
+.dl-page .dl-matter-go { flex: none; display: inline-flex; color: transparent; transform: translateX(-2px); transition: transform var(--motion-base) var(--ease-standard), color var(--motion-base) var(--ease-standard); }
 .dl-page .dl-matter-go svg { width: 13px; height: 13px; }
 .dl-page .dl-matter-title:hover .dl-matter-go, .dl-page .dl-matter-title:focus-visible .dl-matter-go { color: var(--text-secondary); transform: none; }
 .dl-page .dl-matter-meta { margin-left: auto; flex: none; font-size: var(--fs-xs); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
@@ -66,8 +48,11 @@
 .dl-page .dl-task { border: 0; border-radius: 0; margin: 0; background: transparent; overflow: visible; padding: 0; }
 .dl-page .dl-task + .dl-task { margin-top: var(--sp-3); }
 .dl-page .dl-task-head { display: flex; align-items: center; gap: 0; min-height: 24px; padding: 0 var(--sp-2) var(--sp-1); border: 0; background: transparent; font-size: var(--fs-xs); color: var(--text-secondary); }
-.dl-page .dl-task-name { flex: none; font-size: var(--fs-xs); font-weight: var(--fw-medium); color: var(--text-label); }
-.dl-task-subject { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-page .dl-task-what { flex: 0 1 auto; display: flex; min-width: 0; max-width: 100%; }
+.dl-page .dl-task-name { flex: 0 1000 auto; min-width: 2em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); font-weight: var(--fw-medium); color: var(--text-label); }
+/* 放不下时整段不显示：换行后落到第二行，被一行的高度裁掉（不留孤零零的点） */
+.dl-page .dl-task-label { display: flex; flex-wrap: wrap; min-width: 0; height: 20px; line-height: 20px; overflow: hidden; }
+.dl-task-subject { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dl-page .dl-task-meta { flex: none; font-size: var(--fs-xs); color: var(--text-secondary); white-space: nowrap; }
 .dl-page .dl-task-subject::before, .dl-page .dl-task-meta:not(:empty)::before { content: "·"; margin: 0 6px; }
 .dl-page .dl-task-actions { margin-left: auto; padding-left: var(--sp-2); flex: none; display: inline-flex; gap: var(--sp-3); font-size: var(--fs-xs); visibility: hidden; }
@@ -76,11 +61,11 @@
 
 /* ── 文件行：图形 | 短名 / 版本 · 时间 | 状态；操作悬停浮在行尾。行与行之间只有留白，悬停与选中是圆角色块 ── */
 .dl-page .dl-rows { display: flex; flex-direction: column; gap: 2px; }
-.dl-page .dl-row { position: relative; display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; column-gap: var(--sp-3); min-height: 52px; margin: 0; padding: 7px var(--sp-2); border: 0; border-radius: var(--r-sm); background: transparent; cursor: pointer; transition: background-color var(--motion-fast) ease; }
+.dl-page .dl-row { position: relative; display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; column-gap: var(--sp-3); min-height: 52px; margin: 0; padding: 7px var(--sp-2); border: 0; border-radius: var(--r-sm); background: transparent; cursor: pointer; transition: background-color var(--motion-base) var(--ease-standard); }
 .dl-page .dl-rows > .dl-row + .dl-row::before { content: none; }
 .dl-page .dl-row:hover { background: var(--bg-hover-soft); }
 .dl-page .dl-row.is-selected, .dl-page .dl-rows > .dl-row.is-selected { margin: 0; padding: 7px var(--sp-2); background: var(--bg-hover); border-radius: var(--r-sm); }
-.dl-page .dl-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.dl-page .dl-row:focus-visible { outline: 2px solid transparent; box-shadow: var(--ring-in); }
 .dl-page .dl-row-main { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-width: 0; }
 .dl-page .dl-row-title { display: block; min-width: 0; font-size: var(--fs-body); font-weight: var(--fw-regular); line-height: 20px; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dl-page .dl-row.is-primary .dl-row-title, .dl-page .dl-row.is-selected .dl-row-title { font-weight: var(--fw-medium); }
@@ -99,6 +84,7 @@
 .dl-state::before { content: ""; width: 6px; height: 6px; border-radius: var(--r-full); background: var(--status-neutral-solid); }
 .dl-state-pending_review { color: var(--status-warning-text); }
 .dl-state-pending_review::before { background: var(--status-warning-solid); }
+.dl-state-writing::before { background: var(--accent); }
 .dl-state-approved { color: var(--status-success-text); }
 .dl-state-approved::before { background: var(--status-success-solid); }
 .dl-state-rejected { color: var(--status-danger-text); }
@@ -107,8 +93,9 @@
 /* 行尾操作（第三轮，独立评审 #4）：和状态共用行尾同一个栏位——平时是状态，悬停、键盘聚焦这一行、或焦点在操作 / 菜单上时换成操作；
    操作在文档流里，标题与第二行按剩下的宽度省略，不再浮在文字上面把半个字盖住 */
 .dl-page .dl-row-state, .dl-page .dl-row-acts { grid-column: 3; grid-row: 1; }
-.dl-page .dl-row-acts { display: none; align-items: center; gap: 2px; margin-right: -2px; }
-.dl-page .dl-row:hover .dl-row-acts, .dl-page .dl-row:focus-visible .dl-row-acts, .dl-page .dl-row-acts:focus-within, .dl-page .dl-row:has(.dl-menu) .dl-row-acts { display: flex; }
+/* 平时收成零宽、不设成不显示：按 Tab 从这一行走到它的按钮时，按钮必须一直在，否则焦点会丢（V57 界面评审） */
+.dl-page .dl-row-acts { display: flex; visibility: visible; width: 0; overflow: hidden; align-items: center; gap: 2px; }
+.dl-page .dl-row:hover .dl-row-acts, .dl-page .dl-row:focus-visible .dl-row-acts, .dl-page .dl-row-acts:focus-within, .dl-page .dl-row:has(.dl-menu) .dl-row-acts { width: auto; overflow: visible; margin-right: -2px; }
 .dl-page .dl-row:hover .dl-row-state, .dl-page .dl-row:focus-visible .dl-row-state, .dl-page .dl-row:has(.dl-row-acts:focus-within) .dl-row-state, .dl-page .dl-row:has(.dl-menu) .dl-row-state { display: none; }
 /* 菜单打开时这一行浮到后面几行之上（行尾操作有 transform，自成层叠上下文，菜单会被后面的行盖住） */
 .dl-page .dl-row:has(.dl-menu) { z-index: 5; }
@@ -122,6 +109,7 @@
 .dl-glyph { flex: none; display: grid; place-items: center; width: 26px; height: 32px; border-radius: var(--r-xs); clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%); background: var(--bg-muted); color: var(--text-label); font-size: var(--fs-xs); font-weight: var(--fw-strong); letter-spacing: -0.02em; line-height: 1; padding-top: 3px; user-select: none; }
 .dl-glyph-word { background: var(--status-info-bg); color: var(--status-info-text); }
 .dl-glyph-excel { background: var(--status-success-bg); color: var(--status-success-text); }
+.dl-glyph-ppt { background: var(--status-warning-bg); color: var(--status-warning-text); }
 .dl-glyph-pdf { background: var(--status-danger-bg); color: var(--status-danger-text); letter-spacing: -0.06em; }
 .dl-glyph-lg { width: 28px; height: 34px; }
 .dl-page .dl-row .dl-glyph { justify-self: start; }
@@ -129,7 +117,7 @@
 /* 旧版（窄窗口、事项页里在列表展开）：缩进的一行 */
 .dl-page .dl-ver { display: inline-flex; align-items: center; gap: 2px; height: 20px; margin: 0 -4px; padding: 0 4px; border: 0; border-radius: var(--r-xs); background: transparent; color: var(--text-secondary); font-size: var(--fs-xs); }
 .dl-page .dl-ver:hover, .dl-page .dl-ver[aria-expanded="true"] { background: var(--bg-hover); color: var(--text-primary); }
-.dl-ver-chev { display: inline-flex; transition: transform var(--motion-fast) ease; }
+.dl-ver-chev { display: inline-flex; transition: transform var(--motion-base) var(--ease-standard); }
 .dl-ver-chev svg { width: 12px; height: 12px; }
 .dl-ver[aria-expanded="true"] .dl-ver-chev, .dlp-ver-btn[aria-expanded="true"] .dl-ver-chev { transform: rotate(180deg); }
 .dl-page .dl-row-sub { min-height: 36px; padding: 4px var(--sp-2); background: transparent; cursor: pointer; }
@@ -140,7 +128,7 @@
 .dl-page .dl-proc { margin: 2px 0 0; border: 0; }
 .dl-page .dl-proc-toggle { display: flex; align-items: center; gap: 6px; width: 100%; height: 32px; padding: 0 var(--sp-2); border: 0; border-radius: var(--r-sm); background: transparent; font-size: var(--fs-xs); color: var(--text-secondary); text-align: left; white-space: nowrap; }
 .dl-page .dl-proc-toggle:hover { background: var(--bg-hover-soft); color: var(--text-primary); }
-.dl-page .dl-proc-chev { display: inline-grid; place-items: center; width: 28px; transition: transform var(--motion-fast) ease; }
+.dl-page .dl-proc-chev { display: inline-grid; place-items: center; width: 28px; transition: transform var(--motion-base) var(--ease-standard); }
 .dl-page .dl-proc-chev svg { width: 12px; height: 12px; }
 .dl-page .dl-proc-toggle[aria-expanded="true"] .dl-proc-chev { transform: rotate(90deg); }
 .dl-page .dl-proc-note { min-width: 0; margin-left: var(--sp-2); overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); }
@@ -148,7 +136,7 @@
 .dl-page .dl-earlier { margin-top: 2px; }
 .dl-earlier-note { margin-left: 2px; color: var(--text-secondary); }
 /* 展开后是“更早那次”的内容：左侧一条细引导线缩进，看得出它属于上面那一行，不是又一次新任务 */
-.dl-page .dl-earlier-body { margin: var(--sp-1) 0 0 22px; padding: var(--sp-1) 0 0 var(--sp-2); border-left: 1px solid var(--border-subtle); }
+.dl-page .dl-earlier-body { margin: var(--sp-1) 0 0 22px; padding: var(--sp-1) 0 0 var(--sp-2); border-left: var(--hairline) solid var(--border-subtle); }
 .dl-page .dl-earlier-body .dl-task-head .dl-task-name { color: var(--text-secondary); }
 .dl-page .dl-earlier + .dl-task, .dl-page .dl-task + .dl-earlier { margin-top: 2px; }
 .dl-page .dl-row.no-open { cursor: default; }
@@ -160,7 +148,7 @@
 
 /* ── 菜单（行尾“更多”、预览头“更多”与版本切换） ── */
 .dl-menu-wrap { position: relative; display: inline-flex; }
-.dl-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 30; min-width: 200px; max-width: 340px; padding: 6px; border: 1px solid var(--border-subtle); border-radius: var(--r-md); background: var(--bg-elevated); box-shadow: var(--shadow-md); animation: dl-pop 140ms var(--ease-out-soft) both; cursor: default; }
+.dl-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 30; min-width: 200px; max-width: 340px; padding: 6px; border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-md); background: var(--bg-menu); backdrop-filter: var(--menu-blur); box-shadow: var(--shadow-menu); animation: kwl-pop var(--motion-base) var(--ease-standard); cursor: default; }
 .dl-menu.up { top: auto; bottom: calc(100% + 4px); }
 .dl-menu.left { right: auto; left: 0; }
 .dl-menu-item { display: flex; align-items: center; gap: var(--sp-2); width: 100%; height: 36px; padding: 0 10px 0 6px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-primary); font-size: var(--fs-body); text-align: left; white-space: nowrap; }
@@ -171,30 +159,33 @@
 .dl-menu:not(.radio) .dl-menu-item { padding-left: 10px; }
 .dl-menu-label { flex: none; }
 .dl-menu-hint { min-width: 0; margin-left: auto; padding-left: var(--sp-4); overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-xs); color: var(--text-secondary); }
-@keyframes dl-pop { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+.dl-menu-item:has(.dl-menu-under) { height: auto; min-height: 36px; padding-block: 6px; white-space: normal; }
+.dl-menu-under { display: block; margin-top: 2px; font-size: var(--fs-xs); line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) { .dl-menu { animation: none; } }
 
 /* ── 右侧预览：全视图唯一的带边框容器；头部两行，下面是文档 ── */
-.dlp { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; border: 1px solid var(--border-subtle); border-radius: var(--r-md); background: var(--bg-surface); overflow: hidden; animation: kwl-rise var(--motion-slow) var(--ease-out-soft) both; }
-.dlp-head { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 14px var(--sp-3) 12px var(--sp-4); border-bottom: 1px solid var(--border-subtle); }
-.dlp-title-row { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; }
-.dlp-title { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-md); font-weight: var(--fw-strong); line-height: 22px; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlp { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-md); background: var(--bg-surface); overflow: hidden; animation: kwl-rise var(--motion-slow) var(--ease-out-soft) both; }
+.dlp-head { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 14px var(--sp-3) 12px var(--sp-4); border-bottom: var(--hairline) solid var(--border-subtle); }
+.dlp-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--sp-3); min-width: 0; }
+.dlp-title { flex: 1 1 7em; min-width: min(7em, 60%); margin: 0; font-size: var(--fs-md); font-weight: var(--fw-strong); line-height: 22px; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dlp-actions { flex: none; display: flex; align-items: center; gap: var(--sp-1); }
 .dlp-actions .btn-primary, .dlp-actions .btn-ghost { height: 32px; padding: 0 14px; margin-right: var(--sp-1); font-size: var(--fs-caption); white-space: nowrap; }
 .dlp-actions .icon-btn { width: 32px; height: 32px; padding: 0; display: inline-grid; place-items: center; color: var(--text-label); }
 .dlp-actions .icon-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
 .dlp-actions .icon-btn svg { width: 18px; height: 18px; }
+.dlp-about { font-weight: var(--fw-regular); color: var(--text-secondary); }
 .dlp-meta { display: flex; flex-wrap: wrap; align-items: center; row-gap: 2px; min-width: 0; padding-left: 40px; font-size: var(--fs-xs); line-height: 22px; color: var(--text-secondary); }
 .dlp-meta-part { flex: none; display: inline-flex; align-items: center; }
-.dlp-meta-part + .dlp-meta-part::before, .dlp-meta-part + .dlp-where::before { content: "·"; margin: 0 6px; }
+.dlp-meta-part + .dlp-meta-part::before { content: "·"; margin: 0 6px; }
 .dlp-fills { color: var(--status-warning-text); }
 /* 主按钮旁的文字按钮（“复核页”“签发记录”）：中性色，不和黑色主按钮抢 */
 .dlp-actions .dlp-text-btn { height: 32px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-label); font-size: var(--fs-caption); white-space: nowrap; }
 .dlp-actions .dlp-text-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
-.dlp-actions .dlp-text-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.dlp-actions .dlp-text-btn:focus-visible { outline: 2px solid transparent; box-shadow: var(--ring); }
 .dlp-ver-btn { display: inline-flex; align-items: center; gap: 2px; height: 22px; margin: 0 -4px; padding: 0 4px; border: 0; border-radius: var(--r-xs); background: transparent; color: var(--text-label); font-size: var(--fs-xs); }
 .dlp-ver-btn:hover, .dlp-ver-btn[aria-expanded="true"] { background: var(--bg-hover); color: var(--text-primary); }
-.dlp-where { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; }
+/* UI 评审 22：事项 › 任务单起一行——原来跟在后面、折行时第二行以孤零零的“·”开头 */
+.dlp-where { display: flex; align-items: center; min-width: 0; max-width: 100%; flex-basis: 100%; }
 .dlp-crumb { min-width: 0; max-width: 280px; border: 0; padding: 0; background: transparent; font-size: var(--fs-xs); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dlp-crumb:hover { color: var(--accent-text); }
 .dlp-crumb-task { flex: none; max-width: 160px; }

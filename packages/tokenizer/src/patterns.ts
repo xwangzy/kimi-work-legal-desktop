@@ -1,4 +1,6 @@
-import { shapeFold } from "./variants.ts";
+import { BIRTH_RULES, birthColumns } from "./birth-dates.ts";
+import { shapeFold, toSimplified } from "./variants.ts";
+import { foldedNumbers, fusedNumbers } from "./folded-numbers.ts";
 /**
  * 证件、账户与联系方式类标识符的确定性识别（第 02 篇 §8.3：身份证/护照号、手机号、银行卡与账号、统一社会信用代码、详细住址、车牌等）。
  *
@@ -15,6 +17,8 @@ export interface IdentifierOptions {
    * （审计 P1-3：案号可在裁判文书网反查当事人；L2 默认保留以免损害法律研究）。
    */
   caseNumbers?: boolean;
+  /** 本事项已经认出来的证件号、电话、账号（规范写法 → 类别）：摘出来的几行没有表头、没有“账号”两个字时，靠它接着认 */
+  known?: ReadonlyMap<string, "id_number" | "phone" | "account">;
 }
 
 export interface Hit {
@@ -22,7 +26,9 @@ export interface Hit {
   start: number;
   end: number;
   value: string;
-  source: "pattern" | "dictionary" | "recognizer";
+  /** other_matter：律师说起的另一位客户的名字，那个客户要求全部化名——本事项哪怕按原文发公司名，这个也必须换（V56，D-524）。 */
+  /** file_name：只有文件名这一处证据、又像平常词的（V56，D-597），只在文件名里换，不拿去换别处的文字。 */
+  source: "pattern" | "dictionary" | "recognizer" | "other_matter" | "file_name";
 }
 
 const ID_WEIGHTS = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2] as const;
@@ -59,6 +65,12 @@ interface Rule {
   accept?: (value: string, text: string, start: number) => boolean;
 }
 
+/** “借款本金 1500000 2024/3/1”：7 位金额隔一个空格写着年份，不是电话（D-597）；前面写着电话、手机的照认。 */
+function amountThenYear(v: string, text: string, start: number): boolean {
+  if (!/^\d{7}\s\d{4}$/.test(v) || /(?:电话|手机(?:号码?)?|联系方式)[：:\s]{0,3}$/.test(text.slice(Math.max(0, start - 10), start))) return false;
+  return /\s(?:19|20)\d{2}$/.test(v) || /^\d{4}000/.test(v);
+}
+
 /** 数字串两侧不得紧邻数字或字母（避免截取更长编号的一部分）。 */
 const NB = "(?<![0-9A-Za-z])";
 const NA = "(?![0-9A-Za-z])";
@@ -70,14 +82,6 @@ const PERSONAL_ID_HINT = [
   "(?<![施加开竣停复分手人动化完赶])工号", "学籍号", "学号", "档案(?:编号|号码|号)",
 ].join("|");
 
-/** 日期写法：1985年3月2日 / 1985年3月 / 1985-03-02 / 1985.3.2 / 1985/3/2 / 1985-03（年月）。 */
-const Y4 = "(?:19|20)\\d{2}";
-const MM = "(?:1[0-2]|0?[1-9])";
-const DD = "(?:3[01]|[12]\\d|0?[1-9])";
-const DATE_SRC = `${Y4}\\s*年\\s*${MM}\\s*月(?:\\s*${DD}\\s*[日号])?|${Y4}-${MM}-${DD}(?!\\d)|${Y4}\\.${MM}\\.${DD}(?!\\d)|${Y4}/${MM}/${DD}(?!\\d)|${Y4}[-./]${MM}(?![-./]?\\d)`;
-/** “生于”：排除“发生于/产生于/先生于/学生于/医生于”等（“王先生于2020年3月2日签订”不是出生日期）。 */
-const BORN_AT = "(?<![发产诞滋派衍寄共新重再先学医考师门书后众卫民人终一平余此今天野写接偷苟群丛营谋摄])生于";
-
 /**
  * 案号（审计 P1-3，按选项开启）：（2026）京0105民初1234号、(2025)最高法民终12号、（2024）沪74民初5号之一、〔2023〕粤03执456号、
  * （2015）朝民初字第12345号；仲裁文号“京劳人仲字〔2023〕第123号”。年份括号内外的中间段必须含案件类型字（民/刑/行/执/赔/破/知/商/海/仲……），
@@ -86,7 +90,7 @@ const BORN_AT = "(?<![发产诞滋派衍寄共新重再先学医考师门书后�
 const CASE_OPEN = "[(\\[〔【﹝［]";
 const CASE_CLOSE = "[)\\]〕】﹞］]";
 const CASE_RE = new RegExp(
-  `${CASE_OPEN}\\s*(?:19|20)\\d{2}\\s*${CASE_CLOSE}\\s*([\\u4e00-\\u9fa5\\d]{1,16}?)(?:字第|第)?\\s*\\d{1,7}\\s*号(?:之[一二三四五六七八九十\\d]{1,3})?` +
+  `${CASE_OPEN}\\s*(?:19|20)\\d{2}\\s*${CASE_CLOSE}\\s*((?:[\\u4e00-\\u9fa5\\d] ?){1,16}?)(?:字第|第)?\\s*\\d{1,7}\\s*号(?:之[一二三四五六七八九十\\d]{1,3})?` +
     `|[\\u4e00-\\u9fa5]{0,8}仲[\\u4e00-\\u9fa5]{0,3}字?${CASE_OPEN}\\s*(?:19|20)\\d{2}\\s*${CASE_CLOSE}\\s*第?\\s*\\d{1,7}\\s*号`,
   "g",
 );
@@ -94,12 +98,18 @@ const CASE_TYPE = /[民刑行执赔破知商海仲认督催监清强特协请保
 
 const RULES: readonly Rule[] = [
   // 邮箱最先（其中的数字不得再被当作手机号或账号）
-  { category: "email", re: /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g },
+  { category: "email", re: /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g },
   // 居民身份证号（18 位；15 位旧号按上下文）
   { category: "id_number", re: new RegExp(`${NB}\\d{6}(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])\\d{3}[\\dXx]${NA}`, "g") },
-  // 分段写的 18 位号（110101 19900307 1234），只认“地区码-生日-顺序码”这一种分法
+  // 分段写的 18 位号（110101 19900307 1234）；别的分法与折行的见 splitNumbers
   { category: "id_number", re: new RegExp(`${NB}\\d{6}[ \\u00a0\\u3000-](?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])[ \\u00a0\\u3000-]\\d{3}[\\dXx]${NA}`, "g") },
-  { category: "id_number", re: /(?:身份证(?:号码?|号)?|公民身份号码|证件号码?)[：:\s]*(\d{15})(?![0-9A-Za-z])/g, group: 1 },
+  // 写明是身份证号、却少一位或多一位的（D-597）：照样盖住，不改它的位数
+  { category: "id_number", re: /(?:身份证(?:件)?(?:号码?|号)?|公民身份号码|证件号码?)[：:\s]*(\d{14,20}[Xx]?)(?![0-9A-Za-z])/g, group: 1 },
+  // 前 17 位齐全、只差末位的（末位 X 折到了下一行）
+  { category: "id_number", re: new RegExp(`${NB}[1-8]\\d{5}(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])\\d{3}${NA}`, "g") },
+  // 香港、澳门身份证：A123456(7)、1234567(8)（澳门要有提示词）
+  { category: "id_number", re: /(?<![0-9A-Za-z])[A-Za-z]{1,2}\d{6}\s?\([0-9Aa]\)/g },
+  { category: "id_number", re: /(?:身份证(?:号码?|号)?)[：:\s]*(\d{7}\s?\(\d\))/g, group: 1 },
   // 护照、港澳台通行证、军官证等：按上下文（避免误伤合同编号）
   {
     category: "id_number",
@@ -117,21 +127,29 @@ const RULES: readonly Rule[] = [
   // 微信号（字母开头 6–20 位字母、数字、下划线、短横；必须有“微信号/微信账号/微信ID”或“微信：”提示）与 QQ 号（5–11 位数字）→ 账号
   { category: "account", re: /(?:微信(?:号码?|账号|ID|id)[：:\s]*|微信[：:]\s*|(?<![A-Za-z])(?:WeChat|Wechat|wechat)\s?(?:ID|id)[：:\s]*)([A-Za-z][A-Za-z0-9_-]{5,19})(?![0-9A-Za-z_-])/g, group: 1 },
   { category: "account", re: /(?<![A-Za-z])[Qq]{2}(?:(?:号码?|账号)[：:\s]*|[：:\s]+)([1-9]\d{4,10})(?![0-9A-Za-z])/g, group: 1 },
-  // 出生日期（审计 P1-3）：只在有上下文时识别——“出生日期：/出生年月/出生于/生于/生日：”之后，或“……出生/……生，”之前（判决书当事人段）
-  { category: "birth_date", re: new RegExp(`(?:出生日期|出生年月日|出生年月|出生时间|出生于|${BORN_AT}|生日[：:])(?:[：:\\s]|为|是)*(${DATE_SRC})`, "g"), group: 1 },
-  { category: "birth_date", re: new RegExp(`(?<!\\d)(${DATE_SRC})\\s*(?:出生(?!率|人口|证明|医学)|生(?=[，,。；;、\\s）)]|$))`, "g"), group: 1 },
+  // 出生日期（审计 P1-3）：只在有上下文时识别；名册里的一整列见 birthColumns
+  ...BIRTH_RULES.map((r) => ({ category: "birth_date" as const, ...r })),
   // 统一社会信用代码（18 位，第 1 位登记管理部门、第 2 位机构类别、3–8 位行政区划）
   { category: "uscc", re: new RegExp(`${NB}[0-9A-HJ-NPQRTUWXY]{2}\\d{6}[0-9A-HJ-NPQRTUWXY]{10}${NA}`, "g") },
   // 手机号（含 +86 / 0086 前缀与分隔）
-  { category: "phone", re: /(?<![0-9A-Za-z])(?:(?:\+|00)86[-\s]?)?1[3-9]\d(?:[-\s]?\d{4}){2}(?![0-9A-Za-z])/g },
+  { category: "phone", re: /(?<![0-9A-Za-z])(?:(?:\+|00)86[-\s]?)?1[3-9]\d(?:[-.\s]?\d{4}){2}(?![0-9A-Za-z])/g, accept: (v, text, start) => (v.includes("\n") ? foldedPhoneOk(text, start, start + v.length) : !amountThenYear(v, text, start)) },
+  // 香港、澳门电话（D-597）
+  { category: "phone", re: /(?<![0-9A-Za-z])(?:\+|00)85[23][-\s]?\d{4}[-\s]?\d{4}(?![0-9A-Za-z])/g },
+  { category: "phone", re: /(?:电话|手机|手提电话|联络电话)[：:\s]{0,3}((?:85[23][-\s])?[2-9]\d{3}[-\s]?\d{4})(?![0-9A-Za-z])/g, group: 1 },
+  // 用汉字写的手机号（“电话一三九一二三四五六七八”）：前面要写着电话、手机
+  { category: "phone", re: /(?:电话|手机(?:号码?)?|联系方式)[^\d\n]{0,4}?(一[三四五六七八九][零〇一二三四五六七八九]{9})(?![零〇一二三四五六七八九十百千万])/g, group: 1 },
   // 固定电话（区号-号码，可带分机）
   { category: "phone", re: /(?<![0-9A-Za-z])0\d{2,3}-\d{7,8}(?:-\d{1,6})?(?![0-9A-Za-z])/g },
+  // 带国家区号的座机（“86-10-55550134”“+86 10 5555 0134”）；一格写两个号码的后一个（“0000-5550134/5550135”）
+  { category: "phone", re: /(?<![0-9A-Za-z-])(?:\+|00)?86[-\s]\(?0?[1-9]\d{1,2}\)?[-\s]\d{3,4}[-\s]?\d{4}(?![0-9A-Za-z-])/g },
+  { category: "phone", re: /(?<=(?<![0-9A-Za-z])0\d{2,3}-\d{7,8}\s?[/、]\s?)\d{7,8}(?![0-9A-Za-z])/g },
   // 第 79 批（仲裁委通知书、银行回单）：“Tel：(010) 1234 5678”“联系电话:010--12345678”“传真 Fax：…”——区号后可有两个分隔符、号码中间可有一个空格
   { category: "phone", re: /(?:电话|联系电话|座机|传真|Tel|TEL|tel|Fax|FAX|fax)[：:\s]*((?:\(?0\d{2,3}\)?[-\s]{0,2})?\d{3,4}\s?\d{4})(?![0-9A-Za-z])/g, group: 1 },
   // 银行卡号（16–19 位，Luhn；允许 4 位一组的空格或短横）
   {
     category: "account",
-    re: /(?<![0-9A-Za-z])\d{4}(?:[\s-]?\d{4}){2,3}(?:[\s-]?\d{1,3})?(?![0-9A-Za-z])/g,
+    // 不跨格子（制表符），也不是小数的一截：占比表里的“0.0314159265358973”恰能过 Luhn，换成代号就算不了数
+    re: /(?<![0-9A-Za-z]|\d\.)\d{4}(?:[^\S\t]?-?\d{4}){2,3}(?:[^\S\t]?-?\d{1,3})?(?![0-9A-Za-z]|\.\d)/g,
     accept: (v) => {
       const d = v.replace(/[\s-]/g, "");
       return d.length >= 16 && d.length <= 19 && luhnValid(d);
@@ -141,11 +159,14 @@ const RULES: readonly Rule[] = [
   {
     category: "account",
     // 第 79 批：银行对账单抬头“账 号：8076…”（两字之间有空格）
-    re: /(?:银行账号|账\s?号|帐\s?号|账\s?户|帐\s?户|卡\s?号|收款账号|付款账号|对公账户)(?:号码)?[是为]?[：:\s]*(\d[\d\s-]{6,34}\d)(?![0-9A-Za-z])/g,
+    // 表格里一格“账号”、下一格号码（“对方账号 | 3205…”）也算（第十轮安全评审 M1）
+    re: /(?:银行账号|账\s?号|帐\s?号|账\s?户|帐\s?户|卡\s?号|收款账号|付款账号|对公账户)(?:号码)?[是为]?[：:\s|]*(\d(?:\d|-|[^\S\t]){6,34}\d)(?![0-9A-Za-z]|\.\d)/g,
     group: 1,
+    // 表头的“对方账户”换行后面是下一行开头的日期、序号，不是账号
+    accept: (v) => !/^\d{1,4}\s*\n|^(?:19|20)\d{2}[-\s](?:0?[1-9]|1[0-2])[-\s](?:0?[1-9]|[12]\d|3[01])(?!\d)/.test(v),
   },
   // 车牌（含新能源 8 位）
-  { category: "plate", re: /[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-HJ-NP-Z]·?[A-HJ-NP-Z0-9]{4,5}[A-HJ-NP-Z0-9挂学警港澳](?![0-9A-Za-z])/g },
+  { category: "plate", re: /[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-HJ-NP-Z](?=(?:·?[A-HJ-NP-Z]*\d){2})·?[A-HJ-NP-Z0-9]{4,5}[A-HJ-NP-Z0-9挂学警港澳](?![0-9A-Za-z])/g },
 ];
 
 /** 详细住址：行政区划 + 道路/小区 + 门牌（以“号/室/栋/幢/单元/楼”收尾，可续接“院、3号楼、1201室”等）。只认带门牌的详细地址，不替换“北京市朝阳区”这类区域名。 */
@@ -167,13 +188,25 @@ const ADDRESS_LEAD = /^(?:主要经营场所|经营场所|营业场所|办公地
  * 送给模型的是“自2026年9月〔地址〕”，搬迁日期丢了；“10月8日入职上海市……”“住所变更为上海市……”同样）：
  * 第一个行政区划之前有日期或“搬迁、入职、变更”等叙述标记的，从最后一个引导词之后算起。返回要去掉的字数；没有叙述标记返回 0（“于都县”不受影响）。
  */
+/** “抵押人以其所有的云州市……”（V57 真实任务）：整段成了一个地址代号，还原后起诉状里写成“名下抵押人以其所有的云州市……”；“美的花园”里的“的”不算。 */
+const BELONGS = /(?:有|下|定|租|落|用|买|住|建|属|在|管)的/;
+const MOVED = "搬迁|迁往|迁至|搬进|搬入|入职|入住|租住|承租|续租|租用|占用|购买|买下|取得|受让|转让|出租|出售|抵押|查封|变更为|更为";
+const NARRATIVE_CUT = new RegExp(`${BELONGS.source}|搬迁至|${MOVED}|位于|设在|至|到|往|于|在|为`, "g");
+/** 日期后面一律切开，不靠动词表：“2025年9月1日起租住云溪市……”原来整段成了一个地址，起租日丢了（V57 第八组真实任务）。返回最后一个日期之后的位置。 */
+function afterDate(v: string): number {
+  let at = 0;
+  for (const m of v.matchAll(/(?:^|[0-9０-９])[年月日](?:起|后|前|内|底|初|间|份)?/g)) at = m.index! + m[0].length;
+  // “12月花园”这样的小区名：切完只剩通名的不切（隐私第六轮）
+  return /^(?:小区|花园|公寓|大厦|家园|苑|新村|山庄|华庭|府邸|社区|广场)$/.test(v.slice(at)) ? 0 : at;
+}
+const MOVED_RE = new RegExp(`[0-9０-９年月日起]|${MOVED}|整体|坐落|运至|送至|运到|送到`);
 function narrativeHead(v: string): number {
   const admin = ADDRESS_ADMIN.exec(v);
   if (!admin) return 0;
   const head = v.slice(0, admin.index);
-  if (!/[0-9０-９年月日起]|搬迁|迁往|迁至|入职|变更|更为|整体/.test(head)) return 0;
-  let cut = 0;
-  for (const m of head.matchAll(/(?:搬迁至|迁至|迁往|入职|变更为|更为|位于|设在|至|到|往|于|在|为)/g)) cut = m.index! + m[0].length;
+  if (!MOVED_RE.test(head) && !BELONGS.test(head)) return 0;
+  let cut = afterDate(head);
+  for (const m of head.matchAll(NARRATIVE_CUT)) cut = Math.max(cut, m.index! + m[0].length);
   return head.length - cut >= 2 ? cut : 0;
 }
 
@@ -189,7 +222,7 @@ const VILLAGE_RE = new RegExp(
   "g",
 );
 /** 起点被“^/标点”放宽后，地址段前部可能带上“被告系……”“原告王某住……”：从最后一个强引导词之后起算。 */
-const STRONG_LEAD = /住所地|住址|住所|地址|户籍地|户籍|位于|居住地|现住|家住|住|系/g;
+const STRONG_LEAD = /(?:有|下|定|租|落|用|买|住|建|属|在|管)的|坐落[在于]|住所地|住址|住所|地址|户籍地|户籍|位于|居住地|现住|家住|住|系/g;
 function afterStrongLead(s: string): number {
   let at = 0;
   STRONG_LEAD.lastIndex = 0;
@@ -232,7 +265,7 @@ export function adminPrefixLength(v: string): number {
  * 返回末尾要保留原文的字数（0 = 不分层）。只截由楼栋类字段组成的整段后缀；去掉后缀剩下的部分仍须以门牌（号、弄、号院）或小区类名称结尾。纯函数。
  */
 const ADDR_UNIT_TAIL = new RegExp(`(?:${ADDR_SPACE}(?:\\(${ADDR_SPACE}(?:${ADDR_SPACE}(?:\\d{1,5}|[一二三四五六七八九十]{1,3}|[A-Za-z])${ADDR_SPACE}(?:号楼|栋|幢|座|单元|楼|层|室|户)){1,6}${ADDR_SPACE}\\)|[-—]?(?:\\d{1,5}|[一二三四五六七八九十]{1,3}|[A-Za-z])${ADDR_SPACE}(?:号楼|栋|幢|座|单元|楼|层|室|户)|[-—]\\d{1,5}))+$`);
-const ADDR_CORE_END = /(?:\d{1,5}(?:号院|号|弄)(?:之\d{1,3})?|小区|花园|公寓|大厦|家园|苑|新村|山庄|华庭|府邸|社区|广场|院)$/;
+const ADDR_CORE_END = /(?:\d{1,5}(?:号院|号|弄)(?:之\d{1,3})?|小区|花园|公寓|大厦|家园|苑|新村|山庄|华庭|府邸|社区|广场|院|里|坊|村|城)$/;
 export function addressTailLength(v: string): number {
   const m = ADDR_UNIT_TAIL.exec(v);
   if (!m || m.index === 0) return 0;
@@ -261,7 +294,8 @@ function overlaps(taken: readonly { start: number; end: number }[], s: number, e
 
 /** 找出全部标识符命中（按优先级，互不重叠）。`skip` 为不得识别的区间（例如已有的代号）。 */
 export function findIdentifiers(original: string, skip: readonly { start: number; end: number }[] = [], options: IdentifierOptions = {}): Hit[] {
-  const text = foldWidth(original);
+  // 繁体的“電話、身份證號、彌敦道 12 號”按简体认（长度不变），值取原文
+  const text = toSimplified(foldWidth(original));
   const hits: Hit[] = [];
   const taken: { start: number; end: number }[] = [...skip];
   const push = (category: IdentifierCategory, start: number, value: string) => {
@@ -288,6 +322,19 @@ export function findIdentifiers(original: string, skip: readonly { start: number
       push("case_no", m.index! + cut, m[0].slice(cut));
     }
   }
+  // 折在两三行的、前后连成一串的号码（D-597）：先于各条规则；折开的几截各换成同一个代号
+  for (const h of [...foldedNumbers(text, options.known), ...fusedNumbers(text)]) {
+    if (overlaps(taken, h.start, h.end)) continue;
+    hits.push({ category: h.category, start: h.start, end: h.end, value: h.value, source: "pattern" });
+    taken.push({ start: h.start, end: h.end });
+  }
+  if (options.known && options.known.size > 0)
+    for (const m of text.matchAll(/(?<![0-9A-Za-z.])(?:[A-Z]{1,4})?\d{9,30}[Xx]?(?:-\d{1,6})?(?![0-9A-Za-z]|\.\d)/g)) {
+      const c = options.known.get(m[0].replace(/[A-Z-]/g, "")) ?? options.known.get(m[0].toUpperCase());
+      if (c) push(c, m.index!, m[0]);
+    }
+  const births = birthColumns(text);
+  for (const c of births.cells) push("birth_date", c.start, text.slice(c.start, c.end));
   for (const rule of RULES) {
     rule.re.lastIndex = 0;
     for (const m of text.matchAll(rule.re)) {
@@ -295,12 +342,17 @@ export function findIdentifiers(original: string, skip: readonly { start: number
       const value = rule.group !== undefined ? (m[rule.group] ?? "") : full;
       const start = m.index! + (rule.group !== undefined ? full.lastIndexOf(value) : 0);
       if (rule.accept && !rule.accept(value, text, start)) continue;
+      if (rule.category === "birth_date" && births.heads.some((h) => start >= h.start && start < h.end)) continue;
       push(rule.category, start, value);
     }
   }
-  // 第 79 批：扫描件与 PDF 按版面折行，住址常被折在两行（“白杨道新\n星城3-2-402”）。地址三条规则在“折行换成占位汉字”的等长视图上找，
-  // 下标不变，push 按下标从原文取值（值里保留原来的换行，还原原样）。只换段落折行：上一行至少 8 字、折行两边是汉字或数字
-  const atext = wrapView(text);
+  for (const h of splitNumbers(text)) push(h.category, h.start, text.slice(h.start, h.end));
+  // 第 79 批：扫描件与 PDF 按版面折行，住址常被折在两行（“白杨道新\n星城3-2-402”）。地址三条规则在“折行换成占位汉字、去掉汉字与数字之间空格”的视图上找，
+  // 按 at 里记的原下标从原文取值（值里保留原来的换行与空格，还原原样）。只换段落折行：上一行至少 8 字、折行两边是汉字或数字
+  const { text: atext, at } = addressView(text);
+  const pushAddress = (start: number, value: string): void => {
+    if (value.length > 0) push("address", at[start]!, text.slice(at[start]!, at[start + value.length - 1]! + 1));
+  };
   ADDRESS_RE.lastIndex = 0;
   for (const m of atext.matchAll(ADDRESS_RE)) {
     const lead = ADDRESS_LEAD.exec(m[0])?.[0] ?? "";
@@ -310,8 +362,10 @@ export function findIdentifiers(original: string, skip: readonly { start: number
     if (v.length < 6 || !ADDRESS_ADMIN.test(v)) continue;
     const keep = adminPrefixLength(v);
     const body = v.slice(keep);
-    push("address", m.index! + cut + keep, body.slice(0, body.length - addressTailLength(body)));
+    pushAddress(m.index! + cut + keep, body.slice(0, body.length - addressTailLength(body)));
   }
+  // 香港、澳门的写法：“香港中环皇后大道中 99 号 12 楼”（D-597）
+  for (const m of text.matchAll(/(?:香港|九龙|新界|澳门)([一-龥]{2,14}?(?:道|街|路|里|径|坊|马路)(?:中|东|西|南|北)?\s?\d{1,4}(?:-\d{1,4})?\s?号(?:[^，。；;\n]{0,24}?(?:室|楼|座|层))?)/g)) push("address", m.index! + m[0].length - m[1]!.length, m[1]!);
   // 无门牌的村、组地址
   VILLAGE_RE.lastIndex = 0;
   for (const m of atext.matchAll(VILLAGE_RE)) {
@@ -323,18 +377,18 @@ export function findIdentifiers(original: string, skip: readonly { start: number
     if (name.length < 2 || VILLAGE_BAD.test(name)) continue;
     const v = m[0].slice(lead);
     const keep = adminPrefixLength(v);
-    push("address", m.index! + lead + keep, v.slice(keep));
+    pushAddress(m.index! + lead + keep, v.slice(keep));
   }
   // 小区名 + 楼栋（无道路词）
   COMPLEX_RE.lastIndex = 0;
   for (const m of atext.matchAll(COMPLEX_RE)) {
-    const lead = { length: Math.max((ADDRESS_LEAD.exec(m[0])?.[0] ?? "").length, afterStrongLead(m[1] ?? "")) };
+    const lead = { length: Math.max((ADDRESS_LEAD.exec(m[0])?.[0] ?? "").length, afterStrongLead(m[1] ?? ""), afterDate(m[1] ?? "")) };
     const v = m[0].slice(lead.length);
     const name = (m[1] ?? "").slice(lead.length).replace(/(?:小区|花园|公寓|大厦|家园|苑|新村|山庄|华庭|府邸|社区|广场)$/, "");
     if (name.length < 2 || COMPLEX_BAD.test(name) || !/[\u4e00-\u9fa5]/.test(name)) continue;
     const keep = adminPrefixLength(v);
     const body = v.slice(keep);
-    push("address", m.index! + lead.length + keep, body.slice(0, body.length - addressTailLength(body)));
+    pushAddress(m.index! + lead.length + keep, body.slice(0, body.length - addressTailLength(body)));
   }
   return hits.sort((a, b) => a.start - b.start);
 }
@@ -359,6 +413,33 @@ function wrapView(text: string): string {
     } else out += c;
   }
   return out;
+}
+
+/**
+ * 地址规则用的视图：折行换成占位汉字，再去掉汉字与数字、字母之间，以及省市区县后面的空格（Word 导出的 PDF 文字层写成“星湖路 8 号院 16 号楼”，
+ * V57 真实抽样：整条住址因此没换代号）。at[i] 是视图第 i 个字在原文里的下标。
+ */
+function addressView(text: string): { text: string; at: number[] } {
+  const w = wrapView(text);
+  const at: number[] = [];
+  let out = "";
+  for (let i = 0; i < w.length; i++) {
+    if (w[i] === " " || w[i] === "\u00a0") {
+      let j = i;
+      while (w[j] === " " || w[j] === "\u00a0") j++;
+      const l = w[i - 1] ?? "", r = w[j] ?? "";
+      // 三个以上的空格是排版留的空，原样写出、一次跳过：每到一个空格都从头再数，几十万个空格就要数上好几分钟
+      if (j - i > 2) {
+        for (; i < j; i++) (out += w[i]), at.push(i);
+        i = j - 1;
+        continue;
+      }
+      if ((/[\u4e00-\u9fa5]/.test(l) && /[0-9A-Za-z]/.test(r)) || (/[0-9A-Za-z]/.test(l) && /[\u4e00-\u9fa5]/.test(r)) || (/[省市区县镇乡]/.test(l) && /[\u4e00-\u9fa5]/.test(r))) { i = j - 1; continue; }
+    }
+    out += w[i];
+    at.push(i);
+  }
+  return { text: out, at };
 }
 
 /** 规范化：同一标识符的不同书写（空格、短横、+86、全角）得到同一个代号。 */
@@ -397,4 +478,98 @@ export function normalizeValue(category: Hit["category"], value: string): string
     default:
       return v;
   }
+}
+
+const ID_WEIGHT = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
+/** 18 位去掉分隔后的号码：地区码、生日合法；checked 时连末位校验码也要对。 */
+function idShape(d: string, checked: boolean): boolean {
+  if (!/^[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]$/.test(d)) return false;
+  return !checked || "10X98765432"[ID_WEIGHT.reduce((a, w, i) => a + w * Number(d[i]), 0) % 11] === d[17]!.toUpperCase();
+}
+const ID_LABEL = /(?:身份证(?:件)?(?:号码?|号)?|公民身份号码|证件号码?)[^\d]{0,12}$/;
+/** 花名册、名册的表头：证件号这一列在前面不远处。 */
+const ID_COLUMN = /身份证|公民身份号码|证件号/;
+const PHONE_LABEL = /(?:电话|手机|联系方式|联系号码)/;
+/**
+ * 拆开写的身份证号与手机号（V56，D-577；第六轮安全评审 M2）：Word 转出的 PDF 花名册、股东名册，格子窄，18 位号码折成两行；
+ * 也有人按四位一段抄写。原先只认连写和“6 位 8 位 4 位”，其余整串明文，而且没有提示。
+ *   · 身份证号：数字之间只隔一个空格（或短横）、一个换行，去掉以后正好 18 位、生日合法、末位校验码对得上；前面写着“身份证号”的（折行的看前面 600 字里有没有这一列）不要求校验码。
+ *   · 手机号：只处理折行（空格分段的另有规则）——去掉换行正好 11 位，折在前 9 位以后，或者前面 400 字里有“电话、手机”字样；两行都只写着数字的，另见 foldedPhoneOk。
+ *     金额、日期列一行一个数，不满足这些条件，不动。
+ * 从每一串数字的头开始试，不会因为前面多出一个编号就漏掉后面的。
+ */
+/**
+ * 折成两行的手机号能不能认（D-589；第七轮安全评审：上下两行金额 1500000、3600 会并成一个电话，模型看不到金额）。
+ * 有一行夹在文字里的照认；两行都只写着数字的（表格的一格一行），要紧跟在“电话”后面，
+ * 或者第一截至少 7 位、前面有“电话”那一列，并且上下不是一整列数字。
+ */
+function foldedPhoneOk(text: string, start: number, end: number): boolean {
+  if (amountThenYear(text.slice(start, end), text, start)) return false;
+  if (/^\s{0,2}[元万亿%％]/.test(text.slice(end, end + 3))) return false;
+  const NUM = /^[ \u00a0\u3000]*\d{1,18}[ \u00a0\u3000]*$/;
+  const from = text.lastIndexOf("\n", start - 1) + 1;
+  const to = text.indexOf("\n", end);
+  const rows = text.slice(from, to < 0 ? text.length : to).split("\n");
+  if (!rows.every((l) => NUM.test(l))) return true;
+  const before = text.slice(Math.max(0, start - 400), start);
+  if (/(?:电话|手机|联系方式|联系号码)(?:号码?)?[：:\s]{0,4}$/.test(before)) return true;
+  return text.slice(start, end).search(/\s/) >= 7 && PHONE_LABEL.test(before.replace(/\s/g, "")) && !numberColumn(text, start, end);
+}
+/** 这两行上下还挨着只写数字的行，又不能整列两两凑成号码：是一列金额、数量，不是折行的电话。 */
+function numberColumn(text: string, start: number, end: number): boolean {
+  const NUM = /^[ \u00a0\u3000]*\d{1,18}[Xx]?[ \u00a0\u3000]*$/;
+  const lines = text.split("\n");
+  let at = 0, a = -1, b = -1;
+  lines.forEach((l, i) => {
+    if (a < 0 && start < at + l.length + 1) a = i;
+    if (b < 0 && end <= at + l.length + 1) b = i;
+    at += l.length + 1;
+  });
+  if (a < 0 || b < 0 || !NUM.test(lines[a]!) || !NUM.test(lines[b]!)) return false;
+  let from = a, to = b;
+  while (from > 0 && NUM.test(lines[from - 1]!)) from--;
+  while (to < lines.length - 1 && NUM.test(lines[to + 1]!)) to++;
+  if (from === a && to === b) return false;
+  const run = lines.slice(from, to + 1).map((l) => l.trim());
+  const whole = (s: string): boolean => /^1[3-9]\d{9}$/.test(s) || (s.length === 18 && idShape(s, false));
+  // 头一行可能是上一行末尾那个证件号的下半截（“王建国 男 3205011985061 / 23418”）
+  const above = /(\d{6,17})[ \u00a0\u3000]*$/.exec(lines[from - 1] ?? "")?.[1];
+  if (above && whole(above + run[0]!)) run.shift();
+  for (let i = 0; i < run.length; ) {
+    if (whole(run[i]!)) i += 1;
+    else if (i + 1 < run.length && whole(run[i]! + run[i + 1]!)) i += 2;
+    else return true;
+  }
+  return false;
+}
+
+function splitNumbers(text: string): { category: IdentifierCategory; start: number; end: number }[] {
+  const out: { category: IdentifierCategory; start: number; end: number }[] = [];
+  const lead = (at: number, n: number): string => text.slice(Math.max(0, at - n), at).replace(/\s/g, "");
+  const HEAD = /(?<![0-9A-Za-z])(?<!\d[.,])\d/g;
+  for (let m = HEAD.exec(text); m; m = HEAD.exec(text)) {
+    const start = m.index;
+    let digits = "", i = start, split = false, breaks = 0, firstBreak = 0, spaced = false;
+    while (i < text.length && digits.length < 18) {
+      const c = text[i]!;
+      if (/\d/.test(c) || (digits.length === 17 && /[Xx]/.test(c))) { digits += c; i += 1; }
+      else {
+        const gap = /^(?:[ \u00a0\u3000]{0,2}\r?\n[ \u00a0\u3000]{0,2}|[ \u00a0\u3000-])(?=[\dXx])/.exec(text.slice(i, i + 7))?.[0];
+        if (!gap) break;
+        split = true;
+        if (gap.includes("\n")) { breaks += 1; if (breaks === 1) firstBreak = digits.length; } else spaced = true;
+        i += gap.length;
+      }
+      if (digits.length === 11 && breaks === 1 && !spaced && /^1[3-9]/.test(digits) && !/[0-9A-Za-z]/.test(text[i] ?? "")
+        && (firstBreak >= 9 || (firstBreak >= 3 && PHONE_LABEL.test(lead(start, 400)))) && foldedPhoneOk(text, start, i)) {
+        out.push({ category: "phone", start, end: i });
+        break;
+      }
+    }
+    if (split && digits.length === 18 && breaks <= 2 && !/[0-9A-Za-z]/.test(text[i] ?? "") && idShape(digits, !(ID_LABEL.test(lead(start, 24)) || (!spaced && breaks === 1 && ID_COLUMN.test(lead(start, 600)))))) {
+      out.push({ category: "id_number", start, end: i });
+      HEAD.lastIndex = i;
+    }
+  }
+  return out;
 }

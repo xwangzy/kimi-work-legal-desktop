@@ -1,44 +1,62 @@
 /* 事项里随时说一句话、记录、篇幅、不能用 AI 的原因、听写（V55 恢复第 3、8、9 项）。只用令牌，不新增颜色。 */
 
 /* ── 事项页底部的输入框：随内容滚动停在底边 ── */
-.main-wide.has-ask { display: flex; flex-direction: column; min-height: calc(100% + 48px); }
+/* 高度正好一屏：输入框靠负边距落到底边，再加 48 页面就总比窗口高一截，点输入框时标题被推出去（V56 第九轮界面评审 T12） */
+.main-wide.has-ask { display: flex; flex-direction: column; min-height: 100%; }
 /* 底部内边距与输入框的负边距对齐（矮窗口的 .main 内边距更小）；键盘走到的项不藏在输入框后面 */
+/* 输入框自己就在底部那条里：点它、在里面打字时不该再给底部留白，否则页面会往上推一截 */
+.main:has(.ask-dock:focus-within) { scroll-padding-bottom: 0 !important; }
 .main:has(> .main-wide.has-ask) { --main-pad-b: 48px; scroll-padding-bottom: calc(var(--ask-dock-h) + 8px); }
 .main-wide.has-ask > * { flex-shrink: 0; }
 /* 上手浮标：停在输入框上方、正文右边的空白里，不压能点的东西；抽屉开着时让位 */
 :root:has(.ask-dock) .coach { right: calc(10px + var(--scrollbar-size)); bottom: calc(var(--ask-dock-h) + 7px); }
-:root:has(.ask-dock) .coach-panel { max-height: calc(100vh - var(--ask-dock-h) - 72px); }
+:root:has(.ask-dock) .coach-panel { max-height: calc(calc(100 * var(--vh)) - var(--ask-dock-h) - 72px); }
 :root:has(.ask-drawer) .coach { display: none; }
-.ask-dock { position: sticky; bottom: -48px; z-index: 5; margin: auto calc(-1 * var(--sp-2)) -48px; padding: var(--sp-5) var(--sp-2) var(--sp-5); background: linear-gradient(to bottom, transparent, var(--bg-main) 16px); }
-.ask-box { padding: var(--sp-2) var(--sp-3); border: 1px solid var(--border-default); border-radius: var(--r-md); background: var(--bg-surface); box-shadow: var(--shadow-input); }
-.ask-box:focus-within { border-color: var(--focus-ring); }
-.ask-line { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }
-.ask-box textarea { display: block; flex: 1 1 320px; min-width: 0; padding: 4px 0; border: 0; outline: none; resize: none; background: transparent; color: var(--text-primary); font: inherit; font-size: var(--fs-body); line-height: 1.6; }
-.ask-box textarea:focus, .ask-box textarea:focus-visible { outline: none; box-shadow: none; }
-.ask-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 4px var(--sp-3); margin-bottom: 2px; color: var(--text-secondary); font-size: var(--fs-caption); }
+/* 任务页右边开着成果预览时，浮标挪到预览左边，不压住正文（V56 第九轮界面评审） */
+:root:has(.exec-right:not(.exec-right-collapsed)) .coach { right: calc(min(var(--preview-width), 760px) + var(--sp-4)); }
+.ask-dock { position: sticky; bottom: -48px; z-index: 5; margin: auto calc(-1 * var(--sp-2)) -48px; padding: var(--sp-5) var(--sp-2) var(--sp-5); background: linear-gradient(to bottom, transparent, var(--bg-main) 16px); box-shadow: 0 6px 0 var(--bg-main); }
+/* 上一行的 box-shadow：放大字号时底边会差不到一像素，往下多盖一截，不漏出后面的字 */
+/* 输入框下面一行：接着哪一件、篇幅、听写 */
+.ask-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); padding: var(--sp-2) var(--sp-2) 0; font-size: var(--fs-caption); color: var(--text-secondary); }
 .ask-chip { min-width: 0; max-width: 100%; }
 .ask-chip-t { display: inline-block; max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.ask-draft { display: inline-flex; align-items: center; gap: var(--sp-1); margin-inline-start: var(--sp-1); }
+.ask-draft .select, .ask-draft [role="combobox"] { max-width: 320px; }
 .ask-thread { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0; line-height: 24px; }
-.ask-acts { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--sp-2); max-width: 100%; min-height: 32px; margin-left: auto; }
-.ask-why { display: block; margin-bottom: 2px; font-size: var(--fs-caption); }
 .ask-err { margin: 0 0 var(--sp-2); }
 .ask-live { display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-1) var(--sp-2); color: var(--text-secondary); font-size: var(--fs-caption); }
-.ask-pop { max-height: min(60vh, 560px); margin: 0 0 var(--sp-2); overflow: auto; background: var(--bg-surface); box-shadow: var(--shadow-input); border-radius: var(--r-lg); }
+.ask-next { margin: 0 0 var(--sp-2); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-lg); background: var(--bg-subtle); font-size: var(--fs-caption); }
+.ask-next-h { margin: 0 0 var(--sp-1); color: var(--text-secondary); font-size: inherit; font-weight: var(--fw-strong); }
+.ask-next ul { margin: 0; padding: 0; list-style: none; }
+.ask-next li { display: flex; align-items: center; gap: var(--sp-2); min-height: 28px; }
+.ask-next-t { flex: 0 1 auto; min-width: 8ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+.ask-next li > button { flex: none; white-space: nowrap; }
+.ask-next li .muted { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-diff { margin-left: var(--sp-2); }
+.ask-pop { max-height: min(calc(60 * var(--vh)), 560px); margin: 0 0 var(--sp-2); overflow: auto; background: var(--bg-surface); box-shadow: var(--shadow-input); border-radius: var(--r-lg); }
 .ask-pop > .quick { margin: 0; }
+/* 内容长时在框里滚，“开始”那一行一直看得见（V57 第五轮界面评审：1280×800 时被挤到看不见的地方） */
+.ask-pop .quick-foot { position: sticky; bottom: calc(-1 * var(--sp-3)); margin: 0 calc(-1 * var(--sp-4)) calc(-1 * var(--sp-3)); padding: var(--sp-2) var(--sp-4) var(--sp-3); background: var(--bg-surface); }
 
 /* ── 抽屉：在右边看进展，不挡左边 ── */
-.ask-drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 30; display: flex; flex-direction: column; width: min(420px, 92vw); border-left: 1px solid var(--border-default); background: var(--bg-surface); box-shadow: var(--shadow-md); }
-html.frameless .ask-drawer { top: 40px; border-top: 1px solid var(--border-subtle); }
-.ask-drawer-h { flex: none; display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--border-subtle); font-size: var(--fs-body); }
+.ask-drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 30; display: flex; flex-direction: column; width: min(420px, calc(92 * var(--vw))); border-left: var(--hairline) solid var(--border-default); background: var(--bg-elevated); box-shadow: var(--shadow-menu); animation: kwl-pop var(--motion-base) var(--ease-standard); }
+html.frameless .ask-drawer { top: 40px; border-top: var(--hairline) solid var(--border-subtle); }
+.ask-drawer-h { flex: none; display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-bottom: var(--hairline) solid var(--border-subtle); font-size: var(--fs-body); }
 .ask-drawer-h b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-strong); }
-.ask-dock.in-drawer { position: fixed; right: 0; bottom: 0; z-index: 31; width: min(419px, 92vw); margin: 0; padding: var(--sp-3) var(--sp-4) var(--sp-4); background: linear-gradient(to bottom, transparent, var(--bg-surface) 12px); }
+.ask-dock.in-drawer { position: fixed; right: 0; bottom: 0; z-index: 31; width: min(419px, calc(92 * var(--vw))); margin: 0; padding: var(--sp-3) var(--sp-4) var(--sp-4); background: linear-gradient(to bottom, transparent, var(--bg-surface) 12px); }
 .ask-dock.in-drawer .ask-chip-t { max-width: 20ch; }
 .ask-drawer-b { flex: 1; min-height: 0; overflow: auto; padding: var(--sp-4) var(--sp-4) calc(var(--ask-dock-h) + var(--sp-4)); font-size: var(--fs-body); line-height: 1.7; }
 .ask-turn + .ask-turn { margin-top: var(--sp-5); }
 .ask-said { width: fit-content; max-width: 88%; margin: 0 0 var(--sp-3) auto; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); background: var(--bg-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-phase { display: flex; align-items: center; gap: var(--sp-2); margin: 0 0 var(--sp-2); color: var(--text-secondary); }
 .ask-you { margin: 0 0 var(--sp-2); color: var(--status-warning-text); }
-.ask-bad { margin: var(--sp-2) 0; color: var(--status-danger-text); }
+.ask-trouble { padding: var(--sp-3); border: var(--hairline) solid var(--border-default); border-left: 2px solid var(--status-danger-text); border-radius: var(--r-md); background: var(--bg-surface); line-height: 1.6; }
+.ask-trouble b { font-weight: var(--fw-strong); }
+.ask-trouble ul { display: grid; gap: var(--sp-1); margin: var(--sp-1) 0 0; padding: 0; list-style: none; }
+.ask-trouble li .muted { display: block; font-size: var(--fs-caption); }
+.ask-trouble p { margin: var(--sp-1) 0 0; }
+.ask-trouble-err { color: var(--status-danger-text); }
+.ask-trouble-acts { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-3); }
 .ask-todo { margin: 0 0 var(--sp-3); padding: 0; list-style: none; color: var(--text-secondary); font-size: var(--fs-caption); }
 .ask-todo li[data-state="done"] { color: var(--text-label); }
 
@@ -46,7 +64,7 @@ html.frameless .ask-drawer { top: 40px; border-top: 1px solid var(--border-subtl
 .tl { font-size: var(--fs-body); }
 .tl-day { margin: var(--sp-4) 0 var(--sp-1); color: var(--text-secondary); font-size: var(--fs-caption); font-weight: var(--fw-strong); }
 .tl section:first-child .tl-day { margin-top: 0; }
-.tl-item { padding: var(--sp-3) 0; border-top: 1px solid var(--border-subtle); }
+.tl-item { padding: var(--sp-3) 0; border-top: var(--hairline) solid var(--border-subtle); }
 .tl-turn { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 0 var(--sp-2); }
 .tl-turn + .tl-turn { margin-top: var(--sp-3); }
 .tl-time { color: var(--text-secondary); font-size: var(--fs-caption); line-height: 1.7; font-variant-numeric: tabular-nums; }
@@ -54,7 +72,7 @@ html.frameless .ask-drawer { top: 40px; border-top: 1px solid var(--border-subtl
 .tl-ask { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--text-primary); text-decoration: none; overflow-wrap: anywhere; }
 .tl-ask:hover { text-decoration: underline; }
 .tl-meta { display: flex; flex-wrap: wrap; gap: 0 var(--sp-3); color: var(--text-secondary); font-size: var(--fs-caption); }
-.tl-you { color: var(--status-warning-text); }
+.tl-you, .tl-part { color: var(--status-warning-text); }
 .tl-bad { color: var(--status-danger-text); }
 .tl-reply { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; margin: 2px 0 0; overflow: hidden; color: var(--text-secondary); font-size: var(--fs-caption); overflow-wrap: anywhere; }
 .tl-files a { color: var(--text-primary); }
@@ -89,7 +107,7 @@ html.frameless .ask-drawer { top: 40px; border-top: 1px solid var(--border-subtl
 
 /* 设置：已上传的诊断包、新电脑登录的二次确认 */
 .dpk-list { list-style: none; margin: 0; padding: 0; font-size: var(--fs-caption); }
-.dpk-list li { display: grid; grid-template-columns: 124px 128px minmax(0, 1fr) 56px 44px; gap: var(--sp-3); align-items: center; padding: var(--sp-2) 0; border-top: 1px solid var(--border-subtle); }
+.dpk-list li { display: grid; grid-template-columns: 124px 128px minmax(0, 1fr) 56px 44px; gap: var(--sp-3); align-items: center; padding: var(--sp-2) 0; border-top: var(--hairline) solid var(--border-subtle); }
 .dpk-at, .dpk-size, .dpk-ticket { color: var(--text-secondary); white-space: nowrap; }
 .dpk-size, .dpk-act { text-align: right; }
 .dpk-state { color: var(--text-primary); }
@@ -97,3 +115,17 @@ html.frameless .ask-drawer { top: 40px; border-top: 1px solid var(--border-subtl
 .dpk-state.is-off { color: var(--text-secondary); }
 .ndc-row { display: flex; align-items: center; gap: var(--sp-3); padding-top: var(--sp-3); font-size: var(--fs-body); }
 .ndc-row > span { flex: 1; min-width: 0; }
+
+/* 矮窗口：事项页底部的输入框压到一行半，材料、成果才看得到 */
+@media (max-height: 780px) {
+  .ask-dock:not(.in-drawer) { padding-block: var(--sp-3) var(--sp-3); }
+}
+
+/* V56 UI 评审：不在输入时收成一行（工具行、篇幅与听写藏起来），聚焦或有内容再展开 */
+.ask-dock.compact { padding-top: var(--sp-3); padding-bottom: var(--sp-3); }
+.ask-dock.compact .toolbar, .ask-dock.compact .composer-footer { display: none; }
+.ask-dock.compact .composer { padding-block: 0; }
+.ask-dock.compact .cin-wrap { padding-block: 8px; min-height: 0; }
+.ask-dock.compact .ph, .ask-dock.compact [contenteditable] { min-height: 21px; }
+/* 窗口够宽时正文给抽屉让位，材料表的后几列不被盖住（V56 第五轮界面评审） */
+@media (min-width: 1200px) { .main:has(.ask-drawer) { padding-right: calc(min(420px, calc(92 * var(--vw))) + var(--sp-5)); } }

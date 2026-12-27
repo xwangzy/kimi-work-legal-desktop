@@ -12,7 +12,7 @@ import { DomainError, sha256Hex } from "@zr-legal/domain";
 import { readZipEntries, writeZip } from "./zip.ts";
 import { childElements, enclosingElement, escapeXml, findElement, mapParagraphs, paragraphCells, removeElements, unescapeXml, type CellPosition, type ParagraphMap } from "./textmap.ts";
 import { acceptedNumberingXml, paragraphListLabels } from "./numbering.ts";
-import { applyRevisionsToDocx, assertWellFormed, changeHunks, markParagraphDeleted } from "./revise.ts";
+import { applyRevisionsToDocx, assertWellFormed, changeHunks, markParagraphDeleted, runContent } from "./revise.ts";
 import { mergeDeletedParagraphMarks, removeDeletedRows } from "./sanitize.ts";
 import { keepHouseMark } from "./house-style.ts";
 import type { RevisionOp } from "./revision-ops.ts";
@@ -125,18 +125,39 @@ interface RawChange extends BlockChange {
   paragraph: number;
 }
 
-function commentsOf(files: Map<string, Buffer>): Map<number, { author: string; date: string | null; text: string; paraId: string | null }> {
+interface RawComment {
+  author: string;
+  date: string | null;
+  text: string;
+  paraId: string | null;
+  initials: string | null;
+}
+function commentsOf(files: Map<string, Buffer>): Map<number, RawComment> {
   const xml = files.get("word/comments.xml")?.toString("utf8");
-  const out = new Map<number, { author: string; date: string | null; text: string; paraId: string | null }>();
+  const out = new Map<number, RawComment>();
   if (!xml) return out;
   for (const m of xml.matchAll(/<w:comment\b([^>]*)>([\s\S]*?)<\/w:comment>/g)) {
     const id = Number(attrOf(`<x ${m[1]}>`, "id"));
     if (!Number.isInteger(id)) continue;
     const text = mapParagraphs(m[2]!).map((p) => p.text).join("\n").trim();
     const paraIds = [...m[2]!.matchAll(/w14:paraId="([0-9A-Fa-f]+)"/g)].map((x) => x[1]!.toUpperCase());
-    out.set(id, { author: attrOf(`<x ${m[1]}>`, "author") ?? "", date: attrOf(`<x ${m[1]}>`, "date"), text, paraId: paraIds.at(-1) ?? null });
+    out.set(id, { author: attrOf(`<x ${m[1]}>`, "author") ?? "", date: attrOf(`<x ${m[1]}>`, "date"), text, paraId: paraIds.at(-1) ?? null, initials: attrOf(`<x ${m[1]}>`, "initials") });
   }
   return out;
+}
+
+/** 两处是不是同一刻写的。Word 只记到分：整分的两个时间一样，说明不了是一次写的。 */
+const sameMoment = (a: string | null | undefined, b: string | null | undefined): boolean => !!a && a === b && !/:00(?:\.0+)?Z?$/.test(a);
+/**
+ * 这条批注是不是系统替这处修改写的理由：系统写的缩写是 AI，或者和修改是同一刻（Word 的时间只到分，整分的不能这么认）。
+ * 人在修改上另外写的（“请先问客户能不能接受”）、底下有人回过话的不算：接受修改时留着，Word 自己也不删（架构第十九轮 S6）。
+ */
+function reasonOfChange(files: Map<string, Buffer>, comments: ReadonlyMap<number, RawComment>, id: number, change: { date?: string | null | undefined }): boolean {
+  const c = comments.get(id);
+  if (!c) return false;
+  if (c.initials !== "AI" && !sameMoment(c.date, change.date)) return false;
+  const ext = files.get("word/commentsExtended.xml")?.toString("utf8") ?? "";
+  return !c.paraId || !new RegExp(`w15:paraIdParent="${c.paraId}"`, "i").test(ext);
 }
 
 function resolvedParaIds(files: Map<string, Buffer>): Set<string> {
@@ -324,16 +345,21 @@ export function projectDocx(docx: Buffer): DocProjection {
     anchors.set(id, { block: p.index, quote: quote.slice(0, 400), from: at, to });
   }
   for (const c of changes) {
-    const first = c.els[0]!;
+    // 只认正好套着这一处的：同一段里前面那处的理由，不能算到后面几处头上（V57 第十轮界面评审该改 4：删两个词，写的理由是上一轮改期限的；
+    // 认错了还会让那条批注去不掉，字两边一直留着竖线）
     for (const [id, a] of anchors) {
       const cm = comments.get(id)!;
-      if (cm.author === c.author && a.from <= first && (a.to >= first || a.block === c.paragraph)) {
-        if (a.block !== c.paragraph) continue;
-        c.comment = cm.text;
-        c.comment_id = id;
-        break;
-      }
+      if (cm.author !== c.author || a.block !== c.paragraph || !c.els.some((x) => x >= a.from && x <= a.to)) continue;
+      c.comment = cm.text;
+      c.comment_id = id;
+      break;
     }
+  }
+  // 一次改一段、拆成了几处的，批注只套着头一处：同一个人同一刻写的，理由是同一条
+  for (const c of changes) {
+    if (c.comment !== undefined || !c.date) continue;
+    const same = changes.find((x) => x.comment !== undefined && x.paragraph === c.paragraph && x.author === c.author && sameMoment(x.date, c.date));
+    if (same) Object.assign(c, { comment: same.comment, comment_id: same.comment_id });
   }
 
   const byPara = new Map<number, RawChange[]>();
@@ -517,7 +543,7 @@ export interface Resolution {
 
 /**
  * 逐处接受或拒绝。id 取自 projectDocx / trackedOutsideBody 的这一份文件（换了版本要重新投影）。
- * 找不到的 id 整体不写、报 stale_change。处理掉的修改附带的理由批注（同一作者写的）一并去掉。
+ * 找不到的 id 整体不写、报 stale_change。处理掉的修改附带的理由批注（系统替这处修改写的）一并去掉，人另外写的批注留着。
  */
 export function resolveChanges(docx: Buffer, decisions: readonly Resolution[]): Buffer {
   const files = readZipEntries(docx);
@@ -529,6 +555,7 @@ export function resolveChanges(docx: Buffer, decisions: readonly Resolution[]): 
   }
   const gone = new Set<number>();
   const proj = byPart.has("word/document.xml") ? projectDocx(docx) : null;
+  const comments = commentsOf(files);
   for (const [part, ds] of byPart) {
     const xml = files.get(part)?.toString("utf8");
     if (xml === undefined) throw new DomainError("stale_change", "这处修改已经不在这一版里了，请刷新后再处理", 409);
@@ -539,7 +566,7 @@ export function resolveChanges(docx: Buffer, decisions: readonly Resolution[]): 
       if (!c) throw new DomainError("stale_change", "这处修改已经不在这一版里了，请刷新后再处理", 409, { id: d.id });
       for (const e of c.els) targets.set(e, d.action);
       const cid = proj?.blocks[c.paragraph]?.changes.find((x) => x.id === d.id)?.comment_id;
-      if (cid !== undefined) gone.add(cid);
+      if (cid !== undefined && reasonOfChange(files, comments, cid, c)) gone.add(cid);
     }
     const next = resolveInXml(xml, targets);
     assertWellFormed(next, part);
@@ -584,12 +611,13 @@ const pack = (src: Buffer, files: Map<string, Buffer>): Buffer => keepHouseMark(
  * 把一段改成 newText，记成 author 的修订。同一作者在这一段还没处理的修改先退回原文再比，所以多次改动只留一组“原文 → 现在”。
  * 段里有别人没处理的修改：改动落在它们范围之外的照写；落在范围之内的报 pending_change。
  */
-export function editBlockText(docx: Buffer, index: number, newText: string, o: { author: string; comment?: string | undefined }): Buffer {
-  const clean = newText.replace(/[\r\n]+/g, "");
+export function editBlockText(docx: Buffer, index: number, newText: string, o: { author: string; comment?: string | undefined; /** 新文字里的换行是有意分的行（“分三行写”），照样分行 */ lined?: boolean | undefined }): Buffer {
   let src = docx;
   const proj = projectDocx(src);
   const block = proj.blocks[index];
   if (!block) throw new DomainError("stale_change", "这一段已经不在这一版里了，请刷新后再改", 409);
+  // 段里本来就有的换行（开户行、户名、账号一行一个）照原样留着；本来没有的，新文字里夹带的换行去掉，不在一段里悄悄折行
+  const clean = o.lined || block.text.includes("\n") ? newText.replace(/\r\n?/g, "\n") : newText.replace(/[\r\n]+/g, "");
   if (block.text === clean) return docx;
   const ownWhole = block.changes.find((c) => c.kind === "insert_block" && c.author === o.author);
   if (ownWhole && block.changes.length === 1) {
@@ -602,7 +630,7 @@ export function editBlockText(docx: Buffer, index: number, newText: string, o: {
     const ppr = paragraphProps(px);
     const rpr = p.segments[0]?.rPr ? removeElements(p.segments[0].rPr, ["w:rPrChange"]) : "";
     const id = nextId(files);
-    setParagraph(files, p, `${open}${ppr}<w:ins w:id="${id()}" w:author="${escapeXml(o.author)}" w:date="${new Date().toISOString()}"><w:r>${rpr}<w:t xml:space="preserve">${escapeXml(clean)}</w:t></w:r></w:ins></w:p>`);
+    setParagraph(files, p, `${open}${ppr}<w:ins w:id="${id()}" w:author="${escapeXml(o.author)}" w:date="${new Date().toISOString()}"><w:r>${rpr}${runContent(clean)}</w:r></w:ins></w:p>`);
     if (block.comments.length > 0) dropComments(files, new Set(block.comments.filter((c) => proj.comments.find((x) => x.id === c)?.author === o.author)));
     return pack(src, files);
   }
@@ -621,7 +649,7 @@ export function editBlockText(docx: Buffer, index: number, newText: string, o: {
     const px0 = xml.slice(p.xmlStart, p.xmlEnd);
     const px = px0.endsWith("/>") ? px0.replace(/\s*\/>$/, "></w:p>") : px0;
     const id = nextId(files);
-    const body = `<w:ins w:id="${id()}" w:author="${escapeXml(o.author)}" w:date="${new Date().toISOString()}"><w:r><w:t xml:space="preserve">${escapeXml(clean)}</w:t></w:r></w:ins>`;
+    const body = `<w:ins w:id="${id()}" w:author="${escapeXml(o.author)}" w:date="${new Date().toISOString()}"><w:r>${runContent(clean)}</w:r></w:ins>`;
     setParagraph(files, p, px.slice(0, px.length - "</w:p>".length) + body + "</w:p>");
     return pack(src, files);
   }
@@ -714,20 +742,4 @@ export function insertBlocksAfter(docx: Buffer, index: number, lines: readonly s
       ],
     }).docx,
   );
-}
-
-/** 修订作者换名（Word 导回时“Administrator 是谁”由律师指认；匿名作者归到指定的人）。 */
-export function renameAuthors(docx: Buffer, map: ReadonlyMap<string, string>): Buffer {
-  if (map.size === 0) return docx;
-  const files = readZipEntries(docx);
-  for (const [name, data] of files) {
-    if (!/^word\/(?:document|comments|footnotes|endnotes|header\d*|footer\d*)\.xml$/.test(name)) continue;
-    let xml = data.toString("utf8");
-    xml = xml.replace(/\bw:author="([^"]*)"/g, (m, a: string) => {
-      const to = map.get(unescapeXml(a));
-      return to === undefined ? m : `w:author="${escapeXml(to)}"`;
-    });
-    files.set(name, Buffer.from(xml, "utf8"));
-  }
-  return pack(docx, files);
 }

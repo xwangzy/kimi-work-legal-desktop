@@ -2,7 +2,7 @@
  * 事项引擎（v9 第 04 篇 §3.2）：每个事项一份 kap-server 嵌入实例与一份种子。
  *
  * 目录（全部由宿主给定，不由 Agent 决定）：
- * - homeDir：引擎自身状态（会话存储、事件日志、索引）。其中引擎经 IHostFileSystem 读写的会话内部目录（`<home>/sessions`）
+ * - homeDir：引擎自身状态（会话存储与任务输出）。其中引擎经 IHostFileSystem 读写的会话内部目录（`<home>/sessions`）
  *   是 broker 的 engine 区，**只供引擎内部使用**——宿主策略与执行域路由不把它当作工具可寻址区，Agent 的文件工具够不到；
  * - materials（只读）：本事项授权材料的快照；work（可写）：事项工作区 = 会话 cwd；trusted（只读，可选）：签名方法包、
  *   律所批准技能与工作区指令（ZP-18 trustedInstructionsDir 指向这里）；
@@ -16,10 +16,11 @@ import type { ManifestRegistry } from "@zr-legal/host-policy";
 import { createEmbeddedServer, type EmbeddedServer, type EventEnvelope } from "../vendor/kap-embed/kap-embed.mjs";
 import type { MatterKeyRing } from "@zr-legal/at-rest";
 import { MemoryQueryStore } from "./memory-query-store.ts";
-import { migrateHomeDir, migrateWorkDir, SealedFileStorageService, sealedJournalIo } from "./sealed-storage.ts";
+import { migrateHomeDir, migrateWorkDir, SealedFileStorageService } from "./sealed-storage.ts";
 import { buildEngineConfig, trustedConfigPath, trustedConfigStore, type EngineConfig, type TaskModelSpec } from "./engine-config.ts";
 import { ExecRouter, type ExecDomainFactory, type ExecutionDomain } from "./exec-router.ts";
 import { KapClient } from "./kap-client.ts";
+import { PathNames, SHORT } from "./path-names.ts";
 import { HostPolicy, type HostPolicyDeps, type PolicyDecisionRecord } from "./policy.ts";
 import { matterSeeds, placeholderShellPath } from "./seeds.ts";
 
@@ -48,14 +49,12 @@ export interface MatterEngineOptions {
   testMaxContextSize?: number | undefined;
   /** 第 66 批：内置两项之外、本事项任务选用的模型（见 EngineConfigSpec.taskModels）。 */
   taskModels?: readonly TaskModelSpec[];
-  /** 本事项的画像允不允许引擎派子任务（见 EngineConfigSpec.subagents）。 */
-  subagents?: boolean;
   onDecision?: (r: PolicyDecisionRecord) => void;
   /** 检索式预筛（内核提供；见 HostPolicyDeps.screenSearch）。 */
   screenSearch?: HostPolicyDeps["screenSearch"];
   logLevel?: "fatal" | "error" | "warn" | "info" | "debug" | "trace" | "silent";
   /**
-   * 落盘加密（审计 S3 第 1、2 步）：事项工作区密钥环（内核下发的区密钥）。给出即引擎会话、事件日志、引擎状态区、**工作区与材料快照**
+   * 落盘加密（审计 S3 第 1、2 步）：事项工作区密钥环（内核下发的区密钥）。给出即引擎会话、引擎状态区、**工作区与材料快照**
    * 以密文落盘（严格形态：存量明文在打开前迁移，此后区内出现的明文一律拒读）；Grep/Glob 经宿主内检索解密读取，执行域读层解密。
    * 未给出 = 开发形态（明文，内核以 atRest="off" 声明；安装包形态必须给出，否则宿主拒绝运行）。
    */
@@ -81,12 +80,16 @@ export class MatterEngine {
   readonly broker: FileBroker;
   readonly router: ExecRouter;
   readonly policy: HostPolicy;
+  /** 本事项目录发给模型时用的短名（宿主出口用）。 */
+  readonly names: PathNames;
   readonly config: EngineConfig;
   readonly kap: KapClient;
   /** 可信区里已验签的方法模板名（过程快照只记录这些名字的加载）。 */
   readonly skillNames: ReadonlySet<string>;
   /** 执行域创建失败的原因（null = 未配置或已就绪）。 */
   private readonly initialExecDomainError: string | null;
+  /** 本事项配置了法律工具（材料、法条、计算）：开工前要确认它连着。 */
+  readonly hasLegalTools: boolean;
   private readonly server: EmbeddedServer;
   private readonly ownedDomain: ExecutionDomain | null;
 
@@ -98,6 +101,7 @@ export class MatterEngine {
     broker: FileBroker;
     router: ExecRouter;
     policy: HostPolicy;
+    names: PathNames;
     config: EngineConfig;
     server: EmbeddedServer;
     ownedDomain: ExecutionDomain | null;
@@ -111,12 +115,14 @@ export class MatterEngine {
     this.broker = o.broker;
     this.router = o.router;
     this.policy = o.policy;
+    this.names = o.names;
     this.config = o.config;
     this.server = o.server;
     this.kap = new KapClient(o.server);
     this.ownedDomain = o.ownedDomain;
     this.initialExecDomainError = o.execDomainError;
     this.skillNames = o.skillNames;
+    this.hasLegalTools = o.config.mcpJson !== null;
   }
 
   static async open(o: MatterEngineOptions): Promise<MatterEngine> {
@@ -128,10 +134,10 @@ export class MatterEngine {
     // 单独一个区，供引擎内部使用；宿主策略与执行域路由把它判为工具不可寻址（TOOL_ZONES 之外），Agent 的文件工具够不到
     const engineStateDir = join(homeDir, "sessions");
     mkdirSync(engineStateDir, { recursive: true });
-    // 落盘加密（审计 S3 第 1、2 步）：引擎打开前先把引擎状态目录与工作区里的存量明文改写为密文、删除可丢弃的明文（日志、查询库、
+    // 落盘加密（审计 S3 第 1、2 步）：引擎打开前先把引擎状态目录与工作区里的存量明文改写为密文、删除可丢弃的内容（日志、旧版查询库与事件日志、
     // broker 临时文件与回收区）；材料快照由宿主每次运行以密文重写、运行结束即删除
     if (o.keyring) {
-      await migrateHomeDir(homeDir, { engineFs: o.keyring.zone("engine_fs"), journal: o.keyring.zone("engine_journal") });
+      await migrateHomeDir(homeDir, o.keyring.zone("engine_fs"));
       await migrateWorkDir(workDir, o.keyring.zone("work"));
     }
     // 工作区与材料快照只接受分块格式（复核 S3B-A04）；引擎状态区另有存储服务写的追加日志
@@ -158,6 +164,7 @@ export class MatterEngine {
           workZone: "work",
           workDir,
           readOnlyRoots: [materialsDir, ...(trustedRoot ? [trustedRoot] : [])],
+          aliases: { [workDir]: SHORT.work, [materialsDir]: SHORT.materials, ...(trustedRoot ? { [trustedRoot]: SHORT.trusted } : {}) },
           // 执行域读层解密（审计 S3 第 2 步）：只给工作区与材料两把区密钥（可信区是签名公开的方法包，不加密）
           ...(o.keyring ? { sealed: { work: o.keyring.zone("work").toWire(), readOnly: { [materialsDir]: o.keyring.zone("materials").toWire() }, strict: true } } : {}),
           homeDir,
@@ -187,7 +194,6 @@ export class MatterEngine {
       fetchConfigured: o.fetchConfigured ?? false,
       testMaxContextSize: o.testMaxContextSize,
       ...(o.taskModels?.length ? { taskModels: o.taskModels } : {}),
-      ...(o.subagents ? { subagents: true } : {}),
     });
     const virtualFiles = new Map<string, string>();
     if (config.mcpJson) virtualFiles.set(join(homeDir, "mcp.json"), config.mcpJson);
@@ -209,8 +215,9 @@ export class MatterEngine {
       environment: { osKind: osKind(), osArch: arch(), osVersion: release(), shellPath, pathClass, homeDir },
       configStore: trustedConfigStore(config.config),
       virtualFiles,
+      queryStore: new MemoryQueryStore(),
       // 存量明文已在打开前迁移：此后盘上的明文一律拒绝（复核 B3-A18）
-      ...(o.keyring ? { storage: new SealedFileStorageService(homeDir, o.keyring.zone("engine_fs"), { strict: true }), queryStore: new MemoryQueryStore() } : {}),
+      ...(o.keyring ? { storage: new SealedFileStorageService(homeDir, o.keyring.zone("engine_fs"), { strict: true }) } : {}),
     });
     let server: EmbeddedServer;
     try {
@@ -224,7 +231,6 @@ export class MatterEngine {
         ...(trustedInstructionsDir ? { trustedInstructionsDir } : {}),
         seeds,
         logLevel: o.logLevel ?? "error",
-        ...(o.keyring ? { eventJournalIo: sealedJournalIo(o.keyring.zone("engine_journal"), { strict: true }) } : {}),
       });
     } catch (e) {
       // 引擎起不来时不遗留执行域进程
@@ -239,7 +245,8 @@ export class MatterEngine {
         skillNames = new Set();
       }
     }
-    return new MatterEngine({ matterId: o.matterId, homeDir, workDir, materialsDir, broker, router, policy, config, server, ownedDomain, execDomainError, skillNames });
+    const names = new PathNames({ work: workDir, materials: materialsDir, home: homeDir, trusted: trustedRoot }, pathClass);
+    return new MatterEngine({ names, matterId: o.matterId, homeDir, workDir, materialsDir, broker, router, policy, config, server, ownedDomain, execDomainError, skillNames });
   }
 
   /** 执行域不可用的原因（创建失败，或运行中 W 进程拉起/自检失败——复核 S3-23）；设备页与能力账本如实显示。null = 可用或未配置。 */

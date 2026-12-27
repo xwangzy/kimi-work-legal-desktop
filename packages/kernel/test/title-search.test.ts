@@ -71,3 +71,30 @@ test("search.titles 找材料（第 49 批，替代单独的本地工作空间�
     await k.kernel.close();
   }
 });
+
+test("材料正文另外取（V56 P2-17、D-527）：文件名已命中的不重复列，带片段；又输入了新词，旧的一轮停下", { timeout: 60_000 }, async () => {
+  const k = await makeKernel({}, "title-search-material-text");
+  try {
+    const { importText } = await import("./helpers.ts");
+    const m = ((await k.inv("matters.create", { title: "设备买卖欠款案", stance: "原告", consent_status: "not_required", key_dates: { analysis_as_of: "2026-10-01" } })) as any).matter;
+    await importText(k.inv, m.matter_id, "买卖合同.txt", "第六条 买方应于到货后十日内完成验收，合同总价 860,000 元。");
+    await importText(k.inv, m.matter_id, "验收单.txt", "已收货。");
+    const r = (await k.inv("search.titles", { q: "验收" })) as any;
+    assert.deepEqual(r.materials.map((x: any) => x.filename), ["验收单.txt"]);
+    const t = (await k.inv("search.material_texts", { q: "验收" })) as any;
+    assert.deepEqual(t.hits.map((x: any) => x.filename), ["买卖合同.txt"], "文件名命中的验收单不在正文命中里重复");
+    assert.match(t.hits[0].snippet, /验收/);
+    assert.equal(t.hits[0].matter_title, "设备买卖欠款案");
+    const [old, now] = (await Promise.all([k.inv("search.material_texts", { q: "验收" }), k.inv("search.material_texts", { q: "860,000" })])) as any[];
+    assert.deepEqual(old, { hits: [], more: false, superseded: true });
+    assert.equal(now.hits.length, 1);
+  } finally {
+    await k.kernel.close();
+  }
+});
+
+test("搜成果：任务答复、复核意见排在正式文书后面（V56 第五轮界面评审）", () => {
+  const d = (id: number, title: string, at: string, side = false) => ({ kind: "deliverable" as const, title, sub: "", at, ref: { id }, ...(side ? { side } : {}) });
+  const r = rankTitles("答辩状", [d(1, "答辩状复核意见", "2026-12-03", true), d(2, "民事答辩状", "2026-12-01"), d(3, "答辩状答复", "2026-12-04", true)]);
+  assert.deepEqual(r.deliverable.map((x) => x.ref.id), [2, 3, 1]);
+});

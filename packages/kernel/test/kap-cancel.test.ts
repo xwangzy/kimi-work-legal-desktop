@@ -30,7 +30,7 @@ function stubClient() {
     trustedRgPath: null,
     manifests: () => [],
     legalMcpTools: [],
-    matterPolicy: () => ({ dataLevel: "L2", basisComplete: true, fetchAllowlist: [], allowedPreauthorizations: [], budget: { maxToolCalls: 10, maxSubagents: 0 }, maxMode: "default", purpose: "legal_analysis" }),
+    matterPolicy: () => ({ dataLevel: "L2", basisComplete: true, fetchAllowlist: [], allowedPreauthorizations: [], budget: { maxToolCalls: 10 }, maxMode: "default", purpose: "legal_analysis" }),
     ioMutex: new Semaphore(2),
   });
   const setMode = (m: Record<string, string>) => writeFileSync(join(root, "stub-mode.json"), JSON.stringify(m));

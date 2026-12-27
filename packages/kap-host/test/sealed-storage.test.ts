@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { deriveZoneKey, HEADER_BYTES, isSealed, ZoneCodec } from "@zr-legal/at-rest";
 import { SealedLogFiles } from "../src/sealed-storage.ts";
 
-const codec = () => new ZoneCodec("engine_journal", new Map([[1, deriveZoneKey(randomBytes(32), "engine_journal")]]), 1);
+const codec = () => new ZoneCodec("engine_fs", new Map([[1, deriveZoneKey(randomBytes(32), "engine_fs")]]), 1);
 
 test("中段损坏：追加时整份另存隔离副本，新记录写入新文件；不静默截断", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kwl-sealed-"));
@@ -41,7 +41,7 @@ test("严格形态：明文文件拒绝读取与沿用；非严格（迁移兼�
   writeFileSync(p, '{"planted":true}');
   const strict = new SealedLogFiles(codec(), { strict: true });
   await assert.rejects(strict.read(p), (e: any) => e.code === "not_sealed");
-  await assert.rejects(strict.plainSize(p), (e: any) => e.code === "not_sealed");
+  assert.throws(() => strict.plainSizeSync(p), (e: any) => e.code === "not_sealed");
   await assert.rejects(strict.append(p, Buffer.from("x")), (e: any) => e.code === "not_sealed");
   const lax = new SealedLogFiles(codec());
   assert.equal((await lax.read(p))!.toString(), '{"planted":true}');

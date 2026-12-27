@@ -73,7 +73,7 @@ test("场景卡指定的主交付物是方法列出的交付物；Word 主交付
 // ─── 开始面板用的估价须是按当前输入算的（第 29 批真实走查：刚选“我方地位”就点“开始分析”，任务说明里没有我方地位）───
 test("开始面板：点开始时手里的估价不是按当前输入算的就重算；确认事实为零的提示与 D-155 一致", () => {
   const src = readFileSync(join(SRC, "components", "ScenarioStart.tsx"), "utf8");
-  const start = /const start = async \(\) => \{([\s\S]*?)\n  \};/.exec(src)?.[1] ?? "";
+  const start = /const start = async \((?:otherOk = false)?\) => \{([\s\S]*?)\n  \};/.exec(src)?.[1] ?? "";
   // 第 55 批：写了案情时先存成材料，再按带上它的输入重算（v 缺省就是 value）
   assert.ok(start.includes("prepareStart(matter, v, opts)"), "开始时可重算估价");
   assert.doesNotMatch(start, /=\s*estimate\s*\?\?/, "不能不看输入就沿用去抖算出的估价");

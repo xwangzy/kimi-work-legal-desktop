@@ -15,6 +15,7 @@
  * 只检测文字层：扫描件在本机 OCR 未就绪时无文字可查，如实列为残余（设备页与导入结果说明）。
  * 审计只记“命中类别 + 文件 hash”，不记命中的上下文原文。
  */
+import { DomainError } from "@zr-legal/domain";
 
 export type ClassifiedLevel = "绝密" | "机密" | "秘密";
 
@@ -44,11 +45,19 @@ const CELL_GAP = "[\\s\\u3000|]{0,8}";
 function normalize(s: string): string {
   return s.normalize("NFKC").replace(/\p{Cf}/gu, "");
 }
+export const normalizeMarks = normalize;
 
 /** 密级词 + 星形符号：专用星形符号直接算；ASCII 星号要求密级词前不是汉字、星号后不是另一个星号（排除 Markdown 粗体与脚注）。 */
 function starPattern(word: string, flags = ""): RegExp {
-  return new RegExp(`(?:${spaced(word)}${GAP}${STAR_SPECIAL}|(?<![\\u3400-\\u9fff*])${spaced(word)}${GAP}\\*(?!\\*))`, flags);
+  // “商业秘密★”“技术秘密★”“商业机密★”是企业自己的标志，不是国家秘密
+  const own = word === "绝密" ? "" : `(?<!(?:${spaced("商业")}|${spaced("技术")})${GAP})`;
+  return new RegExp(`(?:${own}${spaced(word)}${GAP}${STAR_SPECIAL}|(?<![\\u3400-\\u9fff*])${spaced(word)}${GAP}\\*(?!\\*))`, flags);
 }
+
+/** 带星形的密级标志是哪一级（没有的 null）。 */
+export const levelWithStar = (t: string): ClassifiedLevel | null => LEVELS.find((l) => starPattern(l).test(t)) ?? null;
+/** 这一行整个就是“密级 + 期限”、没有星形（扫描时丢了）。 */
+export const bareMarkLine = (line: string): ClassifiedLevel | null => LEVELS.find((l) => new RegExp(`^[|\\s]*${spaced(l)}${CELL_GAP}${PERIOD}[|\\s]*$`).test(line)) ?? null;
 
 function scanOne(text: string, where: ClassifiedFinding["where"]): ClassifiedFinding[] {
   const t = normalize(text);
@@ -92,4 +101,15 @@ export function detectClassifiedMarking(input: { filename: string; text: string;
   for (const hf of input.headerFooter ?? []) findings.push(...scanOne(hf, "header_footer"));
   // 有国家秘密命中时不再报“内部”提示
   return findings.some((f) => f.kind === "state_secret") ? findings.filter((f) => f.kind === "state_secret") : findings.slice(0, 1);
+}
+
+/**
+ * 文件（问答附件、办公附件、改回来的 Word）：带国家秘密标志的一律不收（V57 隐私复评）。打进来的字另有一道（classified-typed.ts）。
+ * 材料导入另有自己的一道（api/parts/intake.ts），口径相同。onHit 记审计：只给密级与命中处，不给原文。
+ */
+export function refuseClassified(what: string, input: { filename?: string; text: string; headerFooter?: readonly string[] }, onHit?: (level: string, where: string) => void): void {
+  const hit = detectClassifiedMarking({ filename: input.filename ?? "", text: input.text, headerFooter: input.headerFooter ?? [] }).find((f) => f.kind === "state_secret");
+  if (!hit) return;
+  onHit?.(hit.level, hit.where);
+  throw new DomainError("classified_material", `${what}带有国家秘密标志（${hit.level}★），按规定不能导入本产品或交给 AI 处理，请按涉密载体管理规定线下处理。没有保存，也没有发出。`, 422, { level: hit.level, where: hit.where });
 }

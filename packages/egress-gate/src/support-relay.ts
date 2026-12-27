@@ -10,7 +10,7 @@
  * 通用席位令牌不发给支持服务；不跟随跳转；响应 ≤ 64 KiB；闸门不解析、不记录诊断包内容。
  */
 import { createHash } from "node:crypto";
-import { transportFailureReason, type TransportCheck } from "./tls-policy.ts";
+import { connectFailed, transportFailureReason, type TransportCheck } from "./tls-policy.ts";
 
 export type SupportRelayRequest =
   | { step: "ticket"; credential: string }
@@ -55,16 +55,6 @@ export function supportRelayAllowed(r: unknown): string | null {
   if (typeof x.content_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(x.content_sha256)) return "support_digest_invalid";
   if (typeof x.body_b64 !== "string" || x.body_b64.length > Math.ceil((SUPPORT_MAX_UPLOAD_BYTES * 4) / 3) + 4) return "support_body_too_large";
   return null;
-}
-
-function connectFailed(e: unknown): boolean {
-  const seen = new Set<unknown>();
-  for (let c: unknown = e; c && typeof c === "object" && !seen.has(c); c = (c as { cause?: unknown }).cause) {
-    seen.add(c);
-    const code = (c as { code?: unknown }).code;
-    if (code === "ECONNREFUSED" || code === "ENOTFOUND" || code === "EAI_AGAIN" || code === "EHOSTUNREACH" || code === "ENETUNREACH") return true;
-  }
-  return false;
 }
 
 export async function relaySupport(

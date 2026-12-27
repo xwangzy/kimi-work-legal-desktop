@@ -2,13 +2,28 @@
    取向：事项页是律师的“大本营”——页首说清这是谁的案子、到了哪一步；概览只回答三件事：等我做什么、哪天到期、AI 做过什么。 */
 
 /* ── 事项头：去掉灰底描边盒子，改成标题下的一行说明 + 一行状态胶囊 ── */
-.matter-head { background: transparent; border: 0; border-radius: 0; padding: 0; gap: 10px; margin-bottom: var(--sp-1); }
+.matter-head { background: transparent; border: 0; border-radius: 0; padding: 0; gap: var(--sp-1) var(--sp-4); margin-bottom: var(--sp-1); }
+/* 立场、法域与授权状态并成一行，窄了再折 */
+.matter-head { display: flex; flex-flow: row wrap; align-items: center; }
+/* 放不下时整行折下去，不把当事人名称挤成竖条（V57 产品负责人评审） */
+.matter-head > .mh-facts { flex: 1 1 480px; min-width: 0; }
+.matter-head > .mh-note { flex: 1 1 100%; }
+.matter-head > .mh-side { flex: none; margin-left: auto; }
+.mh-side .protect-pop { left: auto; right: 0; }
+/* 窄屏：放不下时整行折下去、靠左对齐（V57 界面评审 32） */
+@media (max-width: 1100px) {
+  .matter-head { gap: var(--sp-2) var(--sp-4); }
+  .matter-head > .mh-facts { flex: 1 1 100%; }
+  .matter-head > .mh-side { margin-left: 0; }
+  .mh-side .protect-pop { left: 0; right: auto; }
+}
 .matter-head .mh-row { gap: 4px 0; }
-.matter-head .mh-row:first-child .mh-field { display: inline-flex; align-items: baseline; font-size: var(--fs-body); }
-.matter-head .mh-row:first-child .mh-field + .mh-field::before { content: "·"; margin: 0 10px; color: var(--border-hover); }
+.matter-head .mh-facts .mh-field { display: inline-flex; align-items: baseline; font-size: var(--fs-body); }
+.matter-head .mh-facts .mh-field + .mh-field::before { content: "·"; margin: 0 10px; color: var(--border-hover); }
 .matter-head .mh-k { color: var(--text-secondary); margin-right: 6px; }
 .matter-head .mh-v { font-weight: var(--fw-medium); color: var(--text-primary); }
 .matter-head .mh-row + .mh-row { gap: var(--sp-2); }
+.mh-who { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--sp-2); font-size: var(--fs-body); }
 
 /* ── 阶段条：一条轨道（与成果流程条、事实筛选同一种语言），当前阶段浮起；右侧是事件时点与地域 ── */
 .stage-strip { justify-content: space-between; margin: var(--sp-1) 0 var(--sp-4); }
@@ -17,64 +32,42 @@
 .stage-step:hover:not(.on):not(:disabled) { background: transparent; color: var(--text-primary); }
 .stage-step.on { background: var(--bg-seg-on); color: var(--text-primary); font-weight: var(--fw-strong); box-shadow: var(--shadow-xs); border-color: transparent; }
 .stage-step:disabled { color: var(--text-secondary); }
-.stage-step:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.stage-step:focus-visible { outline: 2px solid transparent; box-shadow: var(--ring); }
 .stage-line > :not(.stage-step) { margin-left: var(--sp-1); }
 .stage-facts { gap: var(--sp-1) var(--sp-4); }
 
 /* ── 概览的卡片：标题是小标题（不是灰色小字），行有悬停底、统一行高 ── */
-.board-2col { gap: var(--sp-4); }
-.board-col { gap: var(--sp-4); }
-.board-col .widget { padding: var(--sp-4) var(--sp-4) var(--sp-3); min-height: 0; }
-.board-col .widget-title { margin-bottom: var(--sp-2); font-size: var(--fs-body); font-weight: var(--fw-strong); color: var(--text-primary); }
-.board-col .todos { gap: 0; margin: 0 calc(-1 * var(--sp-2)); }
-.board-col .todo-row { min-height: 36px; padding: 0 var(--sp-2); border-radius: var(--r-sm); gap: var(--sp-3); }
-.board-col button.todo-row { width: 100%; border: 0; background: transparent; text-align: left; font: inherit; font-size: var(--fs-body); color: inherit; }
-.board-col .todo-row:hover { background: var(--bg-hover-soft); }
-.board-col button.todo-row:active { background: var(--bg-active); }
-.board-col button.todo-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 /* 系统推出的待办（等你确认、AI 已完成待你复核）：橙点 + 右侧“去处理 ›” */
 /* 第 56 批：限定在事项概览里——原先是全局选择器，把任务页“助手的工作清单”里还没做的项也染成了实心橙点（橙色在全应用只表示“等你处理”） */
-.board-col .todo-mark { flex: none; width: 7px; height: 7px; margin: 0 4px 0 5px; border-radius: 50%; background: var(--status-warning-solid); }
-.board-col .todo-go { display: inline-flex; align-items: center; gap: 2px; color: var(--text-secondary); font-size: var(--fs-xs); }
-.board-col .todo-go::after { content: "›"; font-size: var(--fs-body); line-height: 1; color: var(--border-hover); transition: transform var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard); }
-.board-col button.todo-row:hover .todo-go { color: var(--accent-text); }
-.board-col button.todo-row:hover .todo-go::after { color: var(--accent-text); transform: translateX(2px); }
-.board-col .todo-derived:hover .todo-title { color: var(--text-primary); }
 /* 第 75 批第二轮评审 N2：系统推出的待办（“7 条事实等你确认（文书里写到的会标……）”）窄窗口下不截成一行——最多两行，再长看悬停全文（title） */
-.board-col .todo-derived { align-items: flex-start; padding-top: 8px; padding-bottom: 8px; }
-.board-col .todo-derived .todo-title { white-space: normal; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.board-col .todo-derived .todo-mark { margin-top: 7px; }
-.board-col .todo-derived .todo-go { padding-top: 1px; }
-.board-col .todos > .btn-link { margin: var(--sp-1) var(--sp-2) 0; font-size: var(--fs-caption); }
-.board-col .todos > p { margin: 0 var(--sp-2); }
-.board-col .todo-add { margin: var(--sp-2); }
 /* 最近 AI 记录：名称 | 状态（色点）| 时间 */
-.board-col .w-run { display: grid; grid-template-columns: minmax(0, 1fr) auto 76px; align-items: center; column-gap: var(--sp-4); width: calc(100% + 2 * var(--sp-2)); margin: 0 calc(-1 * var(--sp-2)); min-height: 36px; padding: 0 var(--sp-2); border-radius: var(--r-sm); }
-.board-col .w-run:hover { background: var(--bg-hover-soft); color: var(--text-primary); }
-.w-run-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.w-run-status { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-caption); color: var(--text-label); white-space: nowrap; }
-.w-run-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--status-neutral-solid); }
-.w-run-status.tone-warn::before { background: var(--status-warning-solid); }
-.w-run-status.tone-info::before { background: var(--accent); }
-.w-run-status.tone-ok::before { background: var(--status-success-solid); }
-.w-run-status.tone-danger::before { background: var(--status-danger-solid); }
-.w-run-time { font-size: var(--fs-xs); color: var(--text-secondary); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.board-col .w-row { min-height: 32px; align-items: center; gap: var(--sp-3); }
-.board-col .w-row b { font-weight: var(--fw-medium); white-space: nowrap; }
 
 /* ── 材料：显示方式是一条小轨道；拖放区收成一行高；用途三枚胶囊平时只留选中的那枚 ── */
-.wb-doc-view.mat-view { display: inline-flex; gap: 2px; padding: 3px; margin: 0 0 var(--sp-3); border-radius: var(--r-md); background: var(--bg-muted); color: inherit; }
-.mat-view .wb-view-btn { height: 28px; padding: 0 var(--sp-3); border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-secondary); font-size: var(--fs-caption); box-shadow: none; }
-.mat-view .wb-view-btn:hover { color: var(--text-primary); }
-.mat-view .wb-view-btn.active { background: var(--bg-seg-on); color: var(--text-primary); font-weight: var(--fw-medium); box-shadow: var(--shadow-xs); }
-.upload-zone { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 0 2px; min-height: 48px; padding: var(--sp-2) var(--sp-4); margin-bottom: var(--sp-3); border-width: 1px; border-radius: var(--r-md); font-size: var(--fs-caption); line-height: 1.7; background: var(--bg-subtle); }
-.upload-zone .btn-link { font-size: inherit; }
 .mat-table th { font-size: var(--fs-xs); font-weight: var(--fw-medium); color: var(--text-secondary); padding-top: var(--sp-2); padding-bottom: var(--sp-2); }
 .mat-table td { padding-top: 10px; padding-bottom: 10px; vertical-align: middle; }
 .mat-table tbody tr:hover { background: var(--bg-hover-soft); }
 .mat-table td.mat-name .mat-name-text { font-weight: var(--fw-medium); }
-/* 已标用途的行：没选中的两枚平时藏起来，鼠标移到这一行或键盘聚焦时出现（一屏十几行“我方 对方 参考”太吵） */
-.mat-table tr:not(:hover) .role-pills:has(.on):not(:focus-within) .role-pill:not(.on) { visibility: hidden; }
+/* V56：第二行写“是什么文书、多长、可以去做什么”；操作平时收起，鼠标移到这一行或键盘走到时出现 */
+.mat-table col.c-role { width: 200px; }
+.mat-table col.c-read { width: 160px; }
+.mat-table td.m-role, .mat-table td.m-time { white-space: nowrap; }
+.mat-table td.m-review .btn-link { padding: 0; text-align: left; }
+.mat-open { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.mat-open:hover { text-decoration: underline; text-underline-offset: 3px; }
+.mat-open:focus-visible { outline: 2px solid transparent; box-shadow: var(--ring); border-radius: var(--r-xs); }
+.mat-name .tag { margin: 2px var(--sp-2) 0 0; }
+.mat-what { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-3); margin-top: 2px; font-size: var(--fs-caption); color: var(--text-secondary); }
+.mat-what .btn-link { padding: 0; font-size: inherit; }
+.mat-table .mat-acts { display: inline-flex; gap: var(--sp-3); margin: 2px 0 0 var(--sp-3); }
+.mat-table tr:not(:hover):not(:focus-within) .mat-acts { visibility: hidden; }
+/* 用途：平时只显示标好的或建议的那一个，其余三个在这一行上时才出现 */
+.role-pill.guess { border-style: dashed; border-color: var(--border-strong); color: var(--text-primary); }
+.mat-table tr:not(:hover) .role-pills:not(:focus-within) .role-pill:not(.on):not(.guess) { display: none; }
+.mat-table tr:not(:hover) .role-pills:not(:has(.on, .guess)):not(:focus-within)::after { content: "未标"; font-size: var(--fs-caption); color: var(--text-secondary); }
+.mat-hints { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-1) var(--sp-5); margin: 0 0 var(--sp-2); font-size: var(--fs-caption); color: var(--text-secondary); }
+.mat-hints:empty { display: none; }
+.mat-hint { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-2); }
+.mat-hint .btn-link { font-size: inherit; }
 
 /* ── 事项列表：列表行（事项名 + 一行客户与相对方 | 立场 | 进展 | 最近活动 | ›） ── */
 .mt-head { align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-4); }
@@ -82,47 +75,52 @@
 .mt-count { font-size: var(--fs-caption); font-weight: var(--fw-regular); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .mt-search { flex: 0 1 300px; height: 36px; }
 .mt-search input::-webkit-search-cancel-button { appearance: none; }
-.mt-list { display: flex; flex-direction: column; border-top: 1px solid var(--border-subtle); }
-.mt-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) 88px minmax(0, auto) 92px 16px; align-items: center; column-gap: var(--sp-4); width: 100%; min-height: 64px; padding: 10px var(--sp-3); border: 0; border-bottom: 1px solid var(--border-subtle); background: transparent; text-align: left; font: inherit; color: inherit; transition: background var(--motion-fast) var(--ease-standard); }
+.mt-list { display: flex; flex-direction: column; margin: 0 calc(-1 * var(--sp-3)); }
+.mt-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) 112px 108px 84px 16px; align-items: center; column-gap: var(--sp-4); width: 100%; min-height: 64px; padding: 10px var(--sp-3); border: 0; border-radius: var(--r-md); background: transparent; text-align: left; font: inherit; color: inherit; transition: background var(--motion-base) var(--ease-standard); }
 .mt-row:hover { background: var(--bg-hover-soft); }
 .mt-row:active { background: var(--bg-active); }
-.mt-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
-.mt-icon { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: var(--r-sm); background: var(--bg-muted); color: var(--text-label); transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard); }
-.mt-row:hover .mt-icon { background: var(--btn-primary); color: var(--btn-primary-text); }
+.mt-row:focus-visible { outline: 2px solid transparent; box-shadow: var(--ring-in); }
+.mt-icon { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: var(--r-sm); background: var(--bg-muted); color: var(--text-label); transition: background var(--motion-base) var(--ease-standard), color var(--motion-base) var(--ease-standard); }
 .mt-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .mt-title { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
 .mt-name { font-size: var(--fs-md); font-weight: var(--fw-medium); color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mt-sub { font-size: var(--fs-caption); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mt-stance { font-size: var(--fs-caption); color: var(--text-label); white-space: nowrap; }
+.mt-stance { font-size: var(--fs-caption); color: var(--text-label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mt-prog { display: inline-flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
 .mt-when { font-size: var(--fs-caption); color: var(--text-secondary); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.mt-go { display: inline-flex; color: var(--border-hover); transition: transform var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard); }
+.mt-go { display: inline-flex; color: var(--border-hover); transition: transform var(--motion-base) var(--ease-standard), color var(--motion-base) var(--ease-standard); }
 .mt-go svg { width: 14px; height: 14px; }
 .mt-row:hover .mt-go { color: var(--text-label); transform: translateX(2px); }
 .mt-empty { padding: var(--sp-7) 0; text-align: center; }
+.mt-hint { margin: 0 0 var(--sp-2); font-size: var(--fs-caption); }
 @media (max-width: 860px) {
   .mt-row { grid-template-columns: 36px minmax(0, 1fr) auto 16px; }
   .mt-stance, .mt-when { display: none; }
   .stage-line { flex-wrap: wrap; }
 }
 
-/* 材料工具栏：左边显示方式，右边案卷文件夹（说明小字跟在按钮下面、靠右） */
+/* 材料工具栏：左边显示方式，右边案卷文件夹 */
 .mat-toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3) var(--sp-5); flex-wrap: wrap; margin-bottom: var(--sp-3); }
-.mat-toolbar .wb-doc-view.mat-view { margin: 0; }
+/* 有材料时：显示方式、加材料、案卷文件夹排成一行；加材料的结果列表照常占满整行 */
+.mat-toolbar.one-row > .mp { flex: 1 1 320px; min-width: 0; margin: 0; }
+.mat-toolbar.one-row > .mp:has(.mp-list) { flex-basis: 100%; order: 3; }
+.mat-toolbar.one-row .mp-drop { min-height: 34px; padding-block: 0; }
+/* 还没有材料：加材料占满整行，说明另起一行 */
+.mat-toolbar:not(.one-row) > .mp { flex: 1 1 100%; margin: 0; }
+.mat-toolbar:not(.one-row) .mp-drop { flex-direction: column; justify-content: center; min-height: 132px; padding: var(--sp-4); background: var(--bg-subtle); text-align: center; }
+.mat-toolbar:not(.one-row) .mp-drop-text { justify-content: center; }
+.mat-toolbar:not(.one-row) .mp-drop-note { flex-basis: 100%; margin: var(--sp-1) 0 0; }
 .mat-toolbar .mf { margin: 0 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
 .mat-toolbar .mf-bar { justify-content: flex-end; }
-.mat-toolbar .mf-note { margin: 2px 0 0; font-size: var(--fs-xs); text-align: right; }
 .mat-toolbar .mf > .kwl-wait, .mat-toolbar .mf-list { align-self: stretch; }
 /* 阶段条里的“其他阶段”：轨道里的一个安静入口，不是一只带边框的下拉框 */
 .stage-line .select-trigger { height: 30px; min-height: 0; padding: 0 var(--sp-2) 0 var(--sp-3); border: 0; background: transparent; box-shadow: none; color: var(--text-secondary); font-size: var(--fs-caption); }
 .stage-line .select-trigger:hover { color: var(--text-primary); }
 /* 概览“期限”卡：临近的期限着色（三天内红、七天内橙） */
-.w-row b.due-red { color: var(--status-danger-text); }
-.w-row b.due-orange { color: var(--status-warning-text); }
 
 /* ── 当事人信息（D-224；第 64 批重做）：阶段条下面一行；没填时一句安静的提示，填了每方一行（称谓 名称 · 已填几项 · 代理人）──
    对话框：每方一张 12px 圆角细边卡片（头部：哪一方、称谓、类型、删去；名称单独一行；身份事项两栏；卡内“委托诉讼代理人”小节） */
-.pi-row { display: flex; align-items: baseline; gap: var(--sp-1) var(--sp-4); flex-wrap: wrap; margin: 0 0 var(--sp-4); padding: 0 0 var(--sp-3); border-bottom: 1px solid var(--border-subtle); font-size: var(--fs-body); }
+.pi-row { display: flex; align-items: baseline; gap: var(--sp-1) var(--sp-4); flex-wrap: wrap; margin: 0 0 var(--sp-4); padding: 0 0 var(--sp-3); border-bottom: var(--hairline) solid var(--border-subtle); font-size: var(--fs-body); }
 .pi-k { flex: none; color: var(--text-secondary); }
 .pi-v { flex: 1 1 auto; min-width: 0; }
 .pi-list { display: flex; flex-direction: column; gap: var(--sp-1); }
@@ -137,7 +135,7 @@
 
 .pi-lead { margin: 0 0 var(--sp-4); font-size: var(--fs-caption); line-height: 1.7; }
 .pi-groups { display: flex; flex-direction: column; gap: var(--sp-3); }
-.pi-card { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-4); border: 1px solid var(--border-subtle); border-radius: var(--r-md); background: var(--bg-surface); }
+.pi-card { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-4); border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-md); background: var(--bg-surface); }
 .pi-group-head { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 .pi-group-head .select-trigger { min-width: 104px; }
 .pi-combo { position: relative; display: inline-flex; align-items: center; flex: 1 1 200px; min-width: 0; }
@@ -145,7 +143,7 @@
 .pi-combo-btn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-xs); background: transparent; color: var(--text-label); }
 .pi-combo-btn:hover { background: var(--bg-hover); }
 .pi-combo-btn svg { width: 14px; height: 14px; transform: rotate(90deg); }
-.pi-combo-list { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; min-width: 100%; max-height: 240px; overflow: auto; margin: 0; padding: var(--sp-1); list-style: none; background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: var(--r-md); box-shadow: var(--shadow-md); }
+.pi-combo-list { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; min-width: 100%; max-height: 240px; overflow: auto; margin: 0; padding: var(--sp-1); list-style: none; background: var(--bg-menu); backdrop-filter: var(--menu-blur); border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-md); box-shadow: var(--shadow-menu); animation: kwl-pop var(--motion-base) var(--ease-standard); }
 .pi-combo-opt { padding: 6px var(--sp-2); border-radius: var(--r-xs); font-size: var(--fs-body); white-space: nowrap; cursor: pointer; }
 .pi-combo-opt:hover, .pi-combo-opt.active { background: var(--bg-hover); }
 .pi-combo-opt.on { font-weight: var(--fw-medium); }
@@ -160,11 +158,11 @@
 .pi-field input { width: 100%; }
 .pi-field .select-trigger { width: 100%; }
 .pi-more { align-self: flex-start; display: inline-flex; align-items: center; gap: 2px; padding: 0; font-size: var(--fs-caption); color: var(--text-label); }
-.pi-more svg { width: 14px; height: 14px; transition: transform var(--motion-fast) var(--ease-standard); }
+.pi-more svg { width: 14px; height: 14px; transition: transform var(--motion-base) var(--ease-standard); }
 .pi-more.open svg { transform: rotate(90deg); }
 .pi-more .muted { font-weight: var(--fw-regular); }
 .pi-foot { font-size: var(--fs-xs); }
-.pi-agents { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-1); padding-top: var(--sp-3); border-top: 1px solid var(--border-subtle); }
+.pi-agents { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-1); padding-top: var(--sp-3); border-top: var(--hairline) solid var(--border-subtle); }
 .pi-agents-head { display: flex; align-items: baseline; gap: var(--sp-2); flex-wrap: wrap; font-size: var(--fs-xs); }
 .pi-agents-title { font-size: var(--fs-caption); font-weight: var(--fw-strong); color: var(--text-strong); }
 .pi-agent { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-3); border-radius: var(--r-sm); background: var(--bg-subtle); }
@@ -185,18 +183,13 @@
 /* 第 73 批：只读事项的阶段（不摆可点的阶段条） */
 .stage-ro { font-size: var(--fs-caption); color: var(--text-secondary); padding: 4px 0; }
 .stage-ro b { color: var(--text-primary); font-weight: var(--fw-strong); margin-left: 4px; }
-/*
- * 第 73 批（11c T13）：材料表窄宽度（960 窗口，容器约 600～800px）——原来 5 列固定宽合计 668px，文件名列被挤没、表头叠字、时间列出界。
- * 按容器宽度：“初判”“审查意见”两列收起（单元格仍在，免得错列；宽度为 0、内容不显示），其余列收窄；文件名单行省略，悬停看全名（td 的 title）。1440 不变。
- */
+/* 材料表按容器宽度收窄（第 73 批 11c T13；V56 起列少了，只收时间列）：文件名单行省略，悬停看全名（td 的 title）。 */
 .mat-table-wrap { container-type: inline-size; container-name: mat; }
 @container mat (max-width: 820px) {
-  .mat-table col.c-triage, .mat-table col.c-review { width: 0; }
-  .mat-table col.c-role { width: 150px; }
-  .mat-table col.c-read { width: 112px; }
-  .mat-table col.c-time { width: 96px; }
-  .mat-table th:nth-child(3), .mat-table td:nth-child(3), .mat-table th:nth-child(5), .mat-table td:nth-child(5) { padding: 0; overflow: hidden; visibility: hidden; white-space: nowrap; border-width: 0; }
-  .mat-table td.mat-name .mat-name-text { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .mat-table col.c-read { width: 148px; }
+  .mat-table col.c-time { width: 0; }
+  .mat-table th:last-child, .mat-table td.m-time { padding: 0; overflow: hidden; visibility: hidden; border-width: 0; }
+  .mat-table td.mat-name .mat-name-text { display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .mat-table th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 /* 第 73 批（11c T13）：删除回执——状态列不折行、正文两列 */
@@ -207,3 +200,25 @@
 .receipt .receipt-restore { margin: 0; font-size: var(--fs-caption); color: var(--text-secondary); }
 .receipt details > summary { cursor: pointer; font-size: var(--fs-caption); color: var(--text-secondary); }
 .receipt .receipt-detail { margin-top: var(--sp-2); }
+
+/* V56 UI 评审：授权记录与保护胶囊同一行；点开历史时换到下一行整宽显示 */
+.matter-head .mh-row .authz-trail { align-self: center; }
+/* ── V56 UI 复评 M4：事项页首屏让给内容。名称只写一次；页签与筛选滚动时留在顶上 ── */
+.matter-title { flex-wrap: nowrap; align-items: center; gap: 0; margin-bottom: var(--sp-2); }
+.matter-title .breadcrumb { flex: none; margin: 0; font-size: var(--fs-body); }
+.matter-title .page-title { min-width: 0; white-space: normal; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.matter-title .page-head-actions { flex: none; margin-left: var(--sp-3); }
+/* 窗口矮（或字号特大）时名称只占一行，全名看悬停提示 */
+@media (max-height: 820px) { .matter-title .page-title { -webkit-line-clamp: 1; } }
+/* 授权那一句放不下时截断，不另起一行；点开看全部 */
+.matter-head .authz-trail-line { max-width: 100%; }
+.main:has(> .matter-page) { scroll-padding-top: 140px; }
+.matter-bar { container-type: scroll-state; position: sticky; top: calc(-1 * var(--main-pad-t)); z-index: 4; display: flex; align-items: center; margin-top: var(--sp-3); background: var(--bg-main); }
+.matter-bar-name { visibility: hidden; flex: 1; min-width: 0; padding: 0 var(--sp-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-size: var(--fs-caption); color: var(--text-secondary); }
+@container scroll-state(stuck: top) { .matter-bar-name { visibility: visible; } }
+.matter-page .cw-group, .matter-page .cw-cmp-bar { top: calc(41px - var(--main-pad-t)); }
+.mprof { display: flex; flex-direction: column; gap: var(--sp-4); }
+.mprof-dates { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-5); margin: 0; }
+.mprof-dates > div { display: flex; gap: var(--sp-2); }
+.mprof-dates dt { color: var(--text-secondary); }
+.mprof-dates dd { margin: 0; font-weight: var(--fw-strong); }

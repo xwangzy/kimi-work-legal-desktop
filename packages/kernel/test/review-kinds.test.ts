@@ -7,7 +7,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createDocx, extractParagraphs, readZipText } from "@zr-legal/docx-engine";
 import { findTokens } from "@zr-legal/tokenizer";
-import { acceptedOf, importBytes, liveTaskIdentity, makeKernel, type TestKernel } from "./helpers.ts";
+import { acceptedOf, endRuns, importBytes, liveTaskIdentity, makeKernel, type TestKernel } from "./helpers.ts";
 import { submitRiskCards } from "../src/services/review-cards.ts";
 
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -98,6 +98,7 @@ test("梯度选用（C-05）：接受时选可退让，修订稿写可退让；�
   const payPv = pv.cards.find((c: any) => c.card_id === pay.card_id);
   assert.equal(payPv.ok, true);
   assert.match(payPv.new, /六十日/, "预览按所选一级");
+  endRuns(tk, m);
   const red = await tk.inv("riskcards.redline", { matter_id: m, document_version_id: s.doc.document_version_id });
   assert.equal(red.status, "applied", JSON.stringify(red));
   const text = extractParagraphs(Buffer.from((await tk.inv("artifacts.download", { artifact_version_id: red.artifact_version_id })).data_base64, "base64")).map((p) => p.text).join("\n");
@@ -130,6 +131,7 @@ test("缺失条款写进修订稿（段后插入）；没给插入位置的只�
   const ins = pv.cards.find((c: any) => c.insert);
   assert.equal(ins.new, "12.2 本条保密义务在本合同终止后五年内继续有效。");
 
+  endRuns(tk, m);
   const int = await tk.inv("riskcards.redline", { matter_id: m, document_version_id: s.doc.document_version_id });
   assert.equal(int.status, "applied", JSON.stringify(int));
   assert.deepEqual(int.no_insert_point, [fm.card_id]);
@@ -168,6 +170,7 @@ test("同一段之后插两处：两条都写入、按卡的先后排；同一�
   });
   const m = s.matter.matter_id;
   for (const c of (await tk.inv("riskcards.list", { matter_id: m })).cards) await tk.inv("riskcards.decide", { matter_id: m, card_id: c.card_id, decision: "accept" });
+  endRuns(tk, m);
   const r = await tk.inv("riskcards.redline", { matter_id: m, document_version_id: s.doc.document_version_id });
   assert.equal(r.status, "applied", JSON.stringify(r));
   const buf = Buffer.from((await tk.inv("artifacts.download", { artifact_version_id: r.artifact_version_id })).data_base64, "base64");

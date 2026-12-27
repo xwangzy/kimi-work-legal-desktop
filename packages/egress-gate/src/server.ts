@@ -23,8 +23,10 @@ import { normalizeProdbResult, PRODB_SOURCES, prodbToolCall } from "@zr-legal/re
 import { RESEARCH_JOB_RE } from "@zr-legal/research-contract";
 import { egressDigest, verifyApproval, type ApprovalCredential } from "./approval.ts";
 import { extractUsage } from "./usage.ts";
+import { LeadSplicer, SHOWN_USES, leadFor, withLead } from "./think-lead.ts";
+import { OverrunWatch, takesEffort, ThinkingOverruns } from "./thinking-overrun.ts";
 import { checkUpstream, transportFailureReason, upstreamFetch, type TransportCheck } from "./tls-policy.ts";
-import type { GateAuthority, GateEgressRecord, GatePurpose, GateUpstreams, MatterEgressContext } from "./types.ts";
+import type { GateAuthority, GateEgressRecord, GatePurpose, GateUpstreams, MatterEgressContext, SentText } from "./types.ts";
 
 export interface GateServerOptions {
   authority: GateAuthority;
@@ -58,6 +60,8 @@ const MODEL_IDLE_MS = 120_000;
  */
 const MODEL_STALL_MS = 300_000;
 /** 流式里算“有进展”的一块：正文、推理、工具参数有非空文字，或有结束原因、usage、[DONE]、错误；心跳注释行与空 delta 不算。 */
+/** 上游说完了的那一行。 */
+const STREAM_DONE = /(?:^|\n)data:\s*\[DONE\]/;
 export const STREAM_PROGRESS = /"(?:content|reasoning_content|reasoning|arguments)"\s*:\s*"(?!")|"finish_reason"\s*:\s*"|"usage"\s*:\s*\{|\[DONE\]|"error"\s*:/;
 
 const ROUTE = /^\/m\/([A-Za-z0-9_.-]{1,128})\/(v1\/chat\/completions|v1\/models|search|fetch|research|prodb)$/;
@@ -104,6 +108,22 @@ export const ROUTE_USES: Readonly<Record<GatePurpose, readonly EgressPurpose[]>>
 });
 export const useAllowed = (route: GatePurpose, use: unknown): use is EgressPurpose => isEgressPurpose(use) && ROUTE_USES[route].includes(use);
 const sha256Of = (s: string): string => createHash("sha256").update(s, "utf8").digest("hex");
+
+/** 一份模型请求体里的文字，按消息拆开（D-529）：就是交给上游的内容，图片只写一个占位。 */
+export function sentTextsOf(body: Record<string, unknown>): SentText[] {
+  const text = (c: unknown): string =>
+    typeof c === "string" ? c : Array.isArray(c) ? c.map((x: any) => (typeof x?.text === "string" ? x.text : x?.type ? "〔图片〕" : "")).join("\n") : "";
+  const out: SentText[] = [];
+  const put = (role: string, t: string): void => void (t.trim() && out.push({ sha: sha256Of(`${role}\n${t}`), role, text: t }));
+  for (const m of Array.isArray(body.messages) ? (body.messages as any[]) : []) {
+    // 模型前面的思考也随请求再发一遍：单列一段
+    put("thinking", text(m?.reasoning_content));
+    const calls = Array.isArray(m?.tool_calls) ? m.tool_calls.map((c: any) => `${c?.function?.name ?? "工具"} ${c?.function?.arguments ?? ""}`) : [];
+    put(typeof m?.role === "string" ? m.role : "user", [text(m?.content), ...calls].filter(Boolean).join("\n"));
+  }
+  if (Array.isArray(body.tools) && body.tools.length > 0) put("tools", JSON.stringify(body.tools, null, 1));
+  return out;
+}
 
 class GateError extends Error {
   readonly status: number;
@@ -208,6 +228,8 @@ export class EgressGateServer {
    * 键为运行，任务撤销时清除；图像凭据按设计在本运行内对同一载荷可重复使用，不在此记账。
    */
   private readonly usedOnce = new Map<string, Set<string>>();
+  /** 哪些请求把输出上限想满、没有结果（重发时降思考强度）。 */
+  private readonly overruns = new ThinkingOverruns();
   /** 各上游的传输检查与请求实现（构造时按 upstreams.tls 判定一次；地址随客户端构建固定，运行中不变）。 */
   private readonly transport: Record<"legal_gateway" | "byok_model" | "private_model" | "search_service", { check: TransportCheck; fetch: typeof fetch }>;
 
@@ -389,7 +411,7 @@ export class EgressGateServer {
   private tokenizerFor(ctx: MatterEgressContext): MatterTokenizer {
     // 第 74 批（D-326）：版本另含令牌钥匙与当事人词典的摘要——团队事项同步换成团队那一把钥匙、或收到同事补录的当事人别名时，
     // 本机令牌表版本与策略版本可能都不变，缓存的令牌化器仍会用旧钥匙或旧词典（只在闸门内存里算摘要，不出本进程）
-    const digest = createHash("sha256").update(ctx.tokenizer.keyB64).update("\u0000").update(JSON.stringify(ctx.tokenizer.parties)).digest("hex").slice(0, 16);
+    const digest = createHash("sha256").update(ctx.tokenizer.keyB64).update("\u0000").update(JSON.stringify([ctx.tokenizer.parties, ctx.tokenizer.others ?? []])).digest("hex").slice(0, 16);
     const version = `${ctx.tokenizer.tableVersion}:${ctx.policyVersion}:${ctx.tokenizer.fullPseudonym ? 1 : 0}:${digest}`;
     const cached = this.tokenizers.get(ctx.matterId);
     if (cached && cached.version === version) {
@@ -406,6 +428,7 @@ export class EgressGateServer {
       fullPseudonym: ctx.tokenizer.fullPseudonym,
       // 案号与全部化名同一条件（审计 P1-3；与内核 MatterTokenStore.tokenizer 一致）
       caseNumbers: ctx.tokenizer.fullPseudonym,
+      ...(ctx.tokenizer.others ? { others: ctx.tokenizer.others } : {}),
     });
     this.tokenizers.set(ctx.matterId, { version, tz, key, lastUsed: Date.now() });
     if (!this.evictTimer) {
@@ -470,6 +493,26 @@ export class EgressGateServer {
       this.usedOnce.set(ctx.runId, used);
     }
     return v;
+  }
+
+  /** 每个任务已经交给内核存下的文字（按摘要）；只留最近的一批任务。 */
+  private readonly textsKept = new Map<string, Set<string>>();
+  /** 内核没写成：忘掉这个任务交过什么，下一次请求整份再交（内核按摘要去重）。 */
+  forgetTexts(runId: string): void {
+    this.textsKept.delete(runId);
+  }
+  private keepTexts(ctx: MatterEgressContext, requestId: string, body: Record<string, unknown>): void {
+    if (!this.o.authority.sentTexts) return;
+    try {
+      const kept = this.textsKept.get(ctx.runId) ?? new Set<string>();
+      this.textsKept.delete(ctx.runId);
+      this.textsKept.set(ctx.runId, kept);
+      while (this.textsKept.size > 100) this.textsKept.delete(this.textsKept.keys().next().value!);
+      const parts = sentTextsOf(body).flatMap((p, seq) => (kept.has(p.sha) ? [] : (kept.add(p.sha), [{ seq, ...p }])));
+      if (parts.length > 0) this.o.authority.sentTexts({ runId: ctx.runId, requestId, parts });
+    } catch {
+      // 留存失败不影响这次请求；去向记录照写
+    }
   }
 
   private record(base: Omit<GateEgressRecord, "at">): void {
@@ -576,8 +619,25 @@ export class EgressGateServer {
     }
     // 缓存时长只对按写入计费的 K3 系有意义；请求体里自带的同名字段本来就不放行，只认内核给的这一项
     const ttl = ctx.cacheTtl && t.kind === "legal_gateway" && /(?:^|[/-])k3/.test(model ?? "") ? { prompt_cache_options: { ttl: ctx.cacheTtl } } : {};
-    const outBody = t.prepare({ ...report.body, ...(ctx.effort ? { reasoning_effort: ctx.effort } : {}), ...ttl });
-    const body = JSON.stringify(outBody);
+    let outBody = t.prepare({ ...report.body, ...(ctx.effort ? { reasoning_effort: ctx.effort } : {}), ...ttl });
+    let body = JSON.stringify(outBody);
+    // 上一次把输出上限想满、没有任何结果的同一个请求：降一档思考强度再发（D-546）；已经是最低档的不动
+    const askSha = sha256Of(body);
+    const lower = ctx.runId && ctx.effort !== "low" && takesEffort(model) ? this.overruns.effortFor(ctx.runId, askSha, (outBody as { reasoning_effort?: unknown }).reasoning_effort) : null;
+    if (lower) {
+      outBody = { ...outBody, reasoning_effort: lower };
+      body = JSON.stringify(outBody);
+    }
+    // 思考原文给律师看：给思考起个中文的头（D-695）。只对 K3 系、走法律网关的；摘要按实际发出的算
+    const said = t.kind === "legal_gateway" && SHOWN_USES.has(base.use) && takesEffort(model) ? leadFor(outBody as Record<string, unknown>) : null;
+    const lead = said === null ? null : new LeadSplicer(said);
+    // 留给律师看“发了什么”的文字按加开头之前的记：开头是一句固定的话，没有事项内容
+    const shown = outBody as Record<string, unknown>;
+    if (lead) {
+      outBody = withLead(outBody as Record<string, unknown>, said!) as typeof outBody;
+      body = JSON.stringify(outBody);
+    }
+    const watch = new OverrunWatch();
     const sentSha256 = sha256Of(body);
     if (media.length > 0) base.use = "task_media";
     // 用途标签只发给法律模型网关（自带密钥与私有端点不带任何 x-kwl 头）
@@ -589,6 +649,7 @@ export class EgressGateServer {
     const sentBase = { ...base, sentSha256, destination: t.kind, destinationHost: hostOf(t.url), chars: report.textChars, segments: report.segments, tokenized: report.present, replacedAtGate: report.counts, media, model, ...suspected, ...(mediaApproval ? { approvalId: mediaApproval } : {}) };
     // 预写去向记录（审查 S4-03）：转发之前写入“已发出”，结束时补全结果与用量——闸门或内核中途退出时账本里也有这次出站
     this.record({ ...sentBase, phase: "start", outcome: "sent", reason: null, upstreamStatus: null, durationMs: 0, usage: null });
+    this.keepTexts(ctx, requestId, shown);
     // 看门狗（第 35 批）：等首字、流中断档都有上限；到点只中止这一次请求，由引擎重试（取消与活性复核照旧走 ac）
     const firstByteMs = this.o.modelWatchdog?.firstByteMs ?? MODEL_FIRST_BYTE_MS;
     const idleMs = this.o.modelWatchdog?.idleMs ?? MODEL_IDLE_MS;
@@ -634,7 +695,7 @@ export class EgressGateServer {
     }
     arm(idleMs, "stream_idle_timeout");
     armStall();
-    // 成功的响应流原样返回（不还原、不改写）；法律网关的 4xx JSON 错误体只在说明末尾附错误代码（见下，第 46 批）；用量只从内存中的响应尾部读取。不转发 content-length（分块传输），改写后长度不会对不上
+    // 成功的响应流原样返回（不还原、不改写；只把思考的开头补回去）；法律网关的 4xx JSON 错误体只在说明末尾附错误代码（见下，第 46 批）；用量只从内存中的响应尾部读取。不转发 content-length（分块传输），改写后长度不会对不上
     const headers: Record<string, string> = {};
     for (const k of ["content-type", "x-request-id", "x-kwl-usage", "cache-control"]) {
       const v = upstreamRes.headers.get(k);
@@ -656,6 +717,7 @@ export class EgressGateServer {
           arm(idleMs, "stream_idle_timeout");
           const piece = dec.decode(chunk, { stream: true });
           if (STREAM_PROGRESS.test(piece)) armStall();
+          watch.feed(piece);
           tail = (tail + piece).slice(-65_536);
           if (hold) {
             held.push(chunk);
@@ -672,13 +734,19 @@ export class EgressGateServer {
             }
             continue;
           }
-          if (!(await this.writeChunk(res, chunk, ac.signal))) {
+          const out = lead && upstreamRes.status === 200 ? lead.feed(chunk) : chunk;
+          if (out.length > 0 && !(await this.writeChunk(res, out, ac.signal))) {
             // 客户端已断开或任务已中止：停止读上游（退出迭代即取消上游流）
             ok = false;
             ac.abort();
             break;
           }
         }
+      }
+      const left = lead?.end();
+      if (left?.length && ok && !(await this.writeChunk(res, left, ac.signal))) {
+        ok = false;
+        ac.abort();
       }
       if (hold && ok && !(await this.writeChunk(res, tagGatewayError(Buffer.concat(held)), ac.signal))) {
         ok = false;
@@ -691,6 +759,9 @@ export class EgressGateServer {
       if (stallDog) clearTimeout(stallDog);
       // 流中断档（看门狗到点）同样断开：引擎得到中断的流（connection 类错误）后自动重试
       if (stalled) ok = false;
+      if (ok && ctx.runId && upstreamRes.status === 200 && watch.overran) this.overruns.note(ctx.runId, askSha);
+      // 收到了上游说“说完了”的那一行，之后才断开的（读的一方见到结束标记就走）：答复是完整的，不记成失败、已中止（第十一轮界面评审 V11）
+      const whole = !stalled && upstreamRes.status === 200 && STREAM_DONE.test(tail);
       if (ac.signal.aborted || !ok) {
         // 任务被撤销或客户端断开：断开连接（客户端得到不完整的流，不会被当作正常结束）
         res.destroy();
@@ -698,8 +769,8 @@ export class EgressGateServer {
       this.record({
         ...sentBase,
         phase: "end",
-        outcome: ok && upstreamRes.status < 500 ? "sent" : "failed",
-        reason: ok ? null : stalled ?? (ac.signal.aborted ? "aborted" : "stream_interrupted"),
+        outcome: (ok || whole) && upstreamRes.status < 500 ? "sent" : "failed",
+        reason: ok || whole ? null : stalled ?? (ac.signal.aborted ? "aborted" : "stream_interrupted"),
         upstreamStatus: upstreamRes.status,
         durationMs: Date.now() - started,
         usage: upstreamRes.status === 200 ? extractUsage(tail) : null,
@@ -829,7 +900,7 @@ export class EgressGateServer {
   }
 
   /**
-   * 专业数据库检索（第 77 批，D-374/D-375）：只有内核自己调（任务令牌 scope egress:research，内核在律师确认了 research.start 之后签发）。
+   * 专业数据库检索（第 77 批，D-374/D-375）：只有内核自己调（任务令牌 scope egress:research；律师在确认卡上同意了 research.start、为这次任务放行了取法条原文，或自己在“数据库”页点了查询之后签发）。
    * op = start：结构化请求经 screenResearchRequest 逐项筛查，合格才以席位令牌发往检索代理（不带事项编号），先预写去向记录；
    * op = poll / ack：按任务编号取结果 / 确认已取走（云端随即删除暂存）——不含任何事项内容，只在结束时记一条“取回结果”。
    */
@@ -839,7 +910,7 @@ export class EgressGateServer {
     const ctx = await this.authorize(req, matterId, "research");
     const base = { requestId, tenantId: ctx.tenantId, matterId, runId: ctx.runId, purpose: "research" as const, use: ctx.use, policyVersion: ctx.policyVersion, media: [] as string[], tokenized: {}, hostDecision: hostDecisionOf(req), toolCallId: toolCallOf(req) };
     const raw = await readBody(req, 32 * 1024);
-    let body: { op?: unknown; request?: unknown; job_id?: unknown };
+    let body: { op?: unknown; request?: unknown; job_id?: unknown; key?: unknown };
     try {
       body = JSON.parse(raw.toString("utf8")) as typeof body;
     } catch {
@@ -855,13 +926,15 @@ export class EgressGateServer {
     let url = "";
     if (op === "start") {
       if (!ctx.runId) throw new GateError(403, "research_needs_run", "专业数据库检索只能在任务运行中、经律师确认后发起");
-      const v = screenResearchRequest(body.request, { dataLevel: ctx.dataLevel, basisComplete: ctx.basisComplete, tokenizer: this.tokenizerFor(ctx) });
+      const v = screenResearchRequest(body.request, { dataLevel: ctx.dataLevel, basisComplete: ctx.basisComplete, tokenizer: this.tokenizerFor(ctx), noCaseNumbers: ctx.noCaseNumbers });
       if (v.decision === "deny") {
         this.record({ ...base, destination: "none", destinationHost: null, outcome: "blocked", reason: v.reason, chars: 0, segments: 1, query: { original: "（专业数据库检索请求未通过筛查）", sent: null, decision: "deny" }, upstreamStatus: null, durationMs: Date.now() - started });
         throw new GateError(403, v.reason, v.message);
       }
       summary = v.summary;
-      sendBody = JSON.stringify({ request: v.request });
+      // key：内核给的随机编号，云端据此认出重发的同一次检索，不重复计费
+      const key = typeof body.key === "string" && /^lrj_[0-9a-f]{32}$/.test(body.key) ? body.key : null;
+      sendBody = JSON.stringify({ request: v.request, ...(key ? { key } : {}) });
       method = "POST";
       url = target ?? "";
     } else {

@@ -3,7 +3,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
 
 const src = (p: string) => readFileSync(fileURLToPath(new URL(`../src/${p}`, import.meta.url)), "utf8");
@@ -23,8 +23,8 @@ test("授权状态与一行只读：有效写出处、日期与记录人；早�
   assert.equal(detailReady("  "), false);
   assert.equal(detailReady("x".repeat(BASIS_REF_MAX + 1)), false);
   assert.equal(detailReady("委托合同第 12 条"), true);
-  assert.equal(detailSource({ kind: null, ref: "", sensitive: false }, { basis_source: "separate_consent" }), "separate_consent");
-  assert.equal(detailSource({ kind: null, ref: "", sensitive: false }, { basis_source: null }), "confirmed");
+  assert.equal(detailSource({ kind: null, ref: "", sensitive: false, others: false }, { basis_source: "separate_consent" }), "separate_consent");
+  assert.equal(detailSource({ kind: null, ref: "", sensitive: false, others: false }, { basis_source: null }), "confirmed");
 });
 
 test("各事项授权记录：只用事项列表字段、去掉示例事项；导出 CSV 带 BOM、加引号、防公式", async () => {

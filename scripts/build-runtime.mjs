@@ -7,8 +7,9 @@
  *   w/               W 执行域：supervisor.mjs、worker.mjs（esbuild 单文件）+ node_modules/just-bash 及其依赖闭包
  *   kap-host/        Agent 宿主（kap-server 私有嵌入）main.mjs + 宿主内检索 worker search-worker.mjs（与 main.mjs 同目录，宿主按此定位）
  *   egress-gate/     出站闸门 main.mjs
- *   parse/           隔离解析进程（W6）：parse-worker.cjs + 解析/OCR 依赖闭包（pdfjs-dist、pdfium、@napi-rs/canvas 与目标平台原生包、onnxruntime-node 只留目标平台二进制、ppu-paddle-ocr/ppu-ocv）
- *   ocr-models/      PP-OCRv5 mobile 检测/识别模型与字典（本机 OCR，零外发）
+ *   parse/           隔离解析进程（W6）：parse-worker.cjs + 解析/OCR 依赖闭包（pdfjs-dist、pdfium、@napi-rs/canvas 与目标平台原生包、onnxruntime-node 只留目标平台二进制）
+ *   office/          文书编辑器（ONLYOFFICE）：web 编辑器网页、engine 转换程序（x2t）、page 宿主页
+ *   ocr-models/      PP-OCRv6 small 检测/识别模型与字典（本机 OCR，零外发）
  *   runtime-manifest.json  各文件相对路径、sha256、锁定 Node 版本（主进程 runtime-paths.cjs 启动时核验）
  *
  * 用法：
@@ -21,10 +22,11 @@
  */
 import { build } from "esbuild";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { OCR_MODEL_FILES } from "../packages/parse-ocr/src/models.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 // tar 只用于 tgz 解压（GNU/bsdtar 均可）；zip 不走 tar——windows-2025 镜像无 System32 bsdtar、Git 的 GNU tar 不认 zip（见 fetch-win-runtime.mjs）
@@ -191,7 +193,7 @@ await build({ ...common, entryPoints: [join(root, "packages/egress-gate/src/main
 // 安装包关闭 RunAsNode 熔断后，内核不能再以 Electron 自身 fork 解析进程：改由随包 Node 运行 parse/parse-worker.cjs。
 // 原生与重资源依赖保持 external，按目标平台复制依赖闭包（交叉构建时其他平台的原生包不复制）。
 const parseDir = join(out, "parse");
-const PARSE_EXTERNALS = ["onnxruntime-node", "@napi-rs/canvas", "@hyzyla/pdfium", "pdfjs-dist", "ppu-paddle-ocr", "ppu-ocv"];
+const PARSE_EXTERNALS = ["onnxruntime-node", "@napi-rs/canvas", "@hyzyla/pdfium", "pdfjs-dist"];
 await build({
   entryPoints: [join(root, "packages/parse-ocr/src/parse-worker.ts")],
   outfile: join(parseDir, "parse-worker.cjs"),
@@ -205,7 +207,7 @@ await build({
   ...MINIFY,
 });
 const parseSeen = new Set();
-for (const dep of ["pdfjs-dist", "@hyzyla/pdfium", "@napi-rs/canvas", "onnxruntime-node", "ppu-paddle-ocr", "ppu-ocv"]) {
+for (const dep of ["pdfjs-dist", "@hyzyla/pdfium", "@napi-rs/canvas", "onnxruntime-node"]) {
   if (!copyClosure(dep, join(root, "packages/parse-ocr"), join(parseDir, "node_modules"), parseSeen)) throw new Error(`解析依赖缺失：${dep}`);
 }
 // 目标平台的 canvas 原生包必须在（否则扫描件与图片解析在律师电脑上必然失败）
@@ -219,12 +221,22 @@ log(`解析进程：依赖闭包 ${parseSeen.size} 个包`);
 // OCR 模型（只取管线实际装载的三个文件）
 const ocrSrc = join(root, "content/ocr-models");
 const ocrDir = join(out, "ocr-models");
-const OCR_FILES = { ocrDet: "ch_PP-OCRv5_det_mobile.onnx", ocrRec: "ch_PP-OCRv5_rec_mobile.onnx", ocrDict: "ppocrv5_dict.txt" };
+const OCR_FILES = { ocrDet: OCR_MODEL_FILES.det, ocrRec: OCR_MODEL_FILES.rec, ocrDict: OCR_MODEL_FILES.dict };
 mkdirSync(ocrDir, { recursive: true });
 for (const f of Object.values(OCR_FILES)) {
   if (!existsSync(join(ocrSrc, f))) throw new Error(`缺少 OCR 模型 ${f}：先运行 npm run fetch:ocr-models`);
   cpSync(join(ocrSrc, f), join(ocrDir, f));
 }
+
+// ── 文书编辑器（ONLYOFFICE）────────────────────────────────────────────────
+const officeSrc = join(root, "vendor-office");
+const officeDir = join(out, "office");
+const officeExe = exe("x2t");
+if (!existsSync(join(officeSrc, `engine-${target}`, officeExe)) || !existsSync(join(officeSrc, "web/web-apps/apps/api/documents/api.js"))) throw new Error(`缺少文书编辑器：先运行 node scripts/fetch-office-engine.mjs --target ${target}`);
+cpSync(join(officeSrc, "web"), join(officeDir, "web"), { recursive: true, verbatimSymlinks: true });
+cpSync(join(officeSrc, `engine-${target}`), join(officeDir, "engine"), { recursive: true, verbatimSymlinks: true });
+cpSync(join(root, "packages/office/web"), join(officeDir, "page"), { recursive: true });
+cpSync(join(root, "packages/design-tokens/src/tokens.css"), join(officeDir, "page/tokens.css"));
 
 // ── 随包 Node ─────────────────────────────────────────────────────────────
 let nodeSrc;
@@ -257,10 +269,14 @@ if (!isWin) chmodSync(nodeDest, 0o755);
 // 子进程独立文件名（v9.2 §3.7、§3.8 S-0；调研 Y5 P1-5、F4）：闸门、Agent 宿主与解析进程各用一份同字节的随包 Node——
 // 任务管理器与律所防火墙规则可按程序名区分，安装程序按文件名把它们登记为 WER 排除项（build/installer.nsh）。三份与 node 同一摘要
 const ROLE_NODES = { nodeEgress: "kwl-egress", nodeHost: "kwl-host", nodeParse: "kwl-parse" };
+// macOS 上用同目录链接：进程名仍是各自的名字，少占约 440 MB（V57）；Windows 建链接要管理员权限，仍是整份
 for (const name of Object.values(ROLE_NODES)) {
   const d = join(out, "node", exe(name));
-  cpSync(nodeDest, d);
-  if (!isWin) chmodSync(d, 0o755);
+  if (isWin) cpSync(nodeDest, d);
+  else {
+    rmSync(d, { force: true });
+    symlinkSync(exe("node"), d);
+  }
 }
 
 // ── 清单 ───────────────────────────────────────────────────────────────
@@ -283,6 +299,9 @@ const manifest = {
     jbEntry: entry(join(wDir, "node_modules/just-bash/dist/bundle/index.js")),
     parseWorker: entry(join(parseDir, "parse-worker.cjs")),
     ortBinding: entry(ortBin),
+    officeConverter: entry(join(officeDir, "engine", officeExe)),
+    officeEditor: entry(join(officeDir, "web/web-apps/apps/api/documents/api.js")),
+    officePage: entry(join(officeDir, "page/host.html")),
     ...Object.fromEntries(Object.entries(OCR_FILES).map(([k, f]) => [k, entry(join(ocrDir, f))])),
   },
   // 全部文件（复核 B4-A01）：依赖闭包里的 JS、原生模块与 DLL、wasm、模型都在内——改动其中任何一个都判运行时损坏；

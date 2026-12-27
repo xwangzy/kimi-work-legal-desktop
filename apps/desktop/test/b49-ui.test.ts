@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 
 const src = (p: string) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
 
@@ -37,20 +37,20 @@ test("侧栏样式根因：不再用媒体查询另改侧栏；竖排 Work/Chat 
   assert.match(css, /\.sidebar\.compact \.nav-label, \.sidebar\.compact \.nav-kbd/);
   const sb = src("components/Sidebar.tsx");
   assert.match(sb, /sidebarState\(\{ collapsedPref: collapsed, forced, narrow, peek \}\)/);
-  assert.match(sb, /useNarrow\(q: string = NARROW_QUERY\)[\s\S]*matchMedia\(q\)/);
+  assert.match(sb, /const narrow = useNarrow\(\);/);
   // 收起时也能搜索、能回到全部事项
   assert.match(sb, /nav-rail-only nav-rail-search/);
   assert.match(sb, /nav\("\/matters"\)\} title="全部事项"/);
 });
 
-test("成果：按复核流程筛选（第 51 批：草稿 → 待复核 → 已签发，退回单列）；页首一句话先说等你处理的是什么", async () => {
+test("成果：按签发进度筛选（第 51 批：草稿 → 待复核 → 已签发，退回单列）；页首一句话先说等你处理的是什么", async () => {
   const { inFilter, deliverablesSummary, TODO_STATUSES } = await import("../src/lib/deliverables.ts");
   assert.deepEqual([...TODO_STATUSES], ["draft", "pending_review", "rejected"]);
   assert.equal(inFilter("draft", "draft"), true);
   assert.equal(inFilter("pending_review", "draft"), false);
   assert.equal(inFilter("approved", "approved"), true);
   assert.equal(inFilter("superseded", "all"), true);
-  assert.equal(deliverablesSummary({ pending_review: 2, draft: 4, rejected: 0, approved: 1 }), "2 份等你复核签发，4 份草稿还没复核");
+  assert.equal(deliverablesSummary({ pending_review: 2, draft: 4, rejected: 0, approved: 1 }), "2 份等你签发，4 份草稿");
   assert.equal(deliverablesSummary({ pending_review: 0, draft: 0, rejected: 1, approved: 0 }), "1 份被退回待修改");
   assert.equal(deliverablesSummary({ pending_review: 0, draft: 0, rejected: 0, approved: 5 }), "都已签发，共 5 份");
   assert.match(deliverablesSummary({ pending_review: 0, draft: 0, rejected: 0, approved: 0 }), /还没有成果/);
@@ -73,11 +73,11 @@ test("成果：同族文件的共同前缀淡化、差异突出；名称不同�
 test("成果页接线：一个事项一张卡片、单行文件、第 N 版合并版本记录、计数为 0 不显示数字", () => {
   const page = src("pages/Deliverables.tsx");
   // 第 51 批：复核流程条即筛选器（每段写份数与含义）
-  assert.match(page, /className="dl-flow" role="tablist" aria-label="按复核流程筛选"/);
+  assert.match(page, /<FilterChips<Filter>\s+label="按签发进度筛选"/);
   // 第 67 批（V41 D）：一个视图最多一层带边框的容器——事项不再套卡片，是一行分组标题（容器只剩右侧预览）
   assert.doesNotMatch(page, /className="dl-card"/);
   assert.match(page, /className="dl-matter-head"/);
-  assert.match(page, /<span className="dl-flow-n">/);
+  assert.match(page, /n: rows === null \? null : counts\[s\.key\], tone: STAGE_TONE\[s\.key\]/);
   assert.match(page, /nameParts\(t\.files\.map/);
   const row = src("components/ArtifactRow.tsx");
   assert.match(row, /className="dl-ver" aria-expanded=\{open\}/);
@@ -85,7 +85,7 @@ test("成果页接线：一个事项一张卡片、单行文件、第 N 版合�
   assert.match(row, /import "\.\.\/styles-deliverables\.css";/);
 });
 
-test("数据去向：去向图 + 可展开的说明行（打印时全部展开）；客户授权设置在页底且不打印；口径逐条保留", () => {
+test("数据去向：去向图 + 可展开的说明行（打印时全部展开）；客户授权单独一页；口径逐条保留", () => {
   const page = src("pages/Connections.tsx");
   const vis = page.slice(page.indexOf("function VisibilityTab"), page.indexOf("function sampleParts"));
   assert.match(vis, /className="dfm-map"/);
@@ -96,7 +96,7 @@ test("数据去向：去向图 + 可展开的说明行（打印时全部展开�
   for (const phrase of ["案卷原件与全部成果", "代号与真实姓名的对照表", "只转发，不保存", "“不用于训练、不保留”的书面确认：待签署", "请求编号、模型、token 数、金额", "识别会遗漏", "客户可以拒绝", "不经中软的情形", "电脑账户", "未启用的功能", "按原文发送"]) {
     assert.ok(vis.includes(phrase), `口径保留：${phrase}`);
   }
-  assert.match(page, /className="dfm-authz no-print"/);
+  assert.match(page, /tab === "authorization" && <AuthorizationSettings \/>/);
 });
 
 test("全局搜索找材料：分组“材料”，点开交给事项页切到材料并筛出这份（只在内存里交接，5 秒内重挂载不丢）", async () => {
@@ -122,7 +122,7 @@ test("全局搜索找材料：分组“材料”，点开交给事项页切到�
 });
 
 test("品牌：首页小标与侧栏字标、安装包名称一致为“法律版”", () => {
-  assert.match(src("pages/Home.tsx"), /<span className="home-wordmark-tag">法律版<\/span>/);
+  assert.match(src("pages/Home.tsx"), /<HomeWordmark \/>/);
   // 第 55 批：侧栏与首页中央字标同一套写法——粗体字标 + 黑底小标“法律版”（第 51 批的两行签名写的是全称，与首页不是一套）
   assert.match(src("components/Brand.tsx"), /edition = "法律版"/);
   assert.match(src("components/Brand.tsx"), /<EditionTag text=\{edition\} \/>/);

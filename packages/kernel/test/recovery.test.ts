@@ -96,7 +96,7 @@ test("断电恢复：真实 legalRun 从最后检查点续跑到成功（不重�
   assert.equal(new Set(seqs).size, seqs.length, "事件 seq 无重复");
 });
 
-test("同内容复跑：s1_issue_table 内容 hash 去重，s1_opinion 因含请求 ID 生成新版本", { timeout: 120_000 }, async () => {
+test("同内容复跑：问题表与意见书都按内容去重；意见书里不再有每次请求的编号（V56）", { timeout: 120_000 }, async () => {
   const inv2 = (m: string, p?: any) => k2.invoke(m, p);
   const { matter } = await inv2("matters.create", { title: "去重测试", stance: "受让方", consent_status: "not_required", key_dates: { analysis_as_of: "2026-10-01" } });
   const doc = await importText(inv2, matter.matter_id, "协议.txt", DEMO_CONTRACT);
@@ -109,5 +109,5 @@ test("同内容复跑：s1_issue_table 内容 hash 去重，s1_opinion 因含请
   const issues = k2.db.all(`SELECT * FROM artifact_versions WHERE matter_id = ? AND kind = 's1_issue_table'`, [matter.matter_id]);
   assert.equal(issues.length, 1, "同内容问题表去重");
   const opinions = k2.db.all(`SELECT * FROM artifact_versions WHERE matter_id = ? AND kind = 's1_opinion'`, [matter.matter_id]);
-  assert.equal(opinions.length, 2, "意见书含每次请求 ID，内容不同各自成版");
+  assert.equal(opinions.length, 1, "意见书内容相同，不另起一版");
 });

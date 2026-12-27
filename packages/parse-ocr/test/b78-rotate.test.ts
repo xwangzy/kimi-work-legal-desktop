@@ -75,19 +75,49 @@ test("整份倒置的扫描件：上一页转 180° 才认清，下一页先按 
   const engine: OcrEngine = {
     recognize: async (x) => {
       calls++;
-      return x.data[0] === last && x.width === 5 ? { text: "审判长杨扬审判员马玉荣审判员孙艳二〇二二年四月二十五日书记员江菲", lines: [], meanScore: 0.93 } : { text: "齿骂学形国关近血过四经图粟驭共彭曰业工畏耿孔", lines: [], meanScore: 0.61 };
+      return x.data[0] === last && x.width === 5 ? { text: "审判长柯芸芸审判员祁云舟审判员陆星野二〇二四年三月九日书记员沈岚", lines: [], meanScore: 0.93 } : { text: "齿骂学形国关近血过四经图粟驭共彭曰业工畏耿孔", lines: [], meanScore: 0.61 };
     },
   };
-  assert.equal((await recognizeAnyOrientation(engine, b)).degrees, 0, "没有提示：0.61 的乱字照原口径当正常页");
+  assert.equal((await recognizeAnyOrientation(engine, b)).degrees, 180, "没有提示也转得过来（V57 重试门槛 0.8），只是要多认一次");
+  assert.equal(calls, 2);
   calls = 0;
   const r = await recognizeAnyOrientation(engine, b, 180);
   assert.equal(r.degrees, 180);
-  assert.match(r.result.text, /二〇二二年四月二十五日/);
+  assert.match(r.result.text, /二〇二四年三月九日/);
   assert.equal(calls, 1, "按提示一次认清，不再试别的方向");
   // 提示错了（这一页其实是正的）：照原流程认，原方向更好就用原方向
   calls = 0;
-  const upright: OcrEngine = { recognize: async (x) => { calls++; return x.data[0] === b.data[0] ? { text: "本件与原本核对无异书记员江菲二〇二二年四月二十五日", lines: [], meanScore: 0.95 } : { text: "乱", lines: [], meanScore: 0.3 }; } };
+  const upright: OcrEngine = { recognize: async (x) => { calls++; return x.data[0] === b.data[0] ? { text: "本件与原本核对无异书记员沈岚二〇二四年三月九日", lines: [], meanScore: 0.95 } : { text: "乱", lines: [], meanScore: 0.3 }; } };
   const u = await recognizeAnyOrientation(upright, b, 180);
   assert.equal(u.degrees, 0);
+  assert.equal(calls, 2);
+});
+
+test("横放的银行流水（V57）：侧着认数字多、置信度也不低，但框大多是竖长的 → 照样转正，先试侧向", async () => {
+  const seen: string[] = [];
+  const side = Array.from({ length: 8 }, () => ({ text: "00", score: 0.9, box: { x: 0, y: 0, width: 10, height: 60 } }));
+  const engine: OcrEngine = {
+    recognize: async (x) => {
+      seen.push(`${x.width}x${x.height}`);
+      return x.width > x.height ? { text: "日期摘要借方发生额贷方发生额余额货款运费电费工资往来款", lines: [], meanScore: 0.97, upright: 1 } : { text: "0000 0183 4-2-20 000 00 1000", lines: side, meanScore: 0.88, upright: 0.1 };
+    },
+  };
+  const r = await recognizeAnyOrientation(engine, bmp(5, 8));
+  assert.equal(r.degrees, 270);
+  assert.deepEqual(seen, ["5x8", "8x5"]);
+});
+
+test("横放、每行单独都认对了（V57 新抽样发现）：分数很高也要转正，否则行的先后是乱的；先往认得出的那个方向转", async () => {
+  let calls = 0;
+  const box = { x: 0, y: 0, width: 10, height: 60 };
+  const engine: OcrEngine = {
+    recognize: async (x) => {
+      calls++;
+      const text = "第三十九条公司下列对外担保行为须经股东大会审议通过";
+      return x.width > x.height ? { text, lines: [], meanScore: 0.96, upright: 1 } : { text, lines: Array.from({ length: 8 }, () => ({ text: "x", score: 0.97, box })), meanScore: 0.97, upright: 0 };
+    },
+  };
+  const r = await recognizeAnyOrientation(engine, bmp(5, 8));
+  assert.equal(r.degrees, 270);
   assert.equal(calls, 2);
 });

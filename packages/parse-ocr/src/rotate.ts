@@ -37,12 +37,17 @@ const strength = (r: OcrPageResult) => r.text.replace(/\s+/g, "").length * (r.me
 
 /**
  * 认出了不少字、平均置信度却低于这个数，也试旋转（第 78 批盲评 T3：终审判决 32 页扫描件里 29 页整页倒置，
- * 倒着认出的是一串乱字——字数够、置信度约 0.5，原先不重试，判决结果读不出来）。与质量判定的“低置信度”同一口径。
+ * 倒着认出的是一串乱字——字数够、置信度约 0.5，原先不重试，判决结果读不出来）。
+ * V57 由 0.6 提到 0.8：43 页真实扫描里，横放、倒置的 7 页平均在 0.60～0.75，放正的最低也有 0.89；
+ * 其中两页（判决书、工商档案）原先只认出二十来个字就放过了，转正后是 1,029 字和 376 字。
  */
-export const ROTATE_RETRY_SCORE_BELOW = 0.6;
+export const ROTATE_RETRY_SCORE_BELOW = 0.8;
 
 /** 转正后“已明显够好”：倒置页转正后置信度一般在 0.9 上下。 */
 const strongEnough = (r: OcrPageResult) => (r.meanScore || 0) >= 0.85 && r.text.replace(/\s+/g, "").length >= ROTATE_RETRY_BELOW;
+
+/** 大半的框是竖长的：整页横放。横放的银行流水数字多，侧着认置信度也不低，只看置信度会放过。 */
+const sideways = (r: OcrPageResult): boolean => (r.upright ?? 1) < 0.5 && r.lines.length >= 6;
 
 const TURNS = { 90: 1, 180: 2, 270: 3 } as const;
 
@@ -59,15 +64,21 @@ export async function recognizeAnyOrientation(engine: OcrEngine, bitmap: Bitmap4
     if (strongEnough(r)) return hinted;
   }
   const first = await engine.recognize(bitmap);
-  const firstOk = first.text.replace(/\s+/g, "").length >= ROTATE_RETRY_BELOW && (first.meanScore || 0) >= ROTATE_RETRY_SCORE_BELOW;
+  const firstOk = first.text.replace(/\s+/g, "").length >= ROTATE_RETRY_BELOW && (first.meanScore || 0) >= ROTATE_RETRY_SCORE_BELOW && !sideways(first);
   if (firstOk && (!hinted || strength(first) >= strength(hinted.result))) return { result: first, degrees: 0 };
   let best: { result: OcrPageResult; degrees: 0 | 90 | 180 | 270 } = { result: first, degrees: 0 };
   if (hinted && strength(hinted.result) > strength(best.result)) best = hinted;
-  for (const [turns, degrees] of [[2, 180], [1, 90], [3, 270]] as const) {
+  // 框大多是竖长的：整页横放，先试两个侧向；否则先试倒置。竖长的框是逆时针转正后单独认的，字都认对了就说明整页也该逆时针转
+  const side = sideways(first);
+  const order = side ? ((first.meanScore || 0) >= 0.85 ? ([[3, 270], [1, 90], [2, 180]] as const) : ([[1, 90], [3, 270], [2, 180]] as const)) : ([[2, 180], [1, 90], [3, 270]] as const);
+  for (const [turns, degrees] of order) {
     if (degrees === hint) continue;
     if (best.degrees !== 0 && strongEnough(best.result)) break;
     const r = await engine.recognize(rotateBitmap(bitmap, turns));
-    if (strength(r) > strength(best.result)) best = { result: r, degrees };
+    // 差一点点不算更好：几乎空白的页转不转都是那几个字。横放的页例外：字可能一个不差，行却是按横放的位置排的，先后全乱，
+    // 所以只要转过来不再是竖框、字也没少认，就用转过来的
+    const better = side && best.degrees === 0 && !sideways(r) ? strength(r) >= strength(first) * 0.9 : strength(r) > strength(best.result) * 1.05;
+    if (better) best = { result: r, degrees };
   }
   return best;
 }

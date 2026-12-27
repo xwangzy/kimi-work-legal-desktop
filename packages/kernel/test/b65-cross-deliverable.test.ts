@@ -7,8 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { AmountDoc } from "../src/services/amount-check.ts";
-import { checkCrossDeliverables, crossFindings, runCrossIssues } from "../src/services/cross-deliverable-check.ts";
-import { MACHINE_BASIS } from "../src/executor/amount-reconcile.ts";
+import { checkCrossDeliverables, runCrossIssues } from "../src/services/cross-deliverable-check.ts";
 
 const docx = (filename: string, paras: string[], heading = "答辩意见"): AmountDoc => ({
   filename,
@@ -212,15 +211,7 @@ test("X1：有标题行的表格（表头落在第一行格里）也认得出证
   assert.match(issues[0]!.problem, /证据2/);
 });
 
-test("接线：crossFindings 必须改 / 建议改分级、依据栏与金额勾稽同一写法；runCrossIssues 出错返回空", () => {
-  const issues = checkCrossDeliverables([R4_ANSWER, R4_CATALOG, R4_CHECKLIST, docx("其他.docx", ["（证据3：竞业限制协议）"])]);
-  const f = crossFindings(issues, 4);
-  assert.equal(f[0]!.no, 4);
-  assert.ok(f.every((x) => x.basis === MACHINE_BASIS && x.machine_key.length > 0));
-  assert.deepEqual(
-    f.map((x) => [x.must, x.level]),
-    issues.map((i) => [i.must, i.must ? "must" : "should"]),
-  );
+test("runCrossIssues 读库出错返回空", () => {
   const broken = { db: { all: () => { throw new Error("db closed"); } }, blobs: {} } as unknown as Parameters<typeof runCrossIssues>[0];
   assert.deepEqual(runCrossIssues(broken, "run_x", "mat_x"), []);
 });

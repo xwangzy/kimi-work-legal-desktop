@@ -129,10 +129,14 @@ test("律师确认过的依据正文没引到的合成一条提示；引到的�
   ];
   const r = checkOutlineBasis([d("答辩书.docx", "依据《中华人民共和国劳动合同法》第三十九条第（二）项解除。")], b);
   assert.equal(r.length, 1);
-  assert.match(r[0]!.problem, /劳动法》第二十五条（用于“上传代码违反劳动纪律/);
+  assert.match(r[0]!.problem, /“上传代码违反劳动纪律”用的《中华人民共和国劳动法》第二十五条/);
   assert.doesNotMatch(r[0]!.problem, /三十九/);
   assert.deepEqual(checkOutlineBasis([d("答辩书.docx", "依据劳动合同法第三十九条、《劳动法》第二十五条解除。")], b), []);
   assert.deepEqual(checkOutlineBasis([d("情况说明.docx", "申请人连续三日未到岗。")], b), []);
+  // 另一条路上的论点没有走，它的依据不该引；同一个论点的几条并在一起
+  const other = [{ claim: "如选择继续履行路径：请求继续履行劳动合同", law: "中华人民共和国劳动合同法", article: 45 }, { claim: "如律师选择追加以前年度年休假：按未休上限", law: "职工带薪年休假条例", article: 3 }];
+  assert.deepEqual(checkOutlineBasis([d("申请书.docx", "依据劳动合同法第三十九条、《劳动法》第二十五条。")], [...b, ...other]), []);
+  assert.match(checkOutlineBasis([d("申请书.docx", "依据《民法典》第五百零九条。")], [...b, { claim: "解除合法", law: "中华人民共和国劳动合同法", article: 43 }])[0]!.problem, /“解除合法”用的《中华人民共和国劳动合同法》第三十九条、《中华人民共和国劳动合同法》第四十三条/);
   assert.deepEqual(checkOutlineBasis([d("答辩书.docx", "依据《劳动合同法》第三十九条。")], [b[0]!, b[0]!]).length, 1);
 });
 
@@ -329,10 +333,10 @@ test("一次交回的意见有上限：复核人的必须改先留，系统判�
   assert.equal(findings.length, FINDINGS_MAX);
   assert.ok([1, 3].every((no) => findings.some((x) => x.no === no)));
   assert.ok(findings.some((x) => x.machine_key === "role|x"));
-  assert.equal(findings.length + dropped.length, 20);
+  assert.equal(findings.length + dropped.length, 4 + 8 + doc8.length);
   assert.ok(dropped.every((x) => !x.machine_key && !reviewer.filter((r) => r.must).includes(x as never)));
   const { reviewNote } = await import("../src/services/independent-review.ts");
-  assert.match(reviewNote("答辩状", findings, "", true, 0, dropped.map((x) => x.where)), /还有 5 条这次放不下/);
+  assert.match(reviewNote("答辩状", findings, "", true, 0, dropped.map((x) => x.where)), new RegExp(`还有 ${dropped.length} 条这次放不下`));
 });
 
 test("确认过的论点用到的约定，约定写明的后果没进正文要提示；写了、没用到、太短的文书不提示（真实任务 m25）", async () => {
@@ -384,9 +388,9 @@ test("规则登记表和代码对得上：每个规则编号都登记了，登�
   assert.deepEqual([...ids].filter((x) => !listed.has(x)), [], "代码里有、没登记");
   assert.deepEqual([...listed].filter((x) => !ids.has(x)), [], "登记了、代码里没有");
   // 由模型判断的不进上表，写在表后的说明里：同样要两头对得上
-  const orderSrc = readFileSync(new URL("../src/services/lawyer-order-check.ts", import.meta.url), "utf8");
-  const judged = new Set([...(src + orderSrc).matchAll(/const key = `([a-z][a-z-]+)\|/g)].map((m) => m[1]!));
-  const noted = new Set([...readFileSync(new URL("../src/services/cross-exam-check.rules.md", import.meta.url), "utf8").split("由模型判断的核对")[1]!.matchAll(/（`((?:ban|order)-[a-z-]+)`/g)].map((m) => m[1]!));
+  const more = ["lawyer-order-check.ts", "insider-clash-check.ts", "added-facts-check.ts", "added-check.ts"].map((f) => readFileSync(new URL(`../src/services/${f}`, import.meta.url), "utf8"));
+  const judged = new Set([...[src, more[0]].join("\n").matchAll(/const key = `([a-z][a-z-]+)\|/g), ...more.slice(1).join("\n").matchAll(/(?:key(?: =|:)|string =>) `([a-z][a-z-]+)\|/g)].map((m) => m[1]!));
+  const noted = new Set([...readFileSync(new URL("../src/services/cross-exam-check.rules.md", import.meta.url), "utf8").split("由模型判断的核对")[1]!.matchAll(/（`((?:ban|order|insider|added)-[a-z-]+)`/g)].map((m) => m[1]!));
   assert.deepEqual([...judged].filter((x) => !listed.has(x)).sort(), [...noted].sort(), "模型判断的核对项与说明对不上");
 });
 
@@ -521,22 +525,29 @@ test("先后写反：7月15日发的函，不能说是7月28日维修之后才�
   assert.deepEqual(checkAfterItself(doc("被告于2026年7月28日更换链条。原告于2026年9月17日委托检测，系在2026年7月28日修复之后委托。")), []);
 });
 
-test("合同审查意见书：标“可谈判”却放进必争、“可换”却没写退到哪一步，各报一条；对得上的不报", () => {
-  const doc = (group: string, items: [string, string[]][]): AmountDoc[] => [
+test("合同审查意见书：同一条意见在逐条意见、分级表、清单里级别不一样、可以让的没写让到哪一步，各报一条；对得上的不报", () => {
+  const doc = (group: string, items: [string, string[]][], list: [string, string][] = []): AmountDoc[] => [
     {
       filename: "审查意见书（致客户）.docx",
       kind: "docx",
       paragraphs: [["二、总体意见", group] as const, ...items.flatMap(([head, ts]) => ts.map((t) => [head, t] as const))].map(([head, text], i) => ({ where: `${head} 第 ${i + 1} 段`, text })),
     } as AmountDoc,
+    { filename: "问题清单-采购合同.xlsx", kind: "xlsx", rows: list.map((cells, i) => ({ where: `问题清单第 ${i + 1} 行`, columns: ["序号", "级别"], cells })) } as unknown as AmountDoc,
   ];
   const items: [string, string[]][] = [
-    ["问题1｜第2.1条｜建议修改｜一般", ["首选修改：列明清单。"]],
-    ["问题2｜第3.2条｜可谈判｜重大", ["首选修改：不自动续期。", "可退让：提前30日通知。"]],
-    ["问题3｜第4.1条｜必须修改｜重大", ["首选修改：设上限。"]],
+    ["问题1｜第2.1条｜尽量争", ["首选修改：列明清单。"]],
+    ["问题2｜第3.2条｜可以让", ["首选修改：不自动续期。", "可退让：提前30日通知。"]],
+    ["问题3｜第4.1条｜必须改", ["首选修改：设上限。"]],
+    ["问题4｜第5.1条｜可以让", ["首选修改：发票先开。", "接受现稿也行。"]],
   ];
-  const keys = (g: string) => checkReviewOpinion(doc(g, items), []).map((x) => x.key);
-  assert.deepEqual(keys("谈判分组如下：必争为问题2—3；可换为问题1；可让为问题9。"), ["review-tier|2", "review-trade|1"]);
-  assert.deepEqual(keys("谈判分组如下：必争为问题3；可换为问题2；可让为问题1。"), []);
-  assert.deepEqual(keys("本轮必争的是会员数据。"), [], "没有列问题号的不猜");
-  assert.ok(checkReviewOpinion(doc("必争为问题2", items), []).every((x) => x.judge));
+  const keys = (g: string, list?: [string, string][]) => checkReviewOpinion(doc(g, items, list), []).map((x) => x.key);
+  assert.deepEqual(keys("分级如下：必须改为问题3；尽量争为问题1；可以让为问题2、4。", [["1", "尽量争"], ["2", "可以让"], ["3", "必须改"]]), []);
+  assert.deepEqual(keys("分级如下：必须改的为问题2—3；尽量争为问题1。"), ["review-tier|2"]);
+  assert.deepEqual(keys("现稿不改不宜签的为问题1、3。"), ["review-tier|1"], "不改不宜签就是必须改，只有一个名单");
+  assert.deepEqual(keys("总体可签。", [["3", "可以让"]]), ["review-tier|3"], "清单和意见书对不上");
+  assert.deepEqual(keys("分级如下：可以让为问题1。"), ["review-tier|1", "review-trade|1"]);
+  assert.deepEqual(keys("本轮必须改的是会员数据。"), [], "没有列问题号的不猜");
+  assert.ok(checkReviewOpinion(doc("必须改为问题2", items), []).every((x) => x.judge));
+  // 旧成果里的说法照认
+  assert.deepEqual(checkReviewOpinion(doc("必争为问题2。", [["问题2｜第3.2条｜可谈判｜重大", ["可退让：提前30日通知。"]]]), []).map((x) => x.key), ["review-tier|2"]);
 });

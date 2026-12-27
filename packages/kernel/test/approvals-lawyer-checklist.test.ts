@@ -30,8 +30,8 @@ test("你来核对：勾上的条目原文签进签发记录；越界、重复�
   const h = c.lawyer_checklist.sha256;
   assert.match(h, /^[0-9a-f]{64}$/);
   // 清单在复核页打开后变了（复核 Q3-06）：带回的 sha256 对不上即拒签
-  await assert.rejects(inv("review.approve", { ...base, checklist: { lawyer_checked: [0], lawyer_checklist_sha256: "0".repeat(64) } }), /清单在你打开复核页后变了/);
-  await assert.rejects(inv("review.approve", { ...base, checklist: { lawyer_checked: [0] } }), /清单在你打开复核页后变了/);
+  await assert.rejects(inv("review.approve", { ...base, checklist: { lawyer_checked: [0], lawyer_checklist_sha256: "0".repeat(64) } }), /清单在你打开签发页后变了/);
+  await assert.rejects(inv("review.approve", { ...base, checklist: { lawyer_checked: [0] } }), /清单在你打开签发页后变了/);
   await assert.rejects(inv("review.approve", { ...base, checklist: { lawyer_checked: [items.length], lawyer_checklist_sha256: h } }), /对不上/);
   await assert.rejects(inv("review.approve", { ...base, checklist: { lawyer_checked: [0, 0], lawyer_checklist_sha256: h } }), /对不上/);
   await assert.rejects(inv("review.approve", { ...base, checklist: { lawyer_checked: ["0"], lawyer_checklist_sha256: h } }), /对不上/);

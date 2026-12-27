@@ -91,7 +91,7 @@ test("追加日志：逐条追加、整体读出、残尾识别后可截断续�
 });
 
 test("追加日志中段损坏：报 corrupt，不当残尾截断（复核 B3-A17）", () => {
-  const c = new ZoneCodec("engine_journal", new Map([[1, deriveZoneKey(ws, "engine_journal")]]), 1);
+  const c = new ZoneCodec("engine_fs", new Map([[1, deriveZoneKey(ws, "engine_fs")]]), 1);
   let disk = c.newLog();
   for (let i = 0; i < 5; i++) disk = Buffer.concat([disk, c.record(disk.subarray(0, HEADER_BYTES), i, Buffer.from(`第${i}条\n`))]);
   // 改第 2 条记录密文中的一个字节（长度完整、认证失败、其后还有 3 条）
@@ -113,10 +113,10 @@ test("追加日志中段损坏：报 corrupt，不当残尾截断（复核 B3-A1
 });
 
 test("密钥环：按用途给编解码器；清零后不可用", () => {
-  const w = { gen_current: 1, keys: { "1": Object.fromEntries((["work", "materials", "engine_fs", "engine_journal"] as const).map((p) => [p, deriveZoneKey(ws, p).toString("base64")])) } };
+  const w = { gen_current: 1, keys: { "1": Object.fromEntries((["work", "materials", "engine_fs"] as const).map((p) => [p, deriveZoneKey(ws, p).toString("base64")])) } };
   const ring = MatterKeyRing.fromWire(w);
-  const disk = ring.zone("engine_journal").seal(Buffer.from("事件"));
-  assert.equal(ring.zone("engine_journal").open(disk).toString(), "事件");
+  const disk = ring.zone("engine_fs").seal(Buffer.from("事件"));
+  assert.equal(ring.zone("engine_fs").open(disk).toString(), "事件");
   ring.wipe();
   assert.throws(() => ring.zone("work"), AtRestError);
 });

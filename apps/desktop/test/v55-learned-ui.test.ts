@@ -72,8 +72,8 @@ test("我的方法：以内置卡为底换上自己的名称与步骤；从头�
   assert.equal(own.skill, undefined);
   assert.equal(buildGoal(own, { task: "写一份代理意见" }, ""), "写一份代理意见");
   const mine: any = { item_id: "m1", status: "active", body, base_title: "起草答辩状" };
-  assert.match(methodFor({ mine: [mine], shared: [] }, "m1")!.from, /^你自己的方法，以内置方法〈起草答辩状〉为底/);
-  assert.match(methodFor({ mine: [], shared: [{ ...mine, library: { scope: "firm", name: "诉讼规范" } }] }, "m1")!.from, /^来自本所知识库〈诉讼规范〉的方法/);
+  assert.match(methodFor({ mine: [mine], shared: [] }, "m1")!.from, /^你自己的技能，以内置技能〈起草答辩状〉为底/);
+  assert.match(methodFor({ mine: [], shared: [{ ...mine, library: { scope: "firm", name: "诉讼规范" } }] }, "m1")!.from, /^来自本所知识库〈诉讼规范〉的技能/);
   assert.equal(methodFor({ mine: [{ ...mine, status: "paused" }], shared: [] }, "m1"), null);
   assert.equal(methodIdOf(methodStart("wi_1").replace("/start/", "")), "wi_1");
   assert.equal(methodIdOf("defense"), null);
@@ -110,10 +110,10 @@ test("知识库：个人判断、某地做法不能设必须、不能进本所�
   assert.deepEqual([versionState(e, old).text, versionState(e, cur).text], ["以前用过", "正在用"]);
 });
 
-test("地址：方法的来源、某一条、某个知识库各有地址；侧栏只有“方法”一个入口", () => {
+test("地址：方法的来源、某一条、某个知识库各有地址；侧栏技能、知识库各一个入口", () => {
   const app = src("App.tsx");
   for (const x of ['case "learned":', 'case "library":', "source: a", "<LearnedPage", "<LibraryPage"]) assert.ok(app.includes(x), x);
-  assert.match(src("components/Sidebar.tsx"), /key: "methods", label: "方法",/);
+  assert.match(src("components/Sidebar.tsx"), /key: "methods", label: "技能",/);
 });
 
 const FILES = ["pages/Learned.tsx", "pages/Library.tsx", "components/LearnedEditors.tsx", "components/LearnedForRun.tsx", "components/LearnedUsed.tsx", "components/MethodShelf.tsx", "components/RunKeep.tsx", "components/LearnedFromMatter.tsx", "components/PaceLine.tsx", "components/KnowledgeTabs.tsx", "lib/learned-page.ts"];
@@ -137,7 +137,7 @@ test("走查修正钉住：只有本案指示时不说“用不了”；从头�
   const src = (f: string): string => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
   assert.match(src("components/LearnedForRun.tsx"), /r\.blocked\.length > 0 \? "有写法或要点这次用不了" : ""/);
   assert.match(src("components/ScenarioStart.tsx"), /const free = !!method && card\.id\.startsWith\("my-"\)/);
-  assert.match(src("components/ScenarioStart.tsx"), /matter && !free && lineMismatchText/);
+  assert.match(src("components/ScenarioStart.tsx"), /matter && !free && !readerRow && lineMismatchText/);
   assert.match(src("pages/Library.tsx"), /foot="加进来的人先是“可提交”/);
   assert.match(src("components/LearnedUsed.tsx"), /v\.method\.own \? "你的" : "知识库里的"/);
 });

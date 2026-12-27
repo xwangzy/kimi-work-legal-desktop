@@ -277,7 +277,7 @@ export function mapParagraph(pXml: string, pStart: number, index: number): Parag
     }
   }
   const visible = segments.filter((s) => !s.deleted && !s.fresh).map((s) => s.text).join("");
-  return { index, xmlStart: pStart, xmlEnd: pStart + pXml.length, text: visible, segments };
+  return { index, xmlStart: pStart, xmlEnd: pStart + pXml.length, text: sameSpaces(visible), segments };
 }
 
 /** 原件里留痕的一处修订（第 76 批）：同一段里相邻的删除与插入合成一处。 */

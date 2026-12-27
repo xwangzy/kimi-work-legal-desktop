@@ -70,15 +70,15 @@ test("结论信号：核对不过 / 法规库未收录是红；只说最要紧�
   assert.equal(v.tone, "risk");
   assert.equal(v.label, "依据有问题");
   assert.equal(v.issue, "《某地方条例》第 3 条法规库未收录");
-  assert.equal(v.more, "另有 2 个要件缺证据、2 条待确认事实", "f1 在论点与要件里各挂一次，只算一条");
+  assert.equal(v.more, "另有 2 个要件没对上证据、2 条待确认事实", "f1 在论点与要件里各挂一次，只算一条");
   assert.deepEqual([v.basis, v.elements, v.missing, v.basisRisk, v.pendingFacts], [2, 4, 2, 1, 2]);
 });
 
-test("结论信号：去掉有问题的依据后降为橙，写出第一个缺证据的要件名；类推单独是橙", () => {
+test("结论信号：去掉有问题的依据后降为橙，写出第一个没对上证据的要件名；类推单独是橙", () => {
   const v = argVerdict(a1, { ...emptyDraft(), dropBasis: { a1: [1] } }, liveFactState(outline));
   assert.equal(v.tone, "warn");
   assert.equal(v.label, "有疑点");
-  assert.equal(v.issue, "2 个要件缺证据，如「存在有效合同」");
+  assert.equal(v.issue, "2 个要件没对上证据，如「存在有效合同」");
   assert.equal(v.more, "另有 2 条待确认事实");
   const w = argVerdict(a2, emptyDraft(), liveFactState(outline));
   assert.equal(w.tone, "warn");
@@ -94,15 +94,15 @@ test("结论信号：条文都核过、要件都有已确认的事实才是绿",
   assert.deepEqual([v.tone, v.label, v.issue, v.more], ["ok", "依据已核", "条文已核，要件都有事实", null], "要件里的 f1 是提交时的快照（未确认），以论点上的现状（已确认）为准");
 });
 
-test("事实依据：同一事实在一条论点里只列一次并编号；要件行按编号引用；缺证据、待你确认、无争议分开写", () => {
+test("事实依据：同一事实在一条论点里只列一次并编号；要件行按编号引用；没对上证据、待你确认、无争议分开写", () => {
   const live = liveFactState(outline);
   const facts = argFacts(a1, emptyDraft(), live);
   assert.deepEqual(facts.map((f) => [f.n, f.fact_id]), [[1, "f1"], [2, "f2"]]);
   const els = a1.basis[0]!.elements!;
-  assert.deepEqual(elementEvidence(els[0]!, facts, live), { tone: "warn", text: "缺证据", refs: [] });
+  assert.deepEqual(elementEvidence(els[0]!, facts, live), { tone: "warn", text: "没对上证据", refs: [] });
   assert.deepEqual(elementEvidence(els[2]!, facts, live), { tone: "warn", text: "待你确认", refs: [2] });
   assert.deepEqual(elementEvidence(els[3]!, facts, live), { tone: "warn", text: "待你确认", refs: [1] });
-  assert.equal(elementEvidence({ element: "x", status: "fact", facts: [] }, facts, live).text, "缺证据（标了有事实，但没挂上）");
+  assert.equal(elementEvidence({ element: "x", status: "fact", facts: [] }, facts, live).text, "没对上证据（标了有事实，但没挂上）");
   assert.equal(elementEvidence({ element: "x", status: "opponent_burden", facts: [] }, facts, live).tone, "gray");
   // 律师在别处确认了 f1：论点上的事实被内核刷新，要件里的快照没刷新——卡上按现状显示“已确认”
   const after: OutlineView = { ...outline, items: [{ ...a1, facts: [{ fact_id: "f1", statement: "双方签订合同", confirmed: true }] }, a2] };
@@ -116,7 +116,7 @@ test("卡顶汇总与底部同一口径：事实数 = 底部可一并确认的�
   assert.deepEqual(ov.map((o) => [o.key, o.text, o.args]), [
     ["risk", "1 条依据有问题", ["a1"]],
     ["basis", "1 条依据需核对", ["a2"]],
-    ["missing", "1 条论点有要件缺证据", ["a1"]],
+    ["missing", "1 条论点有要件没对上证据", ["a1"]],
     ["facts", "共 1 条事实待你确认（论点之间共用的只算一次）", []],
   ]);
   assert.equal(unconfirmedFactsOf(outline, emptyDraft()).length, 1, "f2 只挂在要件里、没有挂在论点上，内核 confirm_facts 不会确认它，底部也不计");
@@ -149,7 +149,8 @@ test("卡片结构：三选一、规则收进弹出说明、核对声明缺省�
   const card = src("components/OutlineConfirm.tsx");
   assert.match(card, /const \[withFacts, setWithFacts\] = useState\(false\)/, "“我已对照材料核过”是律师本人的声明，缺省不勾");
   assert.match(card, /同时确认这 \{pendingFacts\.length\} 条事实（我已对照材料核过）/, "评测驱动按“同时确认”找这个复选框（eval/driver.js、e2e ui.mjs）");
-  assert.match(card, /确认并开始起草（\{kept\} 条论点/, "评测驱动按这个按钮前缀点");
+  assert.match(card, /确认并开始起草（\$\{kept\} 条论点/, "评测驱动按这个按钮前缀点");
+  assert.match(card, /more > 0 \? `确认论点（\$\{kept\} 条），再答下面 \$\{more\} 个问题`/, "同一批还有别的问题没答时，点了不会开始起草，按钮照实写");
   assert.match(card, /role="radiogroup"/);
   assert.match(card, /\{ v: "keep", label: "采用"[\s\S]*\{ v: "edit", label: "改写"[\s\S]*\{ v: "drop", label: "不用"/);
   assert.match(card, /function RulesTip\(\)[\s\S]*签发时须写明不确认的理由/);
@@ -158,7 +159,7 @@ test("卡片结构：三选一、规则收进弹出说明、核对声明缺省�
   const css = src("styles-outline.css").replace(/\/\*[\s\S]*?\*\//g, "");
   const rule = /\.card-confirm\.oc \{([^}]*)\}/.exec(css)?.[1] ?? "";
   assert.doesNotMatch(rule, /overflow:\s*hidden/, "overflow:hidden 会让底部操作区的 sticky 失效（第 66 批主按钮不在首屏的根因）");
-  assert.match(css, /\.oc-foot \{ position: sticky; bottom: calc\(-1 \* var\(--sp-6\)\);/);
+  assert.match(css, /\.oc-foot \{ position: sticky; bottom: 0;/);
 });
 
 test("提问卡里的论点确认题（与别的题同卡）：收成一行状态，卡头只数其余的题；作答内容照旧（确认后自动选上“已确认”）", () => {
@@ -188,8 +189,6 @@ test("第二轮：各行写明与其他论点共用几条，卡顶 = 底部 = �
   const css = src("styles-outline.css");
   assert.match(css, /\.oc-seg-btn\[aria-checked="true"\] \{[^}]*border-color: var\(--border-strong\);[^}]*font-weight: var\(--fw-strong\);/); // 第 72 批：字重改令牌（D-300 第 3 条，样式门禁禁字面字重）
   assert.match(css, /\.oc-dropped \.oc-claim-text \{ color: var\(--text-label\); text-decoration: line-through;/, "“不用”整行变浅并划掉（不用 opacity：门禁只给禁用态）");
-  assert.match(css, /\.card-question\.has-outline-lock \.q-option\.on[^{]*\{ border: 1px solid var\(--text-primary\);/);
-  assert.match(css, /\.card-question\.has-outline-lock \.cc-actions \{ flex-direction: row-reverse;/);
 });
 
 test("第三轮：折叠行就能看到风险条数；先不起草在按钮区、作答形状不变；提示与卡头单复数一致；操作栏贴底时读作页面操作栏", () => {

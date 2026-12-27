@@ -1,0 +1,57 @@
+ZP-29 查询库由宿主注入
+
+diff --git a/packages/agent-core-v2/src/app/composition/modules/storage.ts b/packages/agent-core-v2/src/app/composition/modules/storage.ts
+index 804c6dea38b2ce81078d6e228c52bff410691608..b16503faca0865e4ef62defc9f0b7e719bd6f827 100644
+--- a/packages/agent-core-v2/src/app/composition/modules/storage.ts
++++ b/packages/agent-core-v2/src/app/composition/modules/storage.ts
+@@ -9,11 +9,9 @@ import { JsonAtomicDocumentStore, TomlAtomicDocumentStore } from '#/persistence/
+ import { BlobStoreService } from '#/persistence/backends/node-fs/blobStoreService';
+ import { FileStorageService } from '#/persistence/backends/node-fs/fileStorageService';
+ import { InMemorySessionLockService } from '#/persistence/backends/memory/sessionLockService';
+-import { SqliteQueryStore } from '#/persistence/backends/sqlite/sqliteQueryStore';
+ import { IAppendLogStore } from '#/persistence/interface/appendLogStore';
+ import { IAtomicDocumentStore, IAtomicTomlDocumentStore } from '#/persistence/interface/atomicDocumentStore';
+ import { IBlobStore } from '#/persistence/interface/blobStore';
+-import { IQueryStore } from '#/persistence/interface/queryStore';
+ import { ISessionLockService } from '#/persistence/interface/sessionLock';
+ import { IFileSystemStorageService } from '#/persistence/interface/storage';
+ 
+@@ -38,7 +36,6 @@ export function storageModule(options: StorageModuleOptions): CompositionModule
+       add(IAtomicDocumentStore, JsonAtomicDocumentStore, ScopeActivation.OnScopeCreated, 'storage');
+       add(IAtomicTomlDocumentStore, TomlAtomicDocumentStore, ScopeActivation.OnScopeCreated, 'storage');
+       add(IBlobStore, BlobStoreService, ScopeActivation.OnScopeCreated, 'blobStore');
+-      add(IQueryStore, SqliteQueryStore, ScopeActivation.OnScopeCreated, 'storage');
+     },
+   };
+ }
+diff --git a/packages/agent-core-v2/src/index.ts b/packages/agent-core-v2/src/index.ts
+index 85a874d4a7569720d0cfabb6066104a84b140ac1..94ebcdf5a7c7223802a88ad630289d91d490e8ce 100644
+--- a/packages/agent-core-v2/src/index.ts
++++ b/packages/agent-core-v2/src/index.ts
+@@ -544,7 +544,6 @@ export * from '#/app/watch/configSection';
+ import '#/app/watch/configSection';
+ export * from '#/app/update/configSection';
+ import '#/app/update/configSection';
+-export * from '#/persistence/backends/sqlite/sqliteQueryStore';
+ export * from '#/persistence/backends/memory/inMemoryStorageService';
+ export * from '#/persistence/backends/memory/sessionLockService';
+ export * from '#/features/web/tools/web-search/web-search';
+diff --git a/packages/kap-server/src/start.ts b/packages/kap-server/src/start.ts
+index 4a234802c3a34d460b13f9a77ef3a4510cd3c85f..cbf3f53caa1583bf0f4a80a3886b31e924c8980f 100644
+--- a/packages/kap-server/src/start.ts
++++ b/packages/kap-server/src/start.ts
+@@ -1,6 +1,5 @@
+ import {
+   bootstrap,
+-  drainQueryStoreDisposals,
+   drainSessionMetadataWrites,
+   drainSessionIndexMirror,
+   drainLogCloses,
+@@ -34,6 +33,7 @@ import {
+   type ScopeSeed,
+   type ClientKind,
+ } from '@moonshot-ai/agent-core-v2';
++import { drainQueryStoreDisposals } from '@moonshot-ai/agent-core-v2/persistence/backends/sqlite/sqliteQueryStore';
+ import {
+   createKimiDefaultHeaders,
+   KIMI_CODE_PROVIDER_NAME,

@@ -16,13 +16,15 @@
  * - **内核自己发起的请求**（V16 第 41 批）：独立复核请求整段只替换已知名单（令牌里带 `model:known_only`，只有内核签得出）；
  *   交回修改那一轮的提示由内核担保、逐字出现的那一段只替换已知名单（见 `ChatPayloadOptions`）；
  * - 工作区本已是令牌形态，确定性令牌化幂等：同一值得到同一代号，跨轮稳定、前缀缓存不破；
+ * - **同一次请求里前后一致**（V57，架构评审第二轮 G4）：名字常常到后面的材料才认得出（“被告：某某，男”），前面几处已经按原样处理过了。
+ *   这一趟新认出了人名、号码的，对同一份请求再换一遍——不留到下一次请求才换，否则这一次原名照样发了出去，下一次又因前文变了而断开缓存；
  * - 工具调用参数（JSON 字符串）先解析再逐值令牌化（`\uXXXX` 转义写法同样识别），只在确有替换时重新序列化；
  * - **响应流不还原**（不在本模块）：引擎收到的永远是令牌形态；
  * - 内容块类型白名单：文本类令牌化；图像、视频、音频、文件、文档类列为非文本载荷（默认改走本机 OCR；直送须批准、L3 禁止）；
  *   **未知类型**同样列为非文本载荷（`unknown:<类型>`）——失败关闭，由闸门拒绝。
  */
 import { createHash } from "node:crypto";
-import { suspectedNames, TOKEN_RE, tokenCategory, type MatterTokenizer, type TokenCategory } from "@zr-legal/tokenizer";
+import { doubtfulNames, suspectedNames, TOKEN_RE, tokenCategory, type MatterTokenizer, type TokenCategory } from "@zr-legal/tokenizer";
 import { READBACK_MODEL_FIELDS, readbackToolOf, tokenizeByField, type ModelFieldRule } from "./readback-fields.ts";
 
 export interface ChatPayloadReport {
@@ -105,7 +107,21 @@ export interface ChatPayloadOptions {
 /** 内核担保的文字太短时不按段处理（避免短串到处命中）。 */
 const MIN_VOUCHED_CHARS = 20;
 
+/** 新认出的名字又带出别的名字的，最多再换这么多遍（第二遍几乎总是够）。 */
+const MORE_PASSES = 2;
+
 export function processChatPayload(input: unknown, tokenizer: MatterTokenizer, opts: ChatPayloadOptions = {}): ChatPayloadReport {
+  let known = tokenizer.table().length;
+  let report = processOnce(input, tokenizer, opts);
+  for (let i = 0; i < MORE_PASSES && tokenizer.table().length > known; i++) {
+    known = tokenizer.table().length;
+    // 从原请求重做，和下一次请求发这段历史时得到的结果一字不差；计数也以最后这一遍为准
+    report = processOnce(input, tokenizer, opts);
+  }
+  return report;
+}
+
+function processOnce(input: unknown, tokenizer: MatterTokenizer, opts: ChatPayloadOptions): ChatPayloadReport {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("请求体不是对象");
   const report: ChatPayloadReport = { body: {}, textChars: 0, segments: 0, replaced: 0, counts: {}, present: {}, media: [], suspects: { high: 0, medium: 0 }, suspectValues: [] };
   const seen = new Map<string, "high" | "medium">();
@@ -113,6 +129,8 @@ export function processChatPayload(input: unknown, tokenizer: MatterTokenizer, o
   const vouched = [...new Set((opts.knownOnlyTexts ?? []).filter((t) => typeof t === "string" && t.length >= MIN_VOUCHED_CHARS))].sort((a, b) => b.length - a.length);
   /** 正在处理模型写的 assistant 消息（D-157）：其中的字符串只替换已知名单。 */
   let modelAuthored = false;
+  /** 正在处理软件自己的工作说明（system 消息）。 */
+  let software = false;
   /** 正在处理读回工具的结果（D-157 第二步）：文字按 JSON 解析、按字段选档。 */
   let readbackRule: ModelFieldRule | null = null;
   /** 一段文字：照常识别的文字里逐字出现内核担保过的一段时，拆开处理——担保的一段只换已知名单，前后照常识别。 */
@@ -135,9 +153,10 @@ export function processChatPayload(input: unknown, tokenizer: MatterTokenizer, o
     TOKEN_RE.lastIndex = 0;
     for (const m of r.text.matchAll(TOKEN_RE)) {
       const c = tokenCategory(m[0]);
-      if (c) report.present[c] = (report.present[c] ?? 0) + 1;
+      // 软件自己的工作说明里会举一两个代号作例子，不是谁的名字：不算进“换成代号几处”
+      if (c && (!software || tokenizer.knows(m[0]))) report.present[c] = (report.present[c] ?? 0) + 1;
     }
-    for (const x of suspectedNames(r.text)) {
+    for (const x of software ? suspectedNames(r.text) : doubtfulNames(r.text)) {
       const had = seen.get(x.value);
       if (had === "high" || had === x.confidence) continue;
       if (had === "medium") report.suspects.medium -= 1;
@@ -266,6 +285,7 @@ export function processChatPayload(input: unknown, tokenizer: MatterTokenizer, o
     if (!m || typeof m !== "object" || Array.isArray(m)) return deep(m);
     const mo = m as Record<string, unknown>;
     // 模型写的：assistant 角色，且不是本机写入的预填（partial / prefix 标记，或位于末尾——Anthropic 形态的预填）
+    software = mo.role === "system";
     modelAuthored = mo.role === "assistant" && mo.partial !== true && mo.prefix !== true && index < count - 1;
     readbackRule = mo.role === "tool" && typeof mo.tool_call_id === "string" ? (readbackCalls.get(mo.tool_call_id) ?? null) : null;
     try {
@@ -279,6 +299,7 @@ export function processChatPayload(input: unknown, tokenizer: MatterTokenizer, o
       }
       return out;
     } finally {
+      software = false;
       modelAuthored = false;
       readbackRule = null;
     }

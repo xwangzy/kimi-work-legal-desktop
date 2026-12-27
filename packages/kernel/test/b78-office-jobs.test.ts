@@ -264,3 +264,16 @@ test("闸门授权（authorizeOffice）：只认办公令牌、本人本所的�
   revoked.jtis.add("of_1");
   assert.equal((authorize({ token: tok(), matterId: v.job_id, purpose: "office" }) as any).reason, "token_revoked");
 });
+
+test("V56 D-495：办公任务做着的时候带步骤和次数；上一轮的进度不算到这一轮", async () => {
+  const { gate, jobs } = setup();
+  const v = await jobs.start({ mode: "research", prompt: "梳理数据出境安全评估的公开规定" }, T.tid, T.uid);
+  await idle();
+  const p = { step: "web", counts: { web: 4, pages: 6 }, updated_at: "2026-12-18T02:00:00Z" };
+  gate.reply.poll = { status: 200, json: { status: "running", turn: 1, progress: p } };
+  await jobs.tick();
+  assert.equal(jobs.get(v.job_id, T.tid, T.uid)!.progress!.text, "正在联网查资料（联网搜索 4 次、打开网页 6 个）");
+  gate.reply.poll = { status: 200, json: { status: "failed", turn: 1, error: { code: "x", message: "y" } } };
+  await jobs.tick();
+  assert.equal(jobs.get(v.job_id, T.tid, T.uid)!.progress, null);
+});

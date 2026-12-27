@@ -13,8 +13,35 @@ export interface DataWhereView {
   bullet_kinds?: string[];
 }
 
-export function SendPoints({ dataWhere, children }: { dataWhere: DataWhereView | undefined; children?: ReactNode }) {
+/** 本次打开应用以来，每个事项里已经点过“开始”的那一份说明；一字不差的下一次收成一行（重新打开应用、内容有变都整段再出）。 */
+const confirmed = new Map<string, string>();
+const wordsOf = (d: DataWhereView | undefined): string => (d?.bullets?.length ? JSON.stringify([d.bullets, d.preview ?? ""]) : "");
+export const markSendSeen = (matterId: string, d: DataWhereView | undefined): void => void (wordsOf(d) && confirmed.set(matterId, wordsOf(d)));
+export const sendSeen = (matterId: string, d: DataWhereView | undefined): boolean => !!wordsOf(d) && confirmed.get(matterId) === wordsOf(d);
+
+/** 发出去的内容里还有几处像姓名、没换成代号的。 */
+export const namesLeft = (d: { send_summary?: { suspects: { unreviewed: number } } | null | undefined } | undefined | null): number => d?.send_summary?.suspects.unreviewed ?? 0;
+/** 点一下就开始的那几条路：没有像姓名的，或者同一份说明先前确认过，才直接发（隐私第十三轮 S1）。 */
+export const namesClear = (matterId: string, d: (DataWhereView & { send_summary?: { suspects: { unreviewed: number } } | null | undefined }) | undefined): boolean => namesLeft(d) === 0 || sendSeen(matterId, d);
+
+export function SendPoints({ dataWhere, children, seen }: { dataWhere: DataWhereView | undefined; children?: ReactNode; /** 和这个事项上一次确认时一字不差 */ seen?: boolean }) {
   const bullets = dataWhere?.bullets ?? [];
+  if (seen)
+    return (
+      <section className="sheet-privacy" aria-label="发送什么、发给谁">
+        <details className="sheet-detail">
+          <summary>发送什么、发给谁：和你上一次确认的一样</summary>
+          <ul className="sheet-points">
+            {bullets.map((b, i) => (
+              <li key={i} data-kind={dataWhere?.bullet_kinds?.[i] ?? undefined}>
+                {sendPointShort(b)}
+              </li>
+            ))}
+          </ul>
+        </details>
+        {children}
+      </section>
+    );
   return (
     <section className="sheet-privacy" aria-label="发送什么、发给谁">
       <div className="sheet-privacy-title">发送什么、发给谁</div>

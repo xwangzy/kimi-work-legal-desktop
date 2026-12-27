@@ -132,7 +132,7 @@ test("任务失败文案：429、5xx、兜底不再拼原始错误；网关 401 
   const down = agentFailureText(null, "502 模型通道不可达（已排队或稍后重试）");
   assert.match(down, /^AI 服务暂时连不上，任务没有完成/);
   assert.doesNotMatch(down, /502|通道/);
-  assert.equal(agentFailureText("host_reported_failure", null), "任务没有完成；可以点“重新运行”。仍不行请在 设置 → 备份与安全 导出诊断信息交给客服");
+  assert.equal(agentFailureText("host_reported_failure", null), "任务没有完成；可以点“重新运行”。仍不行请在 设置 → 帮助与诊断 导出诊断信息交给客服");
   // V55：上游对所选型号一律回 400——说清换模型，不只说“没有完成”
   assert.match(agentFailureText("host_reported_failure", "400 模型服务返回 400 [kwl:upstream_400]"), /^AI 服务没有接受这次请求.*请换一个模型重新发起/);
   assert.match(agentFailureText(null, "400 没有路由 [kwl:model_not_routed]"), /请换一个模型重新发起/);

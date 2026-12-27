@@ -5,16 +5,18 @@
 import { nav } from "../App.tsx";
 import { clipTitle } from "../lib/labels.ts";
 
-export function Breadcrumb({ items }: { items: { label: string; href?: string }[] }) {
+export function Breadcrumb({ items, heading = false }: { items: { label: string; href?: string }[]; /** 末级就是这一页的标题（窗口顶栏里一行写完，不另起大标题） */ heading?: boolean }) {
   return (
     <nav className="breadcrumb" aria-label="位置">
       {items.map((it, i) => (
         <span key={i} className="crumb">
-          {i > 0 && <span className="crumb-sep" aria-hidden="true">›</span>}
+          {i > 0 && <span className="crumb-sep" aria-hidden="true">/</span>}
           {it.href && i < items.length - 1 ? (
             <button className="btn-link" title={it.label} onClick={() => nav(it.href!)}>
               {clipTitle(it.label, 20)}
             </button>
+          ) : heading && i === items.length - 1 ? (
+            <h1 className="crumb-title" title={it.label}>{it.label}</h1>
           ) : (
             <span title={it.label} aria-current={i === items.length - 1 ? "page" : undefined}>
               {clipTitle(it.label, 20)}

@@ -1,5 +1,5 @@
 /**
- * 内核解析/OCR 集成（方案 §8.1/§4.5，mock OCR 引擎）：
+ * 内核解析/OCR 集成（方案 §8.1/§4.5，识别结果固定的解析进程）：
  * PDF 解禁（文本层+页码映射 \f → 锚点 file_page）、扫描页隔离进程解析、页质量落库与 S2 报告接入、
  * materials.reparse 生成新解析版本、原件 hash 不变、图片内容零外发、互斥锁串行证据。
  */
@@ -7,14 +7,16 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { testingPdf } from "@zr-legal/parse-ocr";
+import { fileURLToPath } from "node:url";
+import * as testingPdf from "../../parse-ocr/test/support/testing-pdf.ts";
+import { garbledDocuments } from "../src/services/garbled-text.ts";
 import { AsyncMutex } from "../src/mutex.ts";
 import { makeKernel, runScenario, importText, type TestKernel } from "./helpers.ts";
 
 let tk: TestKernel;
 
 before(async () => {
-  tk = await makeKernel({ ZR_PARSE_OCR_MOCK: "1" }, "ocr-firm");
+  tk = await makeKernel({ KWL_PARSE_WORKER_ENTRY: fileURLToPath(new URL("../../parse-ocr/test/support/fixed-ocr-worker.ts", import.meta.url)) }, "ocr-firm");
 });
 
 after(async () => {
@@ -57,7 +59,7 @@ test("扫描页：隔离进程解析 + 页质量落库 + S2 报告 + 零图片�
   const doc = await inv("materials.import", { matter_id: matter.matter_id, filename: "扫描件.pdf", data_base64: scannedPdf.toString("base64"), mime: "application/pdf" });
   assert.ok(doc.quality_flags.some((f: string) => f.startsWith("scanned_pages:")), JSON.stringify(doc.quality_flags));
 
-  // 页质量：mock 引擎 → scanned/ok
+  // 页质量：用例引擎 → scanned/ok
   const pages = kernel.db.all(`SELECT * FROM parse_pages WHERE parse_version_id = ? ORDER BY page_no`, [doc.parse_version_id]);
   assert.equal(pages.length, 2);
   for (const p of pages as any[]) {
@@ -115,4 +117,18 @@ test("互斥锁（§4.5）：并发 acquire 串行证据", async () => {
   })();
   await Promise.all([a, b]);
   assert.deepEqual(order, ["a1", "a2", "b1"], "第二把锁须等第一把释放");
+});
+
+test("早先读出乱码的材料：找得出来，重读一次就好，不反复读；原件本来就带这个字符的也只读一次", async () => {
+  const { inv, kernel } = tk;
+  const { matter } = await inv("matters.create", { title: "乱码重读", stance: "原告", consent_status: "not_required" });
+  const add = (name: string, w: number) => inv("materials.import", { matter_id: matter.matter_id, filename: name, data_base64: testingPdf.makeImagePdf([grayImage(w, 200)]).toString("base64"), mime: "application/pdf" });
+  const [bad, ok] = [await add("乱码.pdf", 300), await add("好的.pdf", 310)];
+  for (const d of [bad, ok]) kernel.db.run(`UPDATE parse_versions SET parser_version = 'v0.4.0-pdf-ocr' WHERE parse_version_id = ?`, [d.parse_version_id]);
+  kernel.db.run(`UPDATE parse_texts SET content = '承租人应\uFFFD\uFFFD支付租金' WHERE parse_version_id = ?`, [bad.parse_version_id]);
+  assert.deepEqual(garbledDocuments(kernel.db), [bad.document_version_id]);
+  await inv("materials.reparse", { document_version_id: bad.document_version_id });
+  assert.deepEqual(garbledDocuments(kernel.db), []);
+  kernel.db.run(`UPDATE parse_texts SET content = content || '\uFFFD'`, []);
+  assert.deepEqual(garbledDocuments(kernel.db), [ok.document_version_id], "已经用新读法读过的不再读");
 });

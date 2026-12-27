@@ -4,10 +4,10 @@
  */
 import type { ContentCheckResult, ContentStatus } from "../api.ts";
 
-const KIND = { lawdb: "法规库", skills: "方法模板" } as const;
+const KIND = { lawdb: "法规库", skills: "技能" } as const;
 
 /** 面板说明（复核 S8B-13①：不出现“签名”“席位凭据”）。 */
-export const CONTENT_PANEL_NOTE = "法规库与方法模板由 Kimi Work 发布，下载后在这台电脑上核对无误才使用；更新时不发送任何案件信息";
+export const CONTENT_PANEL_NOTE = "法规库与技能由 Kimi Work 发布，下载后在这台电脑上核对无误才使用；更新时不发送任何案件信息";
 /** 调用“检查更新”本身失败（复核 S8B-03）。 */
 export const CONTENT_CHECK_FAILED = "这次没有检查成功，继续用当前版本，可稍后再试";
 /** 超过这么久没能确认“已是最新”就提示（复核 S8A-13：清单有效期最长 90 天，取其 2/3）。 */

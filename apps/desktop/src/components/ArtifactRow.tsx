@@ -8,7 +8,7 @@
  * 每个任务末尾一行可展开的“过程文件 n 份”（答复摘要、独立复核意见）。旧版与过程文件不给“提交复核”。
  * 只改显示：提交复核、预览、下载都对着具体那一个版本（最新版或展开后的那一版）。
  */
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { downloadPlan } from "../lib/download.ts";
 import { fileTypeLabel, whenText, type DocTitle, type FileEntry } from "../lib/deliverables.ts";
 import { ARTIFACT_STATUS_LABELS, AUDIENCE_LABELS, fmtTime, fmtWhen } from "../lib/labels.ts";
@@ -21,8 +21,8 @@ const STATUS_TONE: Record<string, string> = { draft: "pill-gray", pending_review
 /** 复核状态的一句话（悬停提示）：这一段是什么意思、下一步是什么。 */
 export const STATUS_HINT: Record<string, string> = {
   draft: "草稿，还没签发。核对引用与事实后再送签发",
-  pending_review: "已提交复核，等你核对后签发",
-  rejected: "复核时退回了，改好后再提交",
+  pending_review: "已送签发，等你核对后签发",
+  rejected: "签发人退回了，改好后再送签发",
   approved: "已签发，可以对外使用",
   superseded: "已被更新的版本替代",
 };
@@ -36,6 +36,8 @@ export interface ListRow {
   audience?: string | null;
   created_at: string;
   is_latest?: boolean;
+  /** 助手还在写：可能再出一版 */
+  writing?: boolean;
   /** 列表里显示的名称（已还原代号）。 */
   display: string;
 }
@@ -51,7 +53,13 @@ export function StatusPill({ r, withVersion = true }: { r: { status: string; ver
 }
 
 /** 复核状态（第 51 批）：带色点的文字（成果列表与预览头用；胶囊 StatusPill 仍用于别处）。 */
-export function StatusText({ status }: { status: string }) {
+export function StatusText({ status, writing }: { status: string; /** 助手还在写：这一稿可能再出一版 */ writing?: boolean | undefined }) {
+  if (writing && status === "draft")
+    return (
+      <span className="dl-state dl-state-writing" title="助手还没做完这件事，这一稿可能再出一版：做完再改、再签发">
+        助手在写
+      </span>
+    );
   return (
     <span className={`dl-state dl-state-${status}`} title={STATUS_HINT[status]}>
       {ARTIFACT_STATUS_LABELS[status] ?? status}
@@ -59,33 +67,34 @@ export function StatusText({ status }: { status: string }) {
   );
 }
 
-/** 行首的文件类型（Word / Excel / 文本）：执行页完成区用的文字标签。 */
+const KIND: Record<string, string> = { Word: "word", Excel: "excel", PPT: "ppt", PDF: "pdf" };
+const LETTER: Record<string, string> = { Word: "W", Excel: "X", PPT: "P", PDF: "PDF" };
+
+/** 行首的文件类型（Word / Excel / PPT / 文本）：执行页完成区用的文字标签。 */
 export function FileTypeTag({ filename }: { filename: string }) {
   const t = fileTypeLabel(filename);
-  return <span className={`dl-ftype dl-ftype-${t === "Word" ? "word" : t === "Excel" ? "excel" : "other"}`}>{t}</span>;
+  return <span className={`dl-ftype dl-ftype-${KIND[t] ?? "other"}`}>{t}</span>;
 }
 
-/** 成果列表的文件类型方块（第 48 批）：W / X / 文，颜色区分 Word、Excel、其他；读屏读出类型全称。@ 材料弹层也用它（样式不变）。 */
+/** 成果列表的文件类型方块（第 48 批）：W / X / P / 文，颜色区分 Word、Excel、其他；读屏读出类型全称。@ 材料弹层也用它（样式不变）。 */
 export function FileTypeIcon({ filename }: { filename: string }) {
   const t = fileTypeLabel(filename);
-  const kind = t === "Word" ? "word" : t === "Excel" ? "excel" : "other";
   return (
-    <span className={`dl-ficon dl-ficon-${kind}`} role="img" aria-label={t}>
-      {kind === "word" ? "W" : kind === "excel" ? "X" : "文"}
+    <span className={`dl-ficon dl-ficon-${KIND[t] ?? "other"}`} role="img" aria-label={t}>
+      {t === "PDF" ? "文" : (LETTER[t] ?? "文")}
     </span>
   );
 }
 
 /**
- * 成果工作区的文件图形（第 67 批）：一张折角的小纸片，字母标类型（W 蓝、X 绿、PDF 红、文 灰）。
+ * 成果工作区的文件图形（第 67 批）：一张折角的小纸片，字母标类型（W 蓝、X 绿、P 橙、PDF 红、文 灰）。
  * 和“纸”的隐喻一致，比圆角方块更像文件；读屏读出类型全称。
  */
 export function FileGlyph({ filename, size = "md" }: { filename: string; size?: "md" | "lg" }) {
   const t = fileTypeLabel(filename);
-  const kind = t === "Word" ? "word" : t === "Excel" ? "excel" : t === "PDF" ? "pdf" : "other";
   return (
-    <span className={`dl-glyph dl-glyph-${kind}${size === "lg" ? " dl-glyph-lg" : ""}`} role="img" aria-label={t}>
-      {kind === "word" ? "W" : kind === "excel" ? "X" : kind === "pdf" ? "PDF" : "文"}
+    <span className={`dl-glyph dl-glyph-${KIND[t] ?? "other"}${size === "lg" ? " dl-glyph-lg" : ""}`} role="img" aria-label={t}>
+      {LETTER[t] ?? "文"}
     </span>
   );
 }
@@ -107,19 +116,34 @@ export interface MenuItem {
   label: string;
   onSelect: () => void;
   hint?: string;
+  /** 第二行：右侧放不下的说明（改前改后的内容） */
+  under?: string;
   checked?: boolean;
   disabled?: boolean;
+  /** 文字被缩短时的全文，悬停看 */
+  title?: string;
 }
 
 /**
  * 小菜单（第 67 批）：成果行与预览头的“更多”、预览头的版本切换共用。
- * 浮层 140ms 出现；点外面、Esc 关闭并回到触发按钮；上下键在菜单项之间移动；离窗口底部不够时向上展开。
+ * 浮层 140ms 出现；点外面、Esc 关闭并回到触发按钮；上下键在菜单项之间移动；离窗口底部不够时向上展开，离右边不够时往左挪。
  */
-export function MenuButton({ label, items, children, className = "", title, align = "right" }: { label: string; items: MenuItem[]; children: ReactNode; className?: string; title?: string; align?: "left" | "right" }) {
+export function MenuButton({ label, items, children, className = "", title, align = "right", openAt = 0 }: { label: string; items: MenuItem[]; children: ReactNode; className?: string; title?: string; align?: "left" | "right"; /** 别处点了“看改了什么”：数一变就展开 */ openAt?: number }) {
   const [open, setOpen] = useState(false);
   const [up, setUp] = useState(false);
   const wrap = useRef<HTMLSpanElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [shift, setShift] = useState(0);
+  useEffect(() => {
+    if (openAt > 0) setOpen(true);
+  }, [openAt]);
+  useLayoutEffect(() => {
+    const m = menu.current;
+    if (!open || align !== "left" || !m || !wrap.current) return setShift(0);
+    // 出现动画会缩放，按布局宽度算，不量动画中的框
+    setShift(Math.min(0, window.innerWidth - 12 - (wrap.current.getBoundingClientRect().left + m.offsetWidth)));
+  }, [open, align]);
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => {
@@ -159,7 +183,7 @@ export function MenuButton({ label, items, children, className = "", title, alig
         {children}
       </button>
       {open && (
-        <div className={`dl-menu${up ? " up" : ""}${align === "left" ? " left" : ""}${radio ? " radio" : ""}`} role="menu" aria-label={label}>
+        <div className={`dl-menu${up ? " up" : ""}${align === "left" ? " left" : ""}${radio ? " radio" : ""}`} ref={menu} style={shift < 0 ? { left: shift } : undefined} role="menu" aria-label={label}>
           {items.map((it, i) => (
             <button
               key={i}
@@ -168,13 +192,14 @@ export function MenuButton({ label, items, children, className = "", title, alig
               aria-checked={radio ? !!it.checked : undefined}
               className={`dl-menu-item${it.checked ? " on" : ""}`}
               disabled={it.disabled}
+              title={it.title}
               onClick={() => {
                 setOpen(false);
                 it.onSelect();
               }}
             >
               <span className="dl-menu-check" aria-hidden="true">{it.checked ? Icon.check() : null}</span>
-              <span className="dl-menu-label">{it.label}</span>
+              <span className="dl-menu-label">{it.label}{it.under && <span className="dl-menu-under">{it.under}</span>}</span>
               {it.hint && <span className="dl-menu-hint">{it.hint}</span>}
             </button>
           ))}
@@ -217,8 +242,7 @@ export function FileRows<T extends ListRow>({
   showStatus,
   onOpen,
   onDownload,
-  onSubmit,
-  busyId,
+  onEdit,
   downloadingId,
   parts,
   primary = false,
@@ -231,8 +255,7 @@ export function FileRows<T extends ListRow>({
   showStatus: boolean;
   onOpen: (r: T) => void;
   onDownload: (r: ListRow) => void;
-  onSubmit?: (r: T) => void;
-  busyId?: string | null;
+  onEdit?: (r: T) => void;
   downloadingId?: string | null;
   parts?: { head: string; tail: string } | undefined;
   primary?: boolean;
@@ -301,23 +324,13 @@ export function FileRows<T extends ListRow>({
         {/* 状态列（第 51 批）：按流程某一段筛选时整列省掉（都一样），“全部”与事项页里显示 */}
         {showStatus && (
           <span className="dl-row-state">
-            <StatusText status={r.status} />
+            <StatusText status={r.status} writing={r.writing} />
           </span>
         )}
         <div className="dl-row-acts dl-hover-action" onClick={(e) => e.stopPropagation()}>
-          {onSubmit && r.status === "draft" && !entry.replaced && (
-            <button className="btn-ghost btn-sm dl-submit" disabled={busyId === r.artifact_version_id} aria-busy={busyId === r.artifact_version_id} onClick={() => onSubmit(r)}>
-              {busyId === r.artifact_version_id ? (
-                <span className="btn-busy">
-                  <span className="kwl-spin" aria-hidden="true" />
-                  正在提交…
-                </span>
-              ) : /\.docx$/i.test(r.filename) ? (
-                // Word 稿在成果页里改、送签发
-                "打开修改"
-              ) : (
-                "提交复核"
-              )}
+          {onEdit && r.status === "draft" && !entry.replaced && !r.writing && (
+            <button className="btn-ghost btn-sm dl-submit" onClick={() => onEdit(r)}>
+              打开修改
             </button>
           )}
           <DownloadButton r={r} onDownload={onDownload} busy={downloadingId === r.artifact_version_id} />

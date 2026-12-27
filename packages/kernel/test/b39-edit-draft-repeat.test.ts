@@ -39,6 +39,6 @@ test("edit_draft 改出重复句：照常写入新版本，结果里列出 repea
   assert.equal(r2.repeated_sentences?.length, 1, JSON.stringify(r2));
   assert.match(r2.repeated_note, /删掉一处/);
   // 正常修改不报
-  const r3 = await call("docx.edit_draft", { artifact_version_id: r1.artifact_version_id, patches: [{ anchor: "风险自签收时转移", proposed_text: "货物毁损灭失的风险自乙方签收时转移" }] });
+  const r3 = await call("docx.edit_draft", { artifact_version_id: r2.artifact_version_id, patches: [{ anchor: "风险自签收时转移", proposed_text: "货物毁损灭失的风险自乙方签收时转移" }] });
   assert.equal(r3.repeated_sentences, undefined);
 });

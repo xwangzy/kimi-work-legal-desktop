@@ -1,12 +1,12 @@
 /**
  * 事项令牌存储（v9 第 02 篇 §8.3–§8.4：令牌化工作区；第 04 篇 §5.1）：
  *
- * - 每事项一把令牌密钥（32 字节随机，账本页级加密保存）；代号 = 类别 + HMAC 短编号（@zr-legal/tokenizer），跨轮、跨子 Agent、跨会话稳定；
+ * - 每事项一把令牌密钥（32 字节随机，账本页级加密保存）；代号 = 类别 + HMAC 短编号（@zr-legal/tokenizer），跨轮、跨会话稳定；
  * - 事项令牌表只增不改（代号 → 首次出现的原文写法）；表的行序号即“令牌表版本”，闸门据此刷新缓存；
  * - 当事人词典 = 事项头（委托人、相对方）+ matter_parties（关联方、证人、别名）；
  * - 还原（restore）只给可信界面渲染与文书引擎导出；Agent、工作区、代码与模型上下文一律只见代号。
  */
-import { deriveOrgAliases, extractDefinedAliases, isGenericAlias, MatterTokenizer, restoreTokens, type PartyEntry, type TokenEntry, type TokenizeOptions } from "@zr-legal/tokenizer";
+import { deriveOrgAliases, extractDefinedAliases, givenOf, isGenericAlias, MatterTokenizer, nicknameSurname, reframeTokens, restoreTokens, tellingForms, tokenInitials, type PartyEntry, type TokenEntry, type TokenizeOptions, type TokenizeResult } from "@zr-legal/tokenizer";
 import type { MatterEgressContext } from "@zr-legal/egress-gate";
 import type { KernelDb } from "../db.ts";
 import { dataLevelOf, headerPartyKind, newMatterTokenKey, partiesFromMatter } from "./gate-host.ts";
@@ -29,8 +29,22 @@ interface TokenRow {
   source: TokenEntry["source"];
 }
 
+/** 找名字用的令牌化器不出代号，给一把固定的占位钥匙。 */
+const FIND_ONLY = Buffer.alloc(32, 1);
+
+const SPAN_CACHE_MAX = 8;
+interface Tokenized {
+  text: string;
+  replaced: number;
+  counts: Partial<Record<TokenEntry["category"], number>>;
+  given: NonNullable<TokenizeResult["given"]>;
+}
 export class MatterTokenStore {
   private readonly db: KernelDb;
+  /** 每个事项已经从头到尾认过一遍的材料（解析版本号），和认完时令牌表的版本。只记在内存里：重启、换了认名规则以后重认一遍 */
+  private readonly read = new Map<string, { seen: Set<string>; version: number; mode: string }>();
+  /** 反复取片段的几份材料：代号在原文里的位置（不存原文） */
+  private readonly spanCache = new Map<string, { start: number; end: number; token: string }[]>();
 
   constructor(db: KernelDb) {
     this.db = db;
@@ -60,12 +74,12 @@ export class MatterTokenStore {
    */
   parties(matterId: string): PartyEntry[] {
     const m = this.matter(matterId);
-    const extra = this.dictRows(matterId).map((r) => {
-      const excluded = new Set(safeList(r.excluded_aliases));
-      const aliases = [...safeList(r.aliases), ...safeList(r.learned_aliases)].filter((a) => !excluded.has(a));
-      return { name: r.name, kind: r.kind, aliases: [...new Set(aliases)], exclude: [...excluded] };
-    });
-    return partiesFromMatter(m, extra);
+    return partiesFromMatter(m, this.dictRows(matterId).map(dictParty));
+  }
+
+  /** 登记过的当事人名称与别名（不含派生的字号）。 */
+  ownNames(matterId: string): string[] {
+    return this.parties(matterId).flatMap((p) => [p.name, ...(p.aliases ?? [])]);
   }
 
   private dictRows(matterId: string): DictRow[] {
@@ -81,6 +95,12 @@ export class MatterTokenStore {
     return dataLevelOf(m.confidentiality) === "L3a" || m.full_pseudonym === 1;
   }
 
+  /** 已经认出、发出前会换成代号的人名；当事人名单里已有的不重复列。 */
+  recognizedPeople(matterId: string): string[] {
+    const listed = new Set(this.listParties(matterId).flatMap((p) => [p.name, ...p.aliases, ...p.learned]));
+    return [...new Set(this.rows(matterId).filter((r) => r.category === "person").map((r) => r.value))].filter((v) => !listed.has(v)).slice(0, 200);
+  }
+
   private rows(matterId: string): TokenRow[] {
     return this.db.all<TokenRow>(`SELECT seq, token, category, value, normalized, source FROM matter_tokens WHERE matter_id = ? ORDER BY seq`, [matterId]);
   }
@@ -94,22 +114,93 @@ export class MatterTokenStore {
     return this.db.get<{ v: number | null }>(`SELECT MAX(seq) AS v FROM matter_tokens WHERE matter_id = ?`, [matterId])?.v ?? 0;
   }
 
+  /**
+   * 本事项全部现行材料里的姓名、证号、地址，发任何东西之前都先认一遍、记进令牌表，以后每条路都从表里取（隐私第十三～十五轮）。
+   * 原来每条发出的路各自带上“旁边那几份的开头”去认人，隔一轮就漏一条：只勾了聊天的、聊天排在起诉状前面的、助手只读一段的、超过 60 份的，
+   * “宛青、若汐”都原样发过。一份只认一次；被扣下的不认；已经有新版的旧稿也认（全名可能只写在旧稿里，内容照旧不发）。
+   */
+  private readAll(matterId: string): void {
+    // 换了钥匙（团队事项收下同事那一把）、清过表，或改成了全部化名（公司名、案号也要换，原来那遍没有认）：重认
+    const mode = `${tokenKeyFp(this.keyFor(matterId))}|${this.fullPseudonym(matterId)}`;
+    let had = this.read.get(matterId);
+    if (!had || had.mode !== mode || this.tableVersion(matterId) < had.version) had = { seen: new Set<string>(), version: 0, mode };
+    const { seen } = had;
+    const left = this.db
+      .all<{ id: string }>(
+        `SELECT pv.parse_version_id AS id FROM document_versions dv
+           JOIN parse_versions pv ON pv.parse_version_id = (SELECT x.parse_version_id FROM parse_versions x WHERE x.document_version_id = dv.document_version_id ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1)
+          WHERE dv.matter_id = ? AND dv.quarantined_at IS NULL
+          ORDER BY dv.created_at, dv.rowid`,
+        [matterId],
+      )
+      .filter((r) => !seen.has(r.id));
+    if (left.length === 0) return;
+    const tz = this.build(matterId);
+    const before = new Set(tz.table().map((e) => e.token));
+    for (const r of left) tz.tokenize(this.db.get<{ content: string }>(`SELECT content FROM parse_texts WHERE parse_version_id = ?`, [r.id])?.content ?? "");
+    this.persist(matterId, tz.table().filter((e) => !before.has(e.token)));
+    // 写进表里了才算认过：写的那一下出错，下次重认
+    for (const r of left) seen.add(r.id);
+    had.version = this.tableVersion(matterId);
+    this.read.set(matterId, had);
+  }
+
   /** 闸门的令牌化上下文（authorize 时下发；密钥材料只到闸门进程为止）。 */
   gateContext(matterId: string): MatterEgressContext["tokenizer"] {
+    this.readAll(matterId);
     return {
       keyB64: this.keyFor(matterId).toString("base64"),
       parties: this.parties(matterId),
       table: this.table(matterId),
       fullPseudonym: this.fullPseudonym(matterId),
       tableVersion: this.tableVersion(matterId),
+      others: this.others(matterId),
     };
+  }
+
+  /**
+   * 别的事项的当事人里，写到本事项的文字中也必须换成代号的（V56，D-561；第五轮安全评审 M1）：
+   * 客户要求不上云或全部化名的，公司名与姓名都算；其余事项只算自然人（公司名本来就按原文发）。
+   * 写的时候、发起的时候另有核对（other-matters.ts：不上云的直接拒绝，请律师改）；那些核对是一处一处列入口的，这里不列——
+   * 请求里的每一段文字都过它，漏掉的入口最多是名字被换成代号，不会明文发出。
+   */
+  others(matterId: string): { value: string; category: "person" | "org" }[] {
+    const rows = this.db.all<{ matter_id: string; client_name: string | null; counterparty: string | null; confidentiality: string; consent_status: string; full_pseudonym: number }>(
+      `SELECT o.matter_id, o.client_name, o.counterparty, o.confidentiality, o.consent_status, o.full_pseudonym FROM matters o
+         JOIN matters m ON m.matter_id = ? AND o.tenant_id = m.tenant_id AND o.matter_id <> m.matter_id`,
+      [matterId],
+    );
+    if (rows.length === 0) return [];
+    const dict = new Map<string, DictRow[]>();
+    for (const r of this.db.all<DictRow & { matter_id: string }>(`SELECT matter_id, name, kind, aliases, learned_aliases, excluded_aliases, role FROM matter_parties`)) dict.set(r.matter_id, [...(dict.get(r.matter_id) ?? []), r]);
+    const mine = new Set(new MatterTokenizer({ matterKey: FIND_ONLY, parties: this.parties(matterId) }).partyNames());
+    const own = this.ownNames(matterId);
+    const out = new Map<string, "person" | "org">();
+    for (const o of rows) {
+      const level = dataLevelOf(o.confidentiality, o.consent_status);
+      const strict = level === "L3a" || level === "L3b" || o.full_pseudonym === 1;
+      const parties = partiesFromMatter(o, (dict.get(o.matter_id) ?? []).map(dictParty)).filter((p) => strict || p.kind === "person");
+      if (parties.length === 0) continue;
+      for (const p of parties)
+        for (const value of new MatterTokenizer({ matterKey: FIND_ONLY, parties: [p] }).partyNames()) {
+          if (!mine.has(value) && (p.kind === "org" || nicknameSurname(value) === null) && !out.has(value)) out.set(value, p.kind);
+          // 与本案某家公司简称相同：简称算本案的，写到能分清是那一家的（“粲禾餐饮”）仍要换
+          if (p.kind === "org" && own.some((o) => o.includes(value))) for (const x of tellingForms(value, p.name, own)) if (!out.has(x)) out.set(x, "org");
+        }
+    }
+    return [...out].map(([value, category]) => ({ value, category }));
   }
 
   /** 内核侧令牌化器（A1 材料快照与目标的令牌化视图）。用完调用 persist 把新条目写回。 */
   tokenizer(matterId: string): MatterTokenizer {
+    this.readAll(matterId);
+    return this.build(matterId);
+  }
+
+  private build(matterId: string): MatterTokenizer {
     // 案号与机构名称同一条件（L3a 或全部化名）令牌化：审计 P1-3，案号可在裁判文书网反查当事人
     const full = this.fullPseudonym(matterId);
-    return new MatterTokenizer({ matterKey: this.keyFor(matterId), parties: this.parties(matterId), table: this.table(matterId), fullPseudonym: full, caseNumbers: full });
+    return new MatterTokenizer({ matterKey: this.keyFor(matterId), parties: this.parties(matterId), table: this.table(matterId), fullPseudonym: full, caseNumbers: full, others: this.others(matterId) });
   }
 
   /**
@@ -159,11 +250,25 @@ export class MatterTokenStore {
           [matterId, expect.token, expect.category, expect.value, expect.normalized, String(e.source ?? "pattern")],
         );
         added += r.changes;
+        // 原先只在文件名里见过的，材料里也认出来了：改成全案替换（D-597）
+        if (r.changes === 0 && e.source !== "file_name") this.db.run(`UPDATE matter_tokens SET source = ? WHERE matter_id = ? AND category = ? AND normalized = ? AND source = 'file_name'`, [String(e.source ?? "pattern"), matterId, expect.category, expect.normalized]);
       }
       if (conflicts > 0) this.db.run(`UPDATE matters SET policy_version = policy_version + 1 WHERE matter_id = ?`, [matterId]);
     });
     for (const o of cache.olds ?? []) o.tz.dispose();
     return added;
+  }
+
+  /** 另一位客户的名字，那个客户要求全部化名：登记成代号，以后本事项发出的文字里一律换掉（D-524）。早先按普通名字登记过的改过来。 */
+  mustReplace(matterId: string, names: readonly { value: string; category: "person" | "org" }[]): void {
+    const tz = this.tokenizer(matterId);
+    this.db.tx(() => {
+      this.persist(matterId, names.map((n) => ({ ...tz.tokenFor(n.category, n.value), source: "other_matter" as const })));
+      let raised = 0;
+      for (const n of names) raised += this.db.run(`UPDATE matter_tokens SET source = 'other_matter' WHERE matter_id = ? AND category = ? AND normalized = ? AND source <> 'other_matter'`, [matterId, n.category, tz.tokenFor(n.category, n.value).normalized]).changes;
+      // 闸门按策略版本重建令牌化器，改过来的才生效
+      if (raised > 0) this.db.run(`UPDATE matters SET policy_version = policy_version + 1 WHERE matter_id = ?`, [matterId]);
+    });
   }
 
   /** 冲突代号（审查 S4-08）：不得还原。 */
@@ -177,30 +282,115 @@ export class MatterTokenStore {
     return r!;
   }
 
-  /** 预跑（发送前“将发送什么”与发送视图，v9.2 §3.3）：与出站同一套令牌化器，不写回令牌表、不出站。 */
-  preview(matterId: string, texts: readonly string[]): { text: string; replaced: number; counts: Partial<Record<TokenEntry["category"], number>> }[] {
-    const tz = this.tokenizer(matterId);
-    return texts.map((t) => {
-      const r = tz.tokenize(t);
-      return { text: r.text, replaced: r.replaced, counts: r.counts };
+  /**
+   * 几份一起换。聊天记录排在起诉状前面的，姓名是后一份才认识的：回头把前面那几份再认一遍。预跑和真正发出走同一段——
+   * 原来只有预跑有第二遍，核对表说没有要核对的，“宛青”却原样发了出去（隐私第十四轮 M1）。
+   */
+  private together(tz: MatterTokenizer, texts: readonly string[], o: TokenizeOptions): Tokenized[] {
+    const run = (t: string): Tokenized => {
+      const r = tz.tokenize(t, o);
+      return { text: r.text, replaced: r.replaced, counts: r.counts, given: r.given ?? [] };
+    };
+    const known: number[] = [];
+    const out = texts.map((t) => {
+      const r = run(t);
+      known.push(tz.personForms().size);
+      return r;
     });
+    if (o.knownOnly === true) return out;
+    const names = [...tz.personForms()];
+    const sure = new Set(tz.knownPersons());
+    // 同一份里前面拿不准、后面说清了的（“志明和宛青都在场……志明说”）也再认一遍，免得白问律师一次
+    return out.map((r, i) => (names.slice(known[i]).some((n) => r.text.includes(n)) || r.given.some((g) => sure.has(g.value)) ? run(texts[i]!) : r));
+  }
+
+  /** 预跑（发送前“将发送什么”与发送视图，v9.2 §3.3）：与出站同一套令牌化器，不写回令牌表、不出站。 */
+  preview(matterId: string, texts: readonly string[]): Tokenized[] {
+    return this.together(this.tokenizer(matterId), texts, {});
   }
 
   /** 批量令牌化（同一令牌化器，跨文本稳定）并一次写回新条目。`knownOnly`：模型写的文字只替换已知名单（D-157）。 */
-  tokenizeAll(matterId: string, texts: readonly string[], o: TokenizeOptions = {}): { text: string; replaced: number; counts: Partial<Record<TokenEntry["category"], number>> }[] {
+  tokenizeAll(matterId: string, texts: readonly string[], o: TokenizeOptions = {}): Tokenized[] {
     const tz = this.tokenizer(matterId);
     const before = new Set(tz.table().map((e) => e.token));
-    const out = texts.map((t) => {
-      const r = tz.tokenize(t, o);
-      return { text: r.text, replaced: r.replaced, counts: r.counts };
+    const out = this.together(tz, texts, o);
+    this.persist(matterId, tz.table().filter((e) => !before.has(e.token)));
+    return out;
+  }
+
+  /**
+   * 一份长文字只发其中几段的，代号按整份认（隐私第九轮 P2）：先切段再认，银行流水、名册的第二段没有列头，对方户名、出生年月原样发了出去。
+   * ranges 是原文里的位置，从前到后、不重叠；切口落在一个代号中间的，整个代号归前一段。key 是这份文字的编号：同一份反复取片段时不重认，
+   * 之后新认识的名字由出站那一道补上（令牌表里有的一律会换）。
+   */
+  tokenizeRanges(matterId: string, full: string, ranges: readonly { start: number; end: number }[], key?: string): string[] {
+    this.readAll(matterId);
+    // 又认过新放进来的材料，位置就重算：原来不认识的人，现在认识了
+    const id = key ? `${matterId}|${key}|${full.length}|${this.read.get(matterId)?.seen.size ?? 0}` : null;
+    let spans = id ? this.spanCache.get(id) : undefined;
+    if (!spans) {
+      const tz = this.tokenizer(matterId);
+      const before = new Set(tz.table().map((e) => e.token));
+      spans = tz.tokenize(full).spans.map(({ start, end, token }) => ({ start, end, token }));
+      this.persist(matterId, tz.table().filter((e) => !before.has(e.token)));
+      if (id) {
+        this.spanCache.set(id, spans);
+        for (const k of this.spanCache.keys()) if (this.spanCache.size > SPAN_CACHE_MAX) this.spanCache.delete(k);
+      }
+    }
+    let used = 0;
+    return ranges.map((r) => {
+      let out = "";
+      let at = Math.max(r.start, used);
+      for (const s of spans!) {
+        if (s.end <= at || s.start >= r.end) continue;
+        out += full.slice(Math.min(at, s.start), s.start) + s.token;
+        at = s.end;
+      }
+      out += full.slice(at, Math.max(at, r.end));
+      used = Math.max(at, r.end);
+      return out;
     });
+  }
+
+  /** 从一张表里单独取出来的几格：连着列头的整张先认，再换。姓名认过就到处都换；出生日期单独一格没有依据，按整张里认出来的换（隐私第九轮 P2）。 */
+  tokenizeCells(matterId: string, sheets: readonly string[], cells: readonly string[]): string[] {
+    const tz = this.tokenizer(matterId);
+    const before = new Set(tz.table().map((e) => e.token));
+    const born = new Map<string, string>();
+    for (const sheet of sheets) for (const s of tz.tokenize(sheet).spans) if (s.category === "birth_date") born.set(sheet.slice(s.start, s.end).trim(), s.token);
+    const out = cells.map((c) => born.get(c.trim()) ?? tz.tokenize(c).text);
     this.persist(matterId, tz.table().filter((e) => !before.has(e.token)));
     return out;
   }
 
   /** 还原（只给可信界面渲染与文书引擎导出）；冲突代号不还原，按“未知”报告（零错名：宁可不还原，不还原成另一个值）。 */
   restore(matterId: string, text: string): { text: string; restored: number; unknown: string[] } {
-    return restoreTokens(text, this.restoreTable(matterId));
+    const table = this.restoreTable(matterId);
+    return restoreTokens(reframeTokens(text, table).text, table);
+  }
+
+  /** 助手交来的文字（工具参数）：写掉外框的代号补全；截短了的列出来，让它写完整。 */
+  reframeArgs<T>(matterId: string, args: T): { args: T; short: { written: string; token: string; sample?: string }[] } {
+    const table = this.restoreTable(matterId);
+    const short = new Map<string, string>();
+    const initials = new Map<string, { token: string; count: number; sample: string }>();
+    const walk = (v: unknown): unknown => {
+      if (typeof v === "string") {
+        const r = reframeTokens(v, table);
+        for (const x of r.short) short.set(x.written, x.token);
+        for (const x of tokenInitials(v, table)) initials.set(x.written, { token: x.tokens.join("或"), count: x.count + (initials.get(x.written)?.count ?? 0), sample: x.sample });
+        return r.text;
+      }
+      if (Array.isArray(v)) return v.map(walk);
+      if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+      return v;
+    };
+    if (table.length === 0) return { args, short: [] };
+    const walked = walk(args) as T;
+    // 只出现一次的单个字母多半是编号或变量，不拦
+    const letters = [...initials].filter(([, x]) => x.count >= 2).map(([written, x]) => ({ written, token: x.token, sample: x.sample }));
+    return { args: walked, short: [...[...short].map(([written, token]) => ({ written, token })), ...letters] };
   }
 
   /**
@@ -237,6 +427,24 @@ export class MatterTokenStore {
       const learned = safeList(row.learned_aliases).filter((a) => !aliases.includes(a));
       this.db.run(`UPDATE matter_parties SET learned_aliases = ? WHERE matter_id = ? AND name = ?`, [JSON.stringify(learned), matterId, name]);
     }
+  }
+
+  /**
+   * 律师在核对表里说“平安”是姓名、指的是樊平安：记成那一位的别名，不另立一个叫“平安”的人——否则“樊平安”会被拆成“樊〔代号〕”，
+   * 两个志明并成一个，还会带到别的事项去（隐私第十四轮 M3）。叫这个名的几位都记。
+   */
+  confirmGiven(matterId: string, given: string, fulls: readonly string[], by: string): void {
+    this.db.tx(() => {
+      for (const full of fulls) {
+        const row = this.db.get<{ aliases: string }>(`SELECT aliases FROM matter_parties WHERE matter_id = ? AND name = ?`, [matterId, full]);
+        if (!row) this.db.run(`INSERT INTO matter_parties (matter_id, name, kind, aliases, role, added_by) VALUES (?,?,'person',?,NULL,?)`, [matterId, full, JSON.stringify([given]), by]);
+        else this.db.run(`UPDATE matter_parties SET aliases = ? WHERE matter_id = ? AND name = ?`, [JSON.stringify([...new Set([...safeList(row.aliases), given])]), matterId, full]);
+      }
+    });
+  }
+  /** 本事项认识的人里叫这个名的全名。 */
+  fullsOf(matterId: string, given: string): string[] {
+    return this.tokenizer(matterId).knownPersons().filter((v) => givenOf(v) === given);
   }
 
   /**
@@ -362,8 +570,31 @@ export class MatterTokenStore {
 
   /** 文本中命中的本事项当事人（无事项问答的当事人词典检查用；容忍写法变体）。 */
   partiesIn(matterId: string, text: string): string[] {
-    const t = new MatterTokenizer({ matterKey: this.keyFor(matterId), parties: this.parties(matterId) });
-    return [...new Set(t.findParties(text).map((h) => h.value))];
+    return [...new Set(this.spansIn(matterId, text).map((h) => h.value))];
+  }
+  /** 同上，带位置与类别（自然人 / 机构）。名单没变就用同一个查找器：一句话要对着本人的全部事项各找一遍。 */
+  spansIn(matterId: string, text: string): { start: number; end: number; value: string; category: "person" | "org" }[] {
+    const parties = this.parties(matterId);
+    const key = JSON.stringify(parties);
+    let f = this.finders.get(matterId);
+    if (f?.key !== key) {
+      // 只用来找名字，不出代号，不需要事项的密钥
+      f = { key, tz: new MatterTokenizer({ matterKey: FIND_ONLY, parties }) };
+      this.finders.delete(matterId);
+      if (this.finders.size >= 1000) this.finders.delete(this.finders.keys().next().value!);
+      this.finders.set(matterId, f);
+    }
+    return f.tz.findParties(text);
+  }
+  private readonly finders = new Map<string, { key: string; tz: MatterTokenizer }>();
+
+  /** 这个事项里与某个写法同属一方的全部写法（全称、别名、派生的字号）。 */
+  spellingsOf(matterId: string, value: string): { value: string; category: "person" | "org" }[] {
+    for (const p of this.parties(matterId)) {
+      const all = new MatterTokenizer({ matterKey: FIND_ONLY, parties: [p] }).partyNames();
+      if (all.includes(value)) return all.map((x) => ({ value: x, category: p.kind }));
+    }
+    return [];
   }
 
   /** 这个事项当事人（含简称、别名）的查找器：返回文本里命中的位置（本所范本库放入时查客户信息用；一个事项只建一次，复核 Q6-11）。 */
@@ -371,6 +602,13 @@ export class MatterTokenStore {
     const t = new MatterTokenizer({ matterKey: this.keyFor(matterId), parties: this.parties(matterId) });
     return (text) => t.findParties(text).map((h) => ({ start: h.start, end: h.end }));
   }
+}
+
+/** 词典的一行 → 当事人条目：停用的写法不算。 */
+function dictParty(r: DictRow): PartyEntry {
+  const excluded = new Set(safeList(r.excluded_aliases));
+  const aliases = [...safeList(r.aliases), ...safeList(r.learned_aliases)].filter((a) => !excluded.has(a));
+  return { name: r.name, kind: r.kind, aliases: [...new Set(aliases)], exclude: [...excluded] };
 }
 
 interface DictRow {
@@ -397,7 +635,7 @@ export interface PartyView {
   source: "matter_header" | "dictionary";
 }
 
-function safeList(s: string): string[] {
+export function safeList(s: string): string[] {
   try {
     const v = JSON.parse(s) as unknown;
     return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];

@@ -144,9 +144,10 @@ test("B-7 款项核对：正文已采集的按段落与列项核对，没采集�
   assert.ok(un.reasons.some((r) => r.startsWith("subdivision_unchecked:")));
   // 无书名号与全称都能查到法规库里的“民法典”
   assert.equal(v("依照中华人民共和国民法典第五百零九条").matched_law_name, "中华人民共和国民法典");
-  assert.equal(v("刑法第一百二十条之一").state, CitationState.intercepted, "刑法不在演示法规库：法规库外");
-  const suffix = citationsVerify(lawdb, { citations: [], text: "《民法典》第五百零九条之一", as_of: "2026-10-01" }).verdicts[0]!;
-  assert.ok(suffix.reasons.some((r) => r.startsWith("suffix_unchecked:")));
+  // “之一”是单独的一条（V57 收了刑法）：有就按它自己的正文核，主条有正文、没有“之一”的就是写错了；正文没收的只核到主条
+  assert.equal(v("刑法第一百二十条之一").state, CitationState.supportPending);
+  assert.match(v("《民法典》第五百零九条之一").reasons[0]!, /^article_out_of_range:.*没有第五百零九条之一/);
+  assert.ok(v("《网络数据安全管理条例》第十条之一").reasons.some((r) => r.startsWith("suffix_unchecked:")));
 });
 
 test("复核 R15B-02/03/05/14：版本括注能查到法规库；款项对不上与无适用版本归“须人工核对”；之X只核到条；没认出的“第X条”计数；北京时间", async () => {
@@ -164,8 +165,11 @@ test("复核 R15B-02/03/05/14：版本括注能查到法规库；款项对不上
   assert.equal(p4.items[0]!.kind, "outside");
   assert.equal(p4.wrong, 0);
   assert.match(p4.items[0]!.reason!, /没有这么多款/);
-  // 之X 带款项：不拿基础条比，核到但只核到条号
-  const sx = chk("《民法典》第五百八十五条之一第二款");
+  // 之X：主条有正文、没有这个“之一”的是写错了；正文没收的不拿主条比，核到但只核到条号
+  const no = chk("《民法典》第五百八十五条之一第二款");
+  assert.equal(no.wrong, 1);
+  assert.match(no.items[0]!.reason!, /没有第五百八十五条之一：请核对条号/);
+  const sx = chk("《网络数据安全管理条例》第十条之一第二款");
   assert.equal(sx.items[0]!.kind, "ok");
   assert.equal(sx.items[0]!.partial, true);
   assert.equal(sx.partial, 1);

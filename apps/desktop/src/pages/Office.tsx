@@ -5,25 +5,26 @@
  * 通用办公不做令牌化：要求与附件命中本人事项的当事人或含证件号、电话等个人标识即拦下（内核与出站闸门各查一遍）。
  * 产出文件只存在这台电脑上（加密存储）；保存到本机后可直接用 Office / WPS 打开。
  */
-import { useEffect, useMemo, useRef, useState } from "react";
-import { api, KernelError, onKernelEvent, type OfficeAccess, type OfficeFile, type OfficeJob, type OfficeMode, type OfficeStaged, type OfficeTurn } from "../api.ts";
+import { takeOver } from "../lib/handoff.ts";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { api, KernelError, OFFICE_ATTACH_EXTENSIONS, onKernelEvent, type OfficeAccess, type OfficeFile, type OfficeJob, type OfficeMode, type OfficeStaged, type OfficeTurn } from "../api.ts";
 import { nav } from "../App.tsx";
 import { Icon } from "../components/Icons.tsx";
-import { ComposerFrame, SendButton, sendOnEnter } from "../components/ComposerFrame.tsx";
+import { AskInput, type AskHandle } from "../components/AskInput.tsx";
 import { Modal } from "../components/Modal.tsx";
 import { Markdown } from "../components/Markdown.tsx";
-import { SafePreview } from "../components/SafePreview.tsx";
-import { KimiPulse, LoadError, useElapsed } from "../components/Loading.tsx";
+import { OfficeView } from "../components/OfficeView.tsx";
+import { isOfficeFile } from "../lib/office-view.ts";
+import { TextPreview } from "../components/TextPreview.tsx";
+import { Working } from "../components/Activity.tsx";
+import { KimiPulse, LoadError } from "../components/Loading.tsx";
 import { fmtTime, fmtWhen } from "../lib/labels.ts";
 import { fmtWait } from "../lib/waiting.ts";
 import { ensureAiNotice } from "../lib/ai-notice.ts";
 import { notifyDataChanged } from "../lib/events.ts";
+import { handleOf, pickByExt, trimTail } from "../lib/attach.ts";
 import "../styles-office.css";
 
-export const OFFICE_MODE_ORDER: OfficeMode[] = ["ppt", "doc", "sheet", "research", "design"];
-export function isOfficeMode(x: unknown): x is OfficeMode {
-  return typeof x === "string" && (OFFICE_MODE_ORDER as string[]).includes(x);
-}
 
 export const OFFICE_MODE_INFO: Record<OfficeMode, { label: string; title: string; lead: string; placeholder: string; examples: string[]; time: string }> = {
   ppt: {
@@ -88,7 +89,7 @@ export function OfficePage({ mode, jobId }: { mode?: OfficeMode; jobId?: string 
 
 function OfficeNew({ mode }: { mode: OfficeMode }) {
   const info = OFFICE_MODE_INFO[mode];
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => takeOver(`office:${mode}`));
   const [staged, setStaged] = useState<OfficeStaged[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<ErrView | null>(null);
@@ -96,7 +97,7 @@ function OfficeNew({ mode }: { mode: OfficeMode }) {
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [access, setAccess] = useState<{ a: OfficeAccess; version: string } | null>(null);
   const [notice, setNotice] = useState(false);
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const inputRef = useRef<AskHandle | null>(null);
   useEffect(() => {
     api
       .officeList()
@@ -117,12 +118,9 @@ function OfficeNew({ mode }: { mode: OfficeMode }) {
       setErr(errView(e));
     }
   };
-  useEffect(() => {
-    inputRef.current?.focus();
-  }, [mode]);
-
-  const submit = async () => {
-    if (!text.trim() || busy) return;
+  const submit = async (words: string) => {
+    if (!words.trim() || busy) return;
+    setText(words);
     setErr(null);
     if (!(await ensureAiNotice(api.aiNotice, api.ackAiNotice, "office"))) return;
     setConfirm(true);
@@ -149,13 +147,7 @@ function OfficeNew({ mode }: { mode: OfficeMode }) {
           <div className="chat-empty office-empty">
             <h2>{info.title}</h2>
             <p className="muted office-lead">{info.lead}</p>
-            <div className="office-modes" role="tablist" aria-label="办公类型">
-              {OFFICE_MODE_ORDER.map((m) => (
-                <button key={m} role="tab" aria-selected={m === mode} className={`office-mode${m === mode ? " on" : ""}`} onClick={() => m !== mode && nav(`/office/new/${m}`)}>
-                  {OFFICE_MODE_INFO[m].label}
-                </button>
-              ))}
-            </div>
+            {/* 类型在侧栏里选（与原厂同位）；页面里不再放第二套切换（V56 UI 评审） */}
           </div>
           {needsNotice && !notice && (
             <div className="banner banner-orange">
@@ -168,7 +160,9 @@ function OfficeNew({ mode }: { mode: OfficeMode }) {
         </div>
         <div className="chat-composer-wrap">
           <OfficeComposer
-            inputRef={inputRef}
+            key={mode}
+            scopeKey={`office:${mode}`}
+            handle={inputRef}
             text={text}
             setText={setText}
             staged={staged}
@@ -176,7 +170,7 @@ function OfficeNew({ mode }: { mode: OfficeMode }) {
             placeholder={info.placeholder}
             busy={busy}
             disabled={configured === false || needsNotice}
-            onSubmit={() => void submit()}
+            onSubmit={(t) => void submit(t)}
             onError={setErr}
           />
           <div className="office-notice" role="note">
@@ -212,7 +206,8 @@ function OfficeNew({ mode }: { mode: OfficeMode }) {
 // ─── 输入框（新建与修改轮共用） ───
 
 function OfficeComposer(p: {
-  inputRef?: React.RefObject<HTMLTextAreaElement | null>;
+  scopeKey: string;
+  handle?: Ref<AskHandle | null>;
   text: string;
   setText: (s: string) => void;
   staged: OfficeStaged[];
@@ -221,61 +216,57 @@ function OfficeComposer(p: {
   busy: boolean;
   disabled?: boolean;
   disabledReason?: string;
-  onSubmit: () => void;
+  footer?: ReactNode;
+  onSubmit: (text: string) => void;
   onError: (e: ErrView | null) => void;
 }) {
-  const [picking, setPicking] = useState(false);
-  const attach = async () => {
-    p.onError(null);
-    setPicking(true);
+  const latest = useRef(p);
+  latest.current = p;
+  /** 本机核对过的附件；输入框里还留着哪些由它自己报 */
+  const all = useRef(new Map<string, OfficeStaged>(p.staged.map((s) => [s.stage_id, s])));
+  const upload = useCallback(async (blob: Blob, name: string) => {
+    latest.current.onError(null);
     try {
-      const r = await api.officePickAttachments();
-      if (r === undefined) {
-        p.onError({ text: "附件要在桌面客户端里添加" });
-        return;
-      }
-      if (!r) return;
-      const names = new Set(p.staged.map((s) => s.name));
-      const next = [...p.staged, ...r.filter((s) => !names.has(s.name))];
-      if (next.length > 5) p.onError({ text: "一次至多附 5 个文件：多出的没有加上" });
-      p.setStaged(next.slice(0, 5));
+      if (latest.current.staged.length >= 5) throw new Error("一次至多附 5 个文件：多出的没有加上");
+      const h = await handleOf(blob);
+      if (!h) throw new Error("附件要在桌面客户端里添加");
+      const s = await api.officeStage(h, name);
+      all.current.set(s.stage_id, s);
+      return { fileId: s.stage_id, name: s.name, mediaType: "" };
     } catch (e) {
-      p.onError(errView(e));
-    } finally {
-      setPicking(false);
+      latest.current.onError(errView(e));
+      throw e;
     }
-  };
+  }, []);
+  const doubts = p.staged.map((s) => [s.name, uncheckedText(s)] as const).filter((x) => x[1] !== null);
   return (
-    <ComposerFrame
-      className="chat-composer office-composer"
-      left={
-        <button type="button" className="office-attach" onClick={() => void attach()} disabled={p.busy || picking || p.disabled} title="附上本机文件（Word、Excel、PPT、PDF、文本；每个不超过 20 MB）。暂不支持图片附件：图片里的当事人信息核对不了">
-          <Icon.attach />
-          {picking ? "正在核对…" : "附件"}
-        </button>
+    <AskInput
+      scopeKey={p.scopeKey}
+      {...(p.handle ? { handle: p.handle } : {})}
+      autoFocus
+      value={p.text}
+      onChange={(t) => {
+        p.setText(t);
+        // 改了要求，上一次的拦截提示就不再适用
+        p.onError(null);
+      }}
+      placeholder={p.placeholder}
+      sending={p.busy}
+      submitDisabled={p.busy || !!p.disabled}
+      {...(p.disabledReason ? { statusNote: p.disabledReason } : {})}
+      filesEntry={{ name: "文件", desc: "最多 5 个，不放案件材料" }}
+      pickFiles={() => pickByExt(OFFICE_ATTACH_EXTENSIONS)}
+      upload={upload}
+      onAttachments={(ids) => p.setStaged(ids.map((i) => all.current.get(i)).filter((s): s is OfficeStaged => !!s))}
+      onNotify={(n) => n.severity === "error" && p.onError({ text: [n.title, n.message].filter(Boolean).join("：") })}
+      onSubmit={(s) => p.onSubmit(trimTail(s.text, s.attachments.map((a) => a.name)))}
+      footer={
+        <>
+          {doubts.length > 0 && <p className="composer-note">{doubts.map(([n, t]) => `${n}：${t}`).join("\n")}</p>}
+          {p.footer}
+        </>
       }
-      send={<SendButton busy={false} disabled={!p.text.trim() || p.busy || !!p.disabled} {...(p.disabledReason ? { blockedReason: p.disabledReason } : {})} onSend={p.onSubmit} />}
-    >
-      {p.staged.length > 0 && (
-        <div className="office-staged">
-          {p.staged.map((s) => (
-            <span key={s.stage_id} className={`office-att${uncheckedText(s) ? " office-att-image" : ""}`} title={uncheckedText(s) ?? "本机已核对：未发现当事人与个人标识"}>
-              <Icon.file />
-              <span className="office-att-name">{s.name}</span>
-              <span className="office-att-size">{fmtSize(s.size)}</span>
-              <button type="button" className="office-att-x" aria-label={`移除 ${s.name}`} onClick={() => p.setStaged(p.staged.filter((x) => x.stage_id !== s.stage_id))}>
-                <Icon.x />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
-      <textarea ref={p.inputRef} placeholder={p.placeholder} value={p.text} onChange={(e) => {
-          p.setText(e.target.value);
-          // 改了要求，上一次的拦截提示就不再适用
-          p.onError(null);
-        }} onKeyDown={sendOnEnter(p.onSubmit)} disabled={p.disabled} />
-    </ComposerFrame>
+    />
   );
 }
 
@@ -416,8 +407,9 @@ function OfficeJobView({ jobId }: { jobId: string }) {
   if (loadErr !== null) return <div className="chat office"><main className="chat-main"><LoadError what="这个办公任务" message={loadErr} onRetry={() => setReload((k) => k + 1)} /></main></div>;
   if (!job) return <div className="chat office"><main className="chat-main"><div className="office-loading"><KimiPulse size="md" label="正在载入" /></div></main></div>;
 
-  const submit = async () => {
-    if (!text.trim() || busy) return;
+  const submit = async (words: string) => {
+    if (!words.trim() || busy) return;
+    setText(words);
     setErr(null);
     if (!(await ensureAiNotice(api.aiNotice, api.ackAiNotice, "office"))) return;
     setConfirm(true);
@@ -499,6 +491,7 @@ function OfficeJobView({ jobId }: { jobId: string }) {
         {job.status !== "closed" && (
           <div className="chat-composer-wrap">
             <OfficeComposer
+              scopeKey={`office:${jobId}`}
               text={text}
               setText={setText}
               staged={staged}
@@ -507,7 +500,7 @@ function OfficeJobView({ jobId }: { jobId: string }) {
               busy={busy}
               disabled={!canRevise}
               {...(reviseReason ? { disabledReason: reviseReason } : {})}
-              onSubmit={() => void submit()}
+              onSubmit={(t) => void submit(t)}
               onError={setErr}
             />
             <p className="composer-foot office-scope" title={OFFICE_SCOPE_NOTE}>{OFFICE_SCOPE_SHORT}</p>
@@ -561,7 +554,7 @@ function TurnBlock({ job, turn, open, onOpen }: { job: OfficeJob; turn: OfficeTu
       </div>
       <div className="msg msg-assistant office-answer">
         {turn.status === "running" || turn.status === "queued" ? (
-          <TurnWait mode={job.mode} since={turn.created_at} queued={turn.status === "queued"} queueAhead={job.queue_ahead ?? null} />
+          <TurnWait mode={job.mode} since={turn.created_at} queued={turn.status === "queued"} queueAhead={job.queue_ahead ?? null} step={job.progress?.text ?? null} />
         ) : turn.status === "failed" || turn.status === "cancelled" ? (
           <div className="banner banner-red">{turn.error?.message ?? "这一轮没有做成"}</div>
         ) : (
@@ -589,23 +582,19 @@ function TurnBlock({ job, turn, open, onOpen }: { job: OfficeJob; turn: OfficeTu
   );
 }
 
-function TurnWait({ mode, since, queued, queueAhead }: { mode: OfficeMode; since: string; queued: boolean; queueAhead: number | null }) {
-  const ms = useElapsed(Date.parse(since));
+function TurnWait({ mode, since, queued, queueAhead, step }: { mode: OfficeMode; since: string; queued: boolean; queueAhead: number | null; step: string | null }) {
   // 第 78 批：排队（前面有任务在做、或本所同时在做的已满）——不是失败，前面做完自动开始
   const waiting = queued && queueAhead != null;
   return (
-    <div className="chat-wait" role="status">
-      <div className="chat-wait-head">
-        <KimiPulse size="md" />
-        <span className="chat-wait-title">{waiting ? "排队中…" : queued ? "正在发出…" : `正在做${OFFICE_MODE_INFO[mode].label}…`}</span>
-        <span className="chat-wait-time">{waiting ? "已等" : "已用时"} {fmtWait(ms)}</span>
-      </div>
-      <div className="chat-wait-hint">
-        {waiting
+    <Working
+      label={waiting ? "排队中" : queued ? "正在发出" : (step ?? `正在做${OFFICE_MODE_INFO[mode].label}`)}
+      since={Date.parse(since)}
+      hint={
+        waiting
           ? `${queueAhead ? `前面还有 ${queueAhead} 个在排，` : ""}你已有 2 个办公任务在做或本所同时在做的已满：前面的做完后自动开始，不用重新提交；不想等可以关闭这个任务。`
-          : `${OFFICE_MODE_INFO[mode].time}。可以离开这页，做好后侧栏“办公任务”会更新。`}
-      </div>
-    </div>
+          : `${OFFICE_MODE_INFO[mode].time}。可以离开这页，做好后侧栏“办公任务”会更新。`
+      }
+    />
   );
 }
 
@@ -618,7 +607,7 @@ const EXT_LABEL: Record<string, string> = { pptx: "PPT", docx: "Word", xlsx: "Ex
 const previewPagesOf = (turn: OfficeTurn, file: OfficeFile) =>
   turn.files.filter((f) => f.kind === "preview" && f.path.startsWith(`preview/${stemOf(file.path)}/`)).sort((a, b) => a.path.localeCompare(b.path, "en", { numeric: true }));
 const isImageExt = (ext: string) => ext === "png" || ext === "jpg" || ext === "jpeg";
-const HTML_EXT = new Set(["docx", "xlsx", "md", "csv", "html"]);
+const TEXT_EXT = new Set(["md", "csv", "html"]);
 
 /** 对话里的文件卡（Kimi 客户端同款）：缩略图 + 文件名 + 类型与大小 + “打开”；点开在右侧查看栏看、保存。 */
 function FileCard({ jobId, turn, file, on, onOpen }: { jobId: string; turn: OfficeTurn; file: OfficeFile; on: boolean; onOpen: () => void }) {
@@ -645,19 +634,21 @@ function FileCard({ jobId, turn, file, on, onOpen }: { jobId: string; turn: Offi
 /** 存到本机的默认文件名：PDF、图片、CSV 加不了看得见的标识，写在文件名上（Word、Excel、PPT 的标识在文件里）。 */
 export const internalName = (path: string): string => (/\.(?:docx|xlsx|pptx|md|txt|html?)$/i.test(path) ? path : path.replace(/(\.[A-Za-z0-9]{1,8})?$/, (ext) => `（AI 辅助·内部稿）${ext}`));
 
-/** 右侧查看栏：PPT 逐页预览、Word / Excel 版式预览、图片原图；保存到本机后可用 Office / WPS 打开。 */
+/** 右侧查看栏：Word、Excel、PPT、PDF 按真实版面看，图片看原图；保存到本机后可用 Office / WPS 打开。 */
 function OfficeViewer({ jobId, turn, file, onClose }: { jobId: string; turn: OfficeTurn; file: OfficeFile; onClose: () => void }) {
   const ext = extOf(file.path);
-  const pages = useMemo(() => previewPagesOf(turn, file), [turn.files, file.path]);
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState<{ text: string; err?: boolean } | null>(null);
-  const [html, setHtml] = useState<{ html: string; office: boolean } | null>(null);
+  const [html, setHtml] = useState<string | null>(null);
   const [htmlErr, setHtmlErr] = useState<string | null>(null);
-  const wantsHtml = pages.length === 0 && HTML_EXT.has(ext);
+  const layout = isOfficeFile(file.path);
+  const wantsHtml = TEXT_EXT.has(ext);
   useEffect(() => {
     if (!wantsHtml) return;
     let live = true;
-    (ext === "docx" || ext === "xlsx" ? api.officeFileHtml(jobId, turn.turn, file.path).then((r) => ({ html: r.html, office: true })) : api.officeFileData(jobId, turn.turn, file.path).then((r) => ({ html: utf8Of(r.data_base64), office: false })))
+    api
+      .officeFileData(jobId, turn.turn, file.path)
+      .then((r) => utf8Of(r.data_base64))
       .then((h) => live && setHtml(h))
       .catch((e) => live && setHtmlErr(e instanceof Error ? e.message : String(e)));
     return () => {
@@ -705,54 +696,23 @@ function OfficeViewer({ jobId, turn, file, onClose }: { jobId: string; turn: Off
         </p>
       )}
       <div className="office-viewer-body">
-        {pages.length > 0 ? (
-          <PageViewer jobId={jobId} turn={turn.turn} pages={pages} />
+        {layout ? (
+          <OfficeView source={{ office: { job_id: jobId, turn: turn.turn, output: file.path } }} title={file.path} />
         ) : isImageExt(ext) ? (
           <OfficeImage jobId={jobId} turn={turn.turn} path={file.path} className="office-image-full" alt={file.path} />
         ) : wantsHtml ? (
           htmlErr ? (
             <p className="office-viewer-empty office-file-err" role="alert">预览没有打开：{htmlErr}。可以先保存到本机，用 Office / WPS 打开。</p>
           ) : html ? (
-            <SafePreview filename={ext === "md" || ext === "csv" ? `${file.path}.txt` : file.path} text={html.html} office={html.office} compactNote />
+            <TextPreview filename={ext === "md" || ext === "csv" ? `${file.path}.txt` : file.path} text={html} />
           ) : (
             <div className="office-viewer-empty"><KimiPulse size="md" label="正在打开预览" /></div>
           )
         ) : (
-          <p className="office-viewer-empty muted">{ext === "pdf" ? "PDF 版本不在这里预览：保存到本机后用阅读器打开。" : "这种文件不在这里预览：保存到本机后打开。"}</p>
+          <p className="office-viewer-empty muted">这种文件不在这里预览：保存到本机后打开。</p>
         )}
       </div>
     </aside>
-  );
-}
-
-/** 逐页预览：大图 + 缩略图条（点缩略图或左右键翻页）。 */
-function PageViewer({ jobId, turn, pages }: { jobId: string; turn: number; pages: OfficeFile[] }) {
-  const [i, setI] = useState(0);
-  const cur = pages[Math.min(i, pages.length - 1)]!;
-  return (
-    <div className="office-pages">
-      <div
-        className="office-page-main"
-        tabIndex={0}
-        aria-label={`第 ${i + 1} 页，共 ${pages.length} 页（左右键翻页）`}
-        onKeyDown={(e) => {
-          if (e.key === "ArrowRight") setI((x) => Math.min(pages.length - 1, x + 1));
-          if (e.key === "ArrowLeft") setI((x) => Math.max(0, x - 1));
-        }}
-      >
-        <OfficeImage jobId={jobId} turn={turn} path={cur.path} className="office-page-img" alt={`第 ${i + 1} 页`} />
-        <span className="office-page-no">
-          {i + 1} / {pages.length}
-        </span>
-      </div>
-      <div className="office-thumbs" role="list">
-        {pages.map((p, n) => (
-          <button key={p.path} role="listitem" className={`office-thumb${n === i ? " on" : ""}`} onClick={() => setI(n)} aria-label={`第 ${n + 1} 页`}>
-            <OfficeImage jobId={jobId} turn={turn} path={p.path} className="office-thumb-img" alt="" />
-          </button>
-        ))}
-      </div>
-    </div>
   );
 }
 

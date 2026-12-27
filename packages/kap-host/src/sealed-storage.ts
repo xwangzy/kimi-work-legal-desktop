@@ -4,24 +4,25 @@
  * - `SealedFileStorageService`：替换引擎的 `IFileSystemStorageService`（经种子注入，零引擎补丁）。会话转录 `wire.jsonl`、会话与计划状态、
  *   文件历史快照块、后台任务输出、会话索引脏标记都经它写盘——一律是 KWE1 密文：整文件写入为单条记录的追加日志（原子：临时文件 + fsync + rename），
  *   追加为逐条认证的记录（断电残尾在下次追加前截断）；读出时解封。未加密的旧文件按原样读出，下一次写入即加密（迁移见 migrateHomeDir）。
- * - `sealedJournalIo`：ZP-9a 注入点——kap-server 的 WS 事件日志 `server/events/*.jsonl` 同样以追加日志密文落盘。
+ * - 引擎 2.10.1 起不再另写事件日志：旧版留在 `server/events` 的文件不再读取，迁移时删除。
  * - 同一路径的读改写按路径串行（追加与整文件写入不交错）。
  * 文件名、目录结构、文件数量、精确明文长度（分块格式可由盘上长度算出；追加日志可见每条记录的长度与条数）与时间不加密（如实残余）。
  */
 import { randomBytes } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import { mkdir, open, readdir, readFile, rename, rm, stat, truncate, unlink, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { AtRestError, HEADER_BYTES, isSealed, type ZoneCodec } from "@zr-legal/at-rest";
 import { retryWin } from "@zr-legal/file-broker";
 import { slog } from "@zr-legal/safe-log";
-import { toStorageIoError, type JournalIo } from "../vendor/kap-embed/kap-embed.mjs";
+import { toStorageIoError } from "../vendor/kap-embed/kap-embed.mjs";
 
 const isEnoent = (e: unknown) => (e as NodeJS.ErrnoException)?.code === "ENOENT";
 
-/** 追加日志文件的写入器：缓存每个路径的记录数与盘上长度（避免每次追加都整文件扫描），同一路径串行。 */
+/** 追加日志文件的写入器：缓存每个路径的记录数、盘上长度与明文长度（避免每次追加、每次问长度都整文件扫描），同一路径串行。 */
 export class SealedLogFiles {
   private readonly chains = new Map<string, Promise<unknown>>();
-  private readonly cache = new Map<string, { diskSize: number; records: number; header: Buffer }>();
+  private readonly cache = new Map<string, { diskSize: number; plainSize: number; records: number; header: Buffer }>();
 
   private readonly codec: ZoneCodec;
   private readonly modes: { dir: number; file: number };
@@ -64,20 +65,19 @@ export class SealedLogFiles {
     return disk;
   }
 
-  async plainSize(path: string): Promise<number | undefined> {
-    const c = this.cache.get(path);
-    let st;
+  /** 明文长度（不存在返回 undefined）。引擎在读写会话记录前后同步核对长度，判断文件是否被外部改动。 */
+  plainSizeSync(path: string): number | undefined {
     try {
-      st = await stat(path);
+      const c = this.cache.get(path);
+      if (c && c.diskSize === statSync(path).size) return c.plainSize;
+      const disk = readFileSync(path);
+      if (isSealed(disk)) return this.codec.plainSize(disk);
+      if (this.strict && disk.length > 0) this.plaintextRefused(path);
+      return disk.length;
     } catch (e) {
       if (isEnoent(e)) return undefined;
       throw e;
     }
-    if (c && c.diskSize === st.size) return this.codec.plainSize(await readFile(path));
-    const disk = await readFile(path);
-    if (isSealed(disk)) return this.codec.plainSize(disk);
-    if (this.strict && disk.length > 0) this.plaintextRefused(path);
-    return disk.length;
   }
 
   /** 整文件原子写入：单条记录的新日志（临时文件 + fsync + rename；同目录）。 */
@@ -99,7 +99,7 @@ export class SealedLogFiles {
       await unlink(tmp).catch(() => {});
       throw e;
     }
-    this.cache.set(path, { diskSize: HEADER_BYTES + body.length, records: plain.length > 0 ? 1 : 0, header });
+    this.cache.set(path, { diskSize: HEADER_BYTES + body.length, plainSize: plain.length, records: plain.length > 0 ? 1 : 0, header });
   }
 
   /** 追加一条记录（必要时先截断残尾；旧格式或旧代的文件先整体按当前格式重写）。 */
@@ -139,7 +139,7 @@ export class SealedLogFiles {
         return;
       }
       if (r.torn) await truncate(path, r.validLength);
-      c = { diskSize: r.validLength, records: r.records, header: Buffer.from(disk.subarray(0, HEADER_BYTES)) };
+      c = { diskSize: r.validLength, plainSize: this.codec.plainSize(disk.subarray(0, r.validLength)), records: r.records, header: Buffer.from(disk.subarray(0, HEADER_BYTES)) };
     }
     if (plain.length === 0) return;
     const rec = this.codec.record(c.header, c.records, plain);
@@ -150,7 +150,7 @@ export class SealedLogFiles {
     } finally {
       await fh.close();
     }
-    this.cache.set(path, { diskSize: c.diskSize + rec.length, records: c.records + 1, header: c.header });
+    this.cache.set(path, { diskSize: c.diskSize + rec.length, plainSize: c.plainSize + plain.length, records: c.records + 1, header: c.header });
   }
 
   async remove(path: string): Promise<void> {
@@ -163,7 +163,7 @@ export class SealedLogFiles {
   }
 }
 
-/** 引擎持久化存储（实现 IFileSystemStorageService 的 12 个方法；语义对齐上游 node-fs 实现）。 */
+/** 引擎持久化存储（实现 IFileSystemStorageService ；语义对齐上游 node-fs 实现）。 */
 export class SealedFileStorageService {
   declare readonly _serviceBrand: undefined;
   private readonly files: SealedLogFiles;
@@ -249,8 +249,13 @@ export class SealedFileStorageService {
 
   async size(scope: string, key: string): Promise<number | undefined> {
     const p = this.pathFor(scope, key);
+    return this.files.serial(p, async () => this.sizeSync(scope, key));
+  }
+
+  sizeSync(scope: string, key: string): number | undefined {
+    const p = this.pathFor(scope, key);
     try {
-      return await this.files.serial(p, () => this.files.plainSize(p));
+      return this.files.plainSizeSync(p);
     } catch (e) {
       throw toStorageIoError(e, { path: p, op: "stat" });
     }
@@ -271,35 +276,14 @@ export class SealedFileStorageService {
   async close(): Promise<void> {}
 }
 
-/** ZP-9a：kap-server 事件日志的加密 I/O（追加日志密文；按行读出明文）。 */
-export function sealedJournalIo(codec: ZoneCodec, o: { strict?: boolean } = {}): JournalIo {
-  const files = new SealedLogFiles(codec, { strict: o.strict ?? false });
-  return {
-    appendText: (path, text) => files.serial(path, () => files.append(path, Buffer.from(text, "utf8"), false)),
-    async *readLines(path) {
-      const all = await files.serial(path, () => files.read(path));
-      if (!all) {
-        const e = new Error(`ENOENT: ${path}`) as NodeJS.ErrnoException;
-        e.code = "ENOENT";
-        throw e;
-      }
-      const text = all.toString("utf8");
-      const lines = text.split("\n");
-      if (lines.at(-1) === "") lines.pop();
-      for (const l of lines) yield l;
-    },
-    remove: (path) => files.serial(path, () => files.remove(path)),
-  };
-}
-
 /**
- * 存量迁移（第 1 步 1-14）：引擎状态目录里的明文文件就地改写为密文（引擎打开前执行）；可丢弃的明文（引擎文件日志、minidb 查询库）直接删除。
+ * 存量迁移（第 1 步 1-14）：引擎状态目录里的明文文件就地改写为密文（引擎打开前执行）；可丢弃的内容（引擎文件日志、旧版的查询库与事件日志）直接删除。
  * 返回改写与删除的文件数。只处理常规文件，不跟随链接；已是密文的跳过。
  */
-export async function migrateHomeDir(homeDir: string, codecs: { engineFs: ZoneCodec; journal: ZoneCodec }): Promise<{ sealed: number; removed: number }> {
+export async function migrateHomeDir(homeDir: string, engineFs: ZoneCodec): Promise<{ sealed: number; removed: number }> {
   let sealed = 0;
   let removed = 0;
-  for (const dead of [join(homeDir, "logs"), join(homeDir, "cache", "query-store")]) {
+  for (const dead of [join(homeDir, "logs"), join(homeDir, "cache", "query-store"), join(homeDir, "server", "events")]) {
     try {
       await stat(dead);
       await rm(dead, { recursive: true, force: true });
@@ -340,8 +324,7 @@ export async function migrateHomeDir(homeDir: string, codecs: { engineFs: ZoneCo
       sealed++;
     }
   };
-  await walk(join(homeDir, "sessions"), codecs.engineFs);
-  await walk(join(homeDir, "server", "events"), codecs.journal);
+  await walk(join(homeDir, "sessions"), engineFs);
   // 其余由存储服务写入的顶层文件（workspaces.json、session_index.jsonl、device_id 等）
   let top: string[] = [];
   try {
@@ -355,13 +338,13 @@ export async function migrateHomeDir(homeDir: string, codecs: { engineFs: ZoneCo
     if (!st) continue;
     if (st.isDirectory()) {
       if (["sessions", "server", "w-tmp", "kwl-instructions", "logs"].includes(name)) continue;
-      await walk(p, codecs.engineFs);
+      await walk(p, engineFs);
       continue;
     }
     if (!st.isFile() || name === "mcp.json") continue;
     const disk = await readFile(p);
     if (isSealed(disk)) continue;
-    await new SealedLogFiles(codecs.engineFs).write(p, disk);
+    await new SealedLogFiles(engineFs).write(p, disk);
     sealed++;
   }
   return { sealed, removed };

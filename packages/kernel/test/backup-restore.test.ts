@@ -57,8 +57,8 @@ test("备份 → 恢复包 → 新电脑从备份恢复：身份与数据与原�
   mkdirSync(join(dirA, "bk-firm", "kap", "m-test", "work"), { recursive: true });
   const stable = randomBytes(64); // 各代备份都引用的同一个对象
   writeFileSync(join(dirA, "bk-firm", "kap", "m-test", "work", "NAMECANARY-起诉状.docx"), stable);
-  // 不进备份的路径（复核 R2A-13）：入组/认领暂存、设备导出、运行期日志与套接字、执行域临时目录、写到一半的文件
-  const skipped = ["keys/join-pending.json", "keys/activation-claim.json", "recovery/device-export.kwlr", "logs/kernel.log", "run/planted-state", "kap/m-test/w-tmp/x.bin", "kap/m-test/work/半成品.docx.part"];
+  // 不进备份的路径（复核 R2A-13；V57 A3）：文档引擎的工作夹（转换时有一两秒明文）、入组/认领暂存、设备导出、运行期日志与套接字、执行域临时目录、写到一半的文件
+  const skipped = ["keys/join-pending.json", "keys/activation-claim.json", "recovery/device-export.kwlr", "logs/kernel.log", "run/planted-state", "kap/m-test/w-tmp/x.bin", "kap/m-test/work/半成品.docx.part", "office/tmp/c1/in.docx", "office/fonts/x.bin"];
   for (const rel of skipped) {
     mkdirSync(join(dirA, "bk-firm", rel, ".."), { recursive: true });
     writeFileSync(join(dirA, "bk-firm", rel), randomBytes(32));

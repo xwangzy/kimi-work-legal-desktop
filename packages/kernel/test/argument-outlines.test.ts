@@ -55,6 +55,7 @@ test("提交 → 文书被挡 → 律师逐条确认（删一条、改写一条�
   // 一条律师已确认的事实、一条待确认的事实
   tk.kernel.db.run(`INSERT INTO matter_facts (fact_id, tenant_id, matter_id, run_id, seq, statement, kind, anchor_status, status) VALUES ('fct_ok', ?, ?, ?, 1, '被告于 2026 年 3 月 1 日签收货物', 'confirmed', 'no_document', 'confirmed')`, [a.live.tid, matter.matter_id, a.live.rid]);
   tk.kernel.db.run(`INSERT INTO matter_facts (fact_id, tenant_id, matter_id, run_id, seq, statement, kind, anchor_status, status) VALUES ('fct_open', ?, ?, ?, 2, '被告至今未付款', 'claimed', 'no_document', 'proposed')`, [a.live.tid, matter.matter_id, a.live.rid]);
+  tk.kernel.db.run(`INSERT INTO matter_facts (fact_id, tenant_id, matter_id, run_id, seq, statement, kind, anchor_status, status) VALUES ('fct_loose', ?, ?, ?, 3, '双方于 2025 年 12 月 5 日签订合同', 'claimed', 'no_document', 'proposed')`, [a.live.tid, matter.matter_id, a.live.rid]);
 
   const sub = await a.call("outline.submit", {
     doc_kind: "起诉状",
@@ -81,6 +82,8 @@ test("提交 → 文书被挡 → 律师逐条确认（删一条、改写一条�
   assert.equal(ui.length, 1);
   assert.match(ui[0].items[0].basis[0].article_text, /当事人应当按照约定全面履行自己的义务/);
   assert.deepEqual(ui[0].items[0].facts.map((f: any) => f.confirmed), [true, false]);
+  // 论点没引用、材料里又记下的事实单独列出（V56 T3）；引用过的、别的事项的不列
+  assert.deepEqual(ui[0].loose_facts, [{ fact_id: "fct_loose", statement: "双方于 2025 年 12 月 5 日签订合同" }]);
   // 至少留一条
   await assert.rejects(tk.inv("outlines.decide", { matter_id: matter.matter_id, outline_id: sub.outline_id, decisions: ["a1", "a2", "a3"].map((id) => ({ arg_id: id, keep: false })) }), /至少留一条/);
   const dec = await tk.inv("outlines.decide", {
@@ -92,7 +95,11 @@ test("提交 → 文书被挡 → 律师逐条确认（删一条、改写一条�
       { arg_id: "a3", keep: false },
     ],
     note: "违约金按合同第 8.2 条计算",
+    also_facts: ["fct_loose", "fct_open", "fct_nowhere"],
   });
+  // 只确认他勾的、且确实是“论点没引用”的那一条
+  assert.equal(dec.facts_confirmed, 1);
+  assert.deepEqual(tk.kernel.db.all(`SELECT fact_id, status FROM matter_facts WHERE matter_id = ? ORDER BY seq`, [matter.matter_id]).map((r: any) => [r.fact_id, r.status]), [["fct_ok", "confirmed"], ["fct_open", "proposed"], ["fct_loose", "confirmed"]]);
   assert.equal(dec.outline.status, "confirmed");
   await assert.rejects(tk.inv("outlines.decide", { matter_id: matter.matter_id, outline_id: sub.outline_id, decisions: [] }), /已确认/);
 

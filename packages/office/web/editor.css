@@ -1,0 +1,95 @@
+/*
+ * 编辑器界面用应用的设计令牌（设计规范“文书编辑器”一节）。
+ * 令牌由本机主机从 design-tokens 原样下发，名字统一加 --kwl- 前缀，免得和编辑器自己的变量撞名；这里只做映射，不写死颜色。
+ * 画布（纸、标尺、滚动条）的颜色也由编辑器从这些变量读。
+ */
+:root:root .theme-white,
+:root:root .theme-night {
+  --background-normal: var(--kwl-bg-surface);
+  --background-toolbar: var(--kwl-bg-surface);
+  --background-toolbar-tab: var(--kwl-bg-surface);
+  --background-toolbar-additional: var(--kwl-bg-muted);
+  --background-statusbar: var(--kwl-bg-surface);
+  --background-pane: var(--kwl-bg-surface);
+  --background-pane-additional: var(--kwl-bg-subtle);
+  --background-notification-popover: var(--kwl-bg-elevated);
+  --background-primary-dialog-button: var(--kwl-btn-primary);
+  --background-accent-button: var(--kwl-btn-primary);
+  --highlight-primary-dialog-button-hover: var(--kwl-btn-primary-hover);
+  --highlight-primary-dialog-button-pressed: var(--kwl-btn-primary-hover);
+  --text-inverse: var(--kwl-btn-primary-text);
+  --toolbar-header-document: var(--kwl-bg-surface);
+  --toolbar-header-spreadsheet: var(--kwl-bg-surface);
+  --toolbar-header-presentation: var(--kwl-bg-surface);
+  --toolbar-header-pdf: var(--kwl-bg-surface);
+  --highlight-button-hover: var(--kwl-bg-hover);
+  --highlight-button-pressed: var(--kwl-bg-active);
+  --highlight-button-pressed-hover: var(--kwl-bg-active);
+  --highlight-text-select: var(--kwl-accent);
+  --border-toolbar: var(--kwl-border-subtle);
+  --border-divider: var(--kwl-border-subtle);
+  --border-radius-toolbar: 0;
+  --layout-padding-toolbar: 0;
+  --border-regular-control: var(--kwl-border-subtle);
+  --border-control-focus: var(--kwl-focus-ring);
+  --border-fill-input-focused: var(--kwl-focus-ring);
+  --border-button-pressed-focus: var(--kwl-focus-ring);
+  --border-preview-hover: var(--kwl-border-hover);
+  --border-preview-select: var(--kwl-text-primary);
+  --text-normal: var(--kwl-text-primary);
+  --text-normal-pressed: var(--kwl-text-primary);
+  --text-secondary: var(--kwl-text-secondary);
+  --text-tertiary: var(--kwl-text-secondary);
+  --text-toolbar-header: var(--kwl-text-primary);
+  --text-link: var(--kwl-accent-text);
+  --text-link-hover: var(--kwl-accent-text);
+  --text-link-active: var(--kwl-accent-text);
+  --text-link-visited: var(--kwl-accent-text);
+  --icon-normal: var(--kwl-text-primary);
+  --icon-normal-pressed: var(--kwl-text-primary);
+  --icon-blue-primary: var(--kwl-text-primary);
+  --highlight-toolbar-tab-underline-document: var(--kwl-text-primary);
+  --highlight-toolbar-tab-underline-spreadsheet: var(--kwl-text-primary);
+  --highlight-toolbar-tab-underline-presentation: var(--kwl-text-primary);
+  --highlight-toolbar-tab-underline-pdf: var(--kwl-text-primary);
+  --toolbar-tab-line-height: 2px;
+  --shadow-toolbar: none;
+  --shadow-toolbar-style-off: none;
+  --shadow-side-panel: none;
+  --content-padding-top: 0;
+  --chb-border-checked-focus: var(--kwl-focus-ring);
+  --chb-border-normal-focus: var(--kwl-focus-ring);
+  --slider-track-background-filled: var(--kwl-text-primary);
+  --slider-thumb-background-normal: var(--kwl-text-primary);
+  --slider-thumb-background-hover: var(--kwl-text-primary);
+  --slider-thumb-background-active: var(--kwl-text-primary);
+  --border-radius-window: var(--kwl-r-md);
+  --border-radius-dropdown-menu: var(--kwl-r-sm);
+  --border-radius-button-base: var(--kwl-r-in);
+  --border-radius-form-control: var(--kwl-r-in);
+  --font-family-base: var(--kwl-font-sans);
+  --canvas-background: var(--kwl-preview-canvas);
+  --canvas-page-border: var(--kwl-border-subtle);
+  --canvas-scroll-thumb: var(--kwl-border-subtle);
+  --canvas-scroll-thumb-hover: var(--kwl-border-hover);
+  --canvas-scroll-thumb-pressed: var(--kwl-border-hover);
+  --canvas-scroll-thumb-border: var(--kwl-border-subtle);
+  --canvas-scroll-thumb-border-hover: var(--kwl-border-hover);
+  --canvas-scroll-thumb-border-pressed: var(--kwl-border-hover);
+  --canvas-scroll-thumb-target: var(--kwl-border-subtle);
+  --canvas-scroll-thumb-target-hover: var(--kwl-border-hover);
+  --canvas-scroll-thumb-target-pressed: var(--kwl-border-hover);
+}
+
+/* 滚动条收成 6px 细条，两头的箭头不露（V57 界面评审 44）：用遮罩，按得到的宽度不变 */
+#id_vertical_scroll, #id_vertical_scroll_thmbnl, #ws-v-scrollbar { -webkit-mask: linear-gradient(#000 0 0) center / 6px calc(100% - 32px) no-repeat; mask: linear-gradient(#000 0 0) center / 6px calc(100% - 32px) no-repeat; }
+#id_horizontal_scroll, #ws-h-scrollbar { -webkit-mask: linear-gradient(#000 0 0) center / calc(100% - 32px) 6px no-repeat; mask: linear-gradient(#000 0 0) center / calc(100% - 32px) 6px no-repeat; }
+
+/* 功能区：一条细线和正文分开，不用投影 */
+.toolbar { border-bottom: 1px solid var(--border-divider); }
+.toolbar .tabs li > a { font-size: 13px; }
+/* PDF 只批注：改原文、盖章、签名的入口收掉；“协作”这一组和“批注”重复 */
+[data-kind="pdf"] :is(#annot-bar-edit-text, #slot-btn-signature, #slot-btn-stamp, li[data-layout-name="toolbar-collaboration"]) { display: none !important; }
+/* 键盘走到哪看得见 */
+:root :is(.theme-white, .theme-night) :is(button, a, input, [tabindex]):focus-visible { outline: 2px solid var(--kwl-focus-ring); outline-offset: -2px; }
+@media (prefers-reduced-motion: reduce) { * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }

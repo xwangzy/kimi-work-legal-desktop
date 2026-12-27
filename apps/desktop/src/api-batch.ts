@@ -32,6 +32,8 @@ export interface BatchRow {
   filename: string;
   state: RowState;
   why: string | null;
+  /** 没读成是因为姓名没核对 */
+  unsure?: boolean;
   partial: boolean;
   blank: boolean;
   /** AI 没读成过，全靠律师自己填 */

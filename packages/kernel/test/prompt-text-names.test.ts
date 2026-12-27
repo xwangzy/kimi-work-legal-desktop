@@ -101,3 +101,22 @@ test("反向：真实的姓名照常换掉（用例的判据认得出自然人�
   // 走查发现的原句：“任务”不再被认成姓名，但同一句里真的姓名照常认出
   assert.deepEqual(personHits("模板与律师的任务说明冲突时，以律师的说明为准。证人李华说明了情况。"), ["李华"]);
 });
+
+/**
+ * 内核里写死的提示词（起草前的推演、独立复核、各项小核对、必查规定的提示）也和材料一起过闸门：
+ * “这笔钱有没有”“对方主张里律师”被认成人名以后，每个事项的代号表里都多出几位不存在的人，此后正文里同样的字也被换掉（V57 第十轮走查）。
+ */
+test("内核里的提示词：没有一处被认成自然人姓名", () => {
+  // 证书核验的说明，不发给模型
+  const NOT_PROMPT = new Set(["matter-archive.ts"]);
+  const bad: string[] = [];
+  for (const d of ["services", "executor", "executor/review"]) {
+    const dir = repo(`packages/kernel/src/${d}`);
+    for (const f of readdirSync(dir).filter((x) => x.endsWith(".ts") && !NOT_PROMPT.has(x))) {
+      const code = readFileSync(join(dir, f), "utf8").split("\n").filter((l) => !/^\s*(?:\*|\/\/|\/\*)/.test(l)).join("\n");
+      const hits = personHits(code);
+      if (hits.length > 0) bad.push(`${f}：${hits.join("、")}`);
+    }
+  }
+  assert.deepEqual(bad, [], `这些字会被换成自然人代号：${bad.join("；")}`);
+});

@@ -3,7 +3,7 @@
  * 36px 高、8px 圆角、令牌边框；键盘可用（↑↓ Home End 回车 空格 Esc Tab、键入首字跳转），带 aria-expanded 与 listbox 语义。
  * 弹出层用 fixed 定位，放在表格或可滚动容器里也不会被裁掉；滚动或改窗口大小时收起。
  */
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "./Icons.tsx";
 import { displayLabel, initialActive, moveActive, typeahead, type SelectOption } from "../lib/select-nav.ts";
 
@@ -19,6 +19,10 @@ export function Select(p: {
   disabled?: boolean;
   className?: string;
   title?: string;
+  /** 这一栏没填或填错：描红，读屏也报 */
+  invalid?: boolean;
+  /** 从别处打开：n 变一次就展开，并滚到 at 这一项（例如“以前的 6 个版本”） */
+  reveal?: { n: number; at?: string };
 }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
@@ -43,12 +47,22 @@ export function Select(p: {
     if (o.value !== p.value) p.onChange(o.value);
   };
 
+  const asked = p.reveal?.n ?? 0;
+  useEffect(() => {
+    if (!asked || p.disabled) return;
+    setActive(initialActive(p.options, p.reveal?.at ?? p.value));
+    setOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asked]);
+
   useLayoutEffect(() => {
     if (!open || !trigger.current) return;
     const r = trigger.current.getBoundingClientRect();
     const room = window.innerHeight - r.bottom;
-    setPos({ left: r.left, top: room < 240 && r.top > room ? r.top - 4 : r.bottom + 4, width: r.width, up: room < 240 && r.top > room });
-    list.current?.focus();
+    // 选项比按钮长时框会变宽：右边放不下就往左挪，一直留在窗口里
+    const wide = Math.min(Math.max(r.width, list.current?.offsetWidth ?? 0), window.innerWidth - 16);
+    setPos({ left: Math.max(8, Math.min(r.left, window.innerWidth - 8 - wide)), top: room < 240 && r.top > room ? r.top - 4 : r.bottom + 4, width: r.width, up: room < 240 && r.top > room });
+    list.current?.focus({ preventScroll: true });
   }, [open]);
 
   useEffect(() => {
@@ -76,6 +90,13 @@ export function Select(p: {
   }, [open, active]);
 
   const onTriggerKey = (e: KeyboardEvent) => {
+    // 下拉开着、焦点还在按钮上时按 Esc：只收下拉，不让外面的弹窗跟着关（V56 产品评审 P2-3：新建事项填的全丢了）
+    if (e.key === "Escape" && open) {
+      e.preventDefault();
+      e.stopPropagation();
+      close(true);
+      return;
+    }
     if (["ArrowDown", "ArrowUp", "Enter", " "].includes(e.key)) {
       e.preventDefault();
       show();
@@ -106,7 +127,8 @@ export function Select(p: {
       <button
         ref={trigger}
         type="button"
-        className={`select-trigger${empty ? " is-placeholder" : ""}${p.className ? ` ${p.className}` : ""}`}
+        className={`select-trigger${empty ? " is-placeholder" : ""}${p.invalid ? " is-invalid" : ""}${p.className ? ` ${p.className}` : ""}`}
+        aria-invalid={p.invalid || undefined}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? `${id}-list` : undefined}
@@ -128,12 +150,14 @@ export function Select(p: {
           aria-label={p["aria-label"]}
           aria-activedescendant={active >= 0 ? `${id}-o${active}` : undefined}
           className={`select-list${pos?.up ? " up" : ""}`}
-          style={pos ? { left: pos.left, top: pos.top, minWidth: pos.width } : { visibility: "hidden" }}
+          // 量好位置之前先透明：用 visibility 隐藏的元素拿不到焦点，第一次打开时方向键与回车就不起作用
+          style={pos ? { left: pos.left, top: pos.top, minWidth: pos.width } : { opacity: 0 }}
           onKeyDown={onListKey}
         >
           {p.options.map((o, i) => (
+            <Fragment key={o.value}>
+            {o.group && o.group !== p.options[i - 1]?.group && <li role="presentation" className="select-group">{o.group}</li>}
             <li
-              key={o.value}
               id={`${id}-o${i}`}
               data-i={i}
               role="option"
@@ -151,6 +175,7 @@ export function Select(p: {
               <span>{o.label}</span>
               {o.hint ? <span className="select-hint">{o.hint}</span> : null}
             </li>
+            </Fragment>
           ))}
         </ul>
       )}
@@ -163,14 +188,18 @@ export const MATERIAL_ROLES = [
   { value: "ours", label: "我方" },
   { value: "theirs", label: "对方" },
   { value: "reference", label: "参考" },
+  // 内部材料（P1-7）：不进证据页、证据清单与导出，给 AI 的材料清单里写明不提交
+  { value: "internal", label: "内部" },
 ] as const;
 export type MaterialRole = (typeof MATERIAL_ROLES)[number]["value"];
 
-export function RolePills(p: { value: MaterialRole | null | undefined; onChange: (v: MaterialRole | null) => void; disabled?: boolean; name: string }) {
+/** guess：本机给的建议（虚线框），点一下才算标上；标了别的、只有“像内部材料”时仍提示一次（P1-7）。 */
+export function RolePills(p: { value: MaterialRole | null | undefined; onChange: (v: MaterialRole | null) => void; disabled?: boolean; name: string; guess?: { role: MaterialRole; why: string } }) {
   return (
     <span className="role-pills" role="radiogroup" aria-label={`${p.name} 的用途`}>
       {MATERIAL_ROLES.map((r) => {
         const on = p.value === r.value;
+        const guess = !on && !p.disabled && p.guess?.role === r.value ? p.guess : null;
         return (
           <button
             key={r.value}
@@ -178,9 +207,9 @@ export function RolePills(p: { value: MaterialRole | null | undefined; onChange:
             role="radio"
             aria-checked={on}
             aria-label={r.label}
-            className={`role-pill role-${r.value}${on ? " on" : ""}`}
+            className={`role-pill role-${r.value}${on ? " on" : ""}${guess ? " guess" : ""}`}
             disabled={p.disabled}
-            title={on ? `再点一下取消“${r.label}”` : `标为${r.label}材料`}
+            title={on ? `再点一下取消“${r.label}”` : guess ? `像是${r.value === "internal" ? "内部材料，不提交" : `${r.label}材料`}（${guess.why}）。点一下标上` : r.value === "internal" ? "标为内部材料：不提交、不进证据页和证据清单" : `标为${r.label}材料`}
             onClick={() => p.onChange(on ? null : r.value)}
           >
             {r.label}

@@ -27,8 +27,8 @@ test("版本括注解析：修正、修订按通过年份；施行按施行日�
   assert.equal(versionNoteOf("《最高人民法院关于审理民间借贷案件适用法律若干问题的规定》（法释〔2020〕17号）第二十五条"), null);
 });
 
-test("P0：库里没收的旧版本（公司法 2018、民诉法 2021）不再判“来源与适用版本已核”", () => {
-  for (const t of ["《中华人民共和国公司法》（2018年修正）第二十条", "《中华人民共和国公司法（2018年修正）》第一百八十二条", "《中华人民共和国民事诉讼法》（2021年修正）第二百六十条"]) {
+test("P0：库里没收的旧版本（公司法 2013、民诉法 2021）不再判“来源与适用版本已核”", () => {
+  for (const t of ["《中华人民共和国公司法》（2013年修正）第二十条", "《中华人民共和国公司法（2013年修正）》第一百八十二条", "《中华人民共和国民事诉讼法》（2021年修正）第二百六十条"]) {
     const v = one(t);
     assert.equal(v.state, CitationState.intercepted, t);
     assert.ok(v.reasons.some((r) => r.startsWith("version_not_collected:")), t);
@@ -46,16 +46,22 @@ test("库里收了旧版：律师法（2017年修正）在 2026-11-24 报版本�
   assert.equal(v.state, CitationState.intercepted);
   assert.ok(v.reasons.some((r) => r.startsWith("version_mismatch:")), v.reasons.join("|"));
   assert.equal(one("《中华人民共和国律师法》（2017年修正）第三十八条", "2026-05-01").state, CitationState.supportPending);
+  // V57 收了公司法 2018 年修正文本：现在的时点报版本不符，2024 年 6 月照常核
+  assert.ok(one("《中华人民共和国公司法》（2018年修正）第二十条").reasons.some((r) => r.startsWith("version_mismatch:")));
+  assert.equal(one("《中华人民共和国公司法》（2018年修正）第十六条", "2024-06-10").state, CitationState.supportPending);
+  // 后面跟着的条号也是那一版的
+  const chain = citationsVerify(lawdb, { text: "《公司法》（2018年修正）第十六条、第二十条；公司法（2018年修正）第二十一条、第二十二条", as_of: "2026-11-24" }).verdicts;
+  assert.deepEqual(chain.map((x) => [x.article, x.reasons[0]!.split(":")[0]]), [[16, "version_mismatch"], [20, "version_mismatch"], [21, "version_mismatch"], [22, "version_mismatch"]]);
   const out = one("《中华人民共和国律师法》（2017年修正）第六十三条");
   assert.ok(out.reasons.some((r) => r.startsWith("article_out_of_range:")), "旧版只有 60 条");
 });
 
 test("签发页归“须人工核对”（不是已核、也不是定性错误）；交付前检查报回", () => {
-  const docx = createDocx("法律意见书", [{ heading: "依据", paragraphs: ["依据《中华人民共和国公司法》（2018年修正）第二十条，股东不得滥用股东权利。"] }] as any);
+  const docx = createDocx("法律意见书", [{ heading: "依据", paragraphs: ["依据《中华人民共和国公司法》（2013年修正）第二十条，股东不得滥用股东权利。"] }] as any);
   const c = checkArtifactCitations(lawdb, "法律意见书.docx", docx, "2026-11-24");
   assert.equal(c.outside_registry, 1);
   assert.equal(c.verified, 0);
   assert.equal(c.wrong, 0);
-  const r = checkDeliverable("法律意见书", [{ heading: "依据", paragraphs: ["依据《中华人民共和国公司法》（2018年修正）第二十条，股东不得滥用股东权利。"] }], { lawdb, asOf: "2026-11-24", docx });
-  assert.ok(r.issues.some((i) => i.kind === "citation" && /2018年修正/.test(i.fix)), JSON.stringify(r.issues));
+  const r = checkDeliverable("法律意见书", [{ heading: "依据", paragraphs: ["依据《中华人民共和国公司法》（2013年修正）第二十条，股东不得滥用股东权利。"] }], { lawdb, asOf: "2026-11-24", docx });
+  assert.ok(r.issues.some((i) => i.kind === "citation" && /2013年修正/.test(i.fix)), JSON.stringify(r.issues));
 });

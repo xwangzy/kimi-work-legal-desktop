@@ -34,3 +34,9 @@ test("macOS 宋体 PDF：原始文本层是部首码位，抽取结果是统一�
   assert.doesNotMatch(text, RADICALS);
   assert.match(text.replace(/\n/g, ""), /甲方（买方）与乙方（卖方）依据《中华人民共和国民法典》第一条/);
 });
+
+test("设了打开密码的、不完整的 PDF：用中文说清楚怎么办，不把底层库的英文报给律师（V57 D-1042）", async () => {
+  const locked = readFileSync(fileURLToPath(new URL("./fixtures/needs-password.pdf", import.meta.url)));
+  await assert.rejects(extractPdfText(locked), /设了打开密码[\s\S]*另存一份不带密码的/);
+  await assert.rejects(extractPdfText(Buffer.from("%PDF-1.7\n这不是一份完整的 PDF")), /读不开，文件可能不完整/);
+});

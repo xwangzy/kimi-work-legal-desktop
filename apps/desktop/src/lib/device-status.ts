@@ -16,7 +16,7 @@ export function deviceSafetyTile(domainOk: boolean, gateOk: boolean, o: { envWar
   if (!domainOk) return { tone: "warn", line: "案卷已加密保存；表格计算暂时用不了，用到时会提示你" };
   if (!gateOk) return { tone: "warn", line: "案卷已加密保存；暂时连不上 AI 和联网检索，用到时会提示你" };
   if ((o.envWarn ?? 0) > 0) return { tone: "warn", line: `案卷加密存在这台电脑上；有 ${o.envWarn} 项电脑设置要请 IT 处理（见下方“电脑环境”）` };
-  return { tone: "ok", line: "案卷加密存在这台电脑上；每次发给 AI 的内容都有记录可查" };
+  return { tone: "ok", line: "案卷加密存在这台电脑上；每次任务发给 AI 的时间、字数和文字都能在“数据去向”里查到" };
 }
 
 // ─── 第 56 批：备份与安全页的“一条状态 + 纵向三步” ───

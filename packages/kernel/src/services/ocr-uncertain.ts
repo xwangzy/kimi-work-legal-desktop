@@ -43,6 +43,11 @@ function latestParse(db: KernelDb, documentVersionId: string): string | null {
   return db.get<{ parse_version_id: string }>(`SELECT parse_version_id FROM parse_versions WHERE document_version_id = ? ORDER BY created_at DESC LIMIT 1`, [documentVersionId])?.parse_version_id ?? null;
 }
 
+/** 这份材料最新一次识别里，要对照原件的是哪几个字：金额、日期、证号里认不准的，和校验对不上的（材料行、对照页都写明，不只说“这一页识别不清”）。 */
+export function unclearIn(db: KernelDb, documentVersionId: string): OcrFlag[] {
+  return spansOf(db, documentVersionId, new Map()).map(({ probe: _p, ...rest }) => rest).slice(0, 40);
+}
+
 /** 一份材料的认不准处（按材料缓存，一次列表只查一次）。 */
 function spansOf(db: KernelDb, documentVersionId: string, cache: Map<string, (OcrFlag & { probe: Probe })[]>): (OcrFlag & { probe: Probe })[] {
   const hit = cache.get(documentVersionId);

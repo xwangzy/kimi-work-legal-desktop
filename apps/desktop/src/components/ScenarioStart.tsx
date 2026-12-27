@@ -9,6 +9,7 @@
  * “这个方法会怎么做”默认折叠。主按钮写动词（开始审查 / 开始整理…），按下即发起；依据未齐等需要处理的情况转到发起确认。
  */
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { dateWrong } from "../lib/date-input.ts";
 import { api, MATERIAL_ACCEPT, pickMaterialFolder, pickMaterials, type CardPrefillValue, type Matter, type MaterialFile, type RuleSet, type RunPolicyView } from "../api.ts";
 import { ModelPicker, useModelCatalog } from "./ModelPicker.tsx";
 import { modelChoices } from "../lib/model-choices.ts";
@@ -18,16 +19,17 @@ import { notifyDataChanged } from "../lib/events.ts";
 import { nav } from "../App.tsx";
 import type { ScenarioCard } from "../lib/scenarios.ts";
 import type { ScenarioField } from "../lib/scenarios.ts";
-import { briefFilename, briefGoalLine, buildGoal, canStartPartial, caseGap, materialScopeText, preselectDocs, relatedUnpicked, docArgsFor, fieldRedirect, getsPlain, guessContractType, LINE_LABELS, lineMismatchText, missingMaterialsText, primaryOutputOf, deliverableSubtitle, materialsShort, sideOptionFor, skillArgsOf, stanceChipText, splitIssues, startPanelBrief, startPanelInitial, wordDocGap } from "../lib/scenarios.ts";
+import { briefFilename, briefGoalLine, buildGoal, canStartPartial, readerOf, type Reader, startGaps, caseGap, materialScopeText, preselectDocs, relatedUnpicked, leftNames, leftOut, docArgsFor, fieldRedirect, getsPlain, guessContractType, guessLetterType, LINE_LABELS, lineMismatchText, isCompareCard, pairDrafts, missingMaterialsText, primaryOutputOf, deliverableSubtitle, materialsShort, sideOptionFor, skillArgsOf, stanceChipText, splitIssues, startPanelBrief, startPanelInitial, wordDocGap } from "../lib/scenarios.ts";
 import { localDay } from "../lib/recovery-reminder.ts";
 import { cardForm, compareSlots, consentFirst, extraPlaceholder, helpOnlyRestatesDefault, isCalcCard, materialsHint, provisionalSendLine, sectionOrder, sectionTitle, selectDefaultPlaceholder, sendLine, stanceMismatchText } from "../lib/card-layout.ts";
 import { agentLabelFor, agentsLine, PARTIES_PREFIX, partiesDigest, withPartiesDoc } from "../lib/parties.ts";
 import { PartiesDialog, usePartiesInfo } from "./PartiesInfo.tsx";
 import { Icon } from "./Icons.tsx";
+import { MatterMenu } from "./MatterMenu.tsx";
 import { FileTypeIcon } from "./ArtifactRow.tsx";
 import { Modal } from "./Modal.tsx";
 import { useDismiss } from "./useDismiss.ts";
-import { scenarioChoice } from "./ModeSelector.tsx";
+import { cardPlanFirst, scenarioChoice, type ModeChoice } from "./ModeSelector.tsx";
 import { launchRun, prepareStart, RunSheet, type PendingStart } from "./RunSheet.tsx";
 import { startExtras } from "../lib/pending-options.ts";
 import type { LengthTarget, ViewingRef } from "../api-matter-ask.ts";
@@ -35,6 +37,7 @@ import { LengthPick } from "./LengthPick.tsx";
 import { StartHintBanner } from "./StartHint.tsx";
 import { BusyLabel, ListSkeleton } from "./Loading.tsx";
 import { startHintOf, type StartHint } from "../lib/start-block.ts";
+import { namesClear, namesLeft } from "./SendPoints.tsx";
 import { SendSummary } from "./SendSummary.tsx";
 import { SendPoints } from "./SendPoints.tsx";
 import { DateField } from "./DateField.tsx";
@@ -44,12 +47,17 @@ import { scenarioIcon } from "./ScenarioIcon.tsx";
 import { BasisDialog } from "./BasisDialog.tsx";
 import { ensureAiNotice } from "../lib/ai-notice.ts";
 import { QuickLine } from "./QuickLine.tsx";
+import { matterDoubt } from "../lib/matter-fit.ts";
+import { knownValues } from "../lib/known-values.ts";
 import { quickAsks, quickLead, servedDefault, sideMustPick, type Expect } from "../lib/quick-start.ts";
 import { invokeExpect } from "../api-home.ts";
 import { NO_CHOICE, type LearnedChoice } from "../lib/learned-page.ts";
 import { BATCH_CARD } from "../lib/batch-page.ts";
 import { matterTabPath } from "../lib/matter-tab.ts";
 import { NeedsLine } from "./NeedsLine.tsx";
+import { NO_KNOWLEDGE } from "../lib/kb-page.ts";
+import type { KnowledgeChoice } from "../api-kb.ts";
+import { KbForRun } from "./KbForRun.tsx";
 import { LearnedForRun } from "./LearnedForRun.tsx";
 import { PaceLine } from "./PaceLine.tsx";
 import { casework } from "../api-casework.ts";
@@ -72,12 +80,16 @@ interface Props {
   policy: RunPolicyView | null;
   /** 从输入框带来的任务描述（作为补充要求）。 */
   initialExtra?: string;
+  /** 律师在输入框里附上、勾选或 @ 的材料：有就照这几份勾，不再按方法预选 */
+  picked?: readonly string[];
   onImport: (files: FileList | MaterialFile[]) => Promise<void> | void;
   onClose: () => void;
   /** V55 一句话入口：先只显示一行确认；点“全部选项”再展开成整个面板。 */
-  quick?: { /** 换个方法 */ onSwitch: () => void; /** 不用方法，按描述交给助手 */ onPlain: () => void };
+  quick?: { /** 只按字面配上的（模型没答上来） */ unsure?: boolean; /** 换个技能 */ onSwitch: () => void; /** 不用技能，按描述交给助手 */ onPlain: () => void; /** 只要一个回答，不出文件 */ onAnswer?: () => void; /** 会查哪些库、还可能是哪几种做法 */ info?: ReactNode; /** 原话提到的当事人所在的别的事项 */ elsewhere?: readonly { title: string; no_cloud?: boolean }[]; /** 换一个事项 */ onMatter?: () => void };
   /** 第 78 批：在面板里记录了客户授权（预填前）——上层换成新的事项对象。 */
   onMatterUpdated?: (m: Matter) => void;
+  /** 输入框里当前选的做法：选过“先看计划”的，卡片跟着勾上。 */
+  pickedMode?: ModeChoice;
   /** V55 R-29：按自己的或知识库里的方法发起；from 写明是谁的、以哪个内置方法为底。 */
   method?: { id: string; from: string };
   /** V55 恢复第 3 项：从事项里说的——带上正在看的那一项，发起后留在这一页。 */
@@ -85,13 +97,21 @@ interface Props {
   onStarted?: (runId: string) => void;
 }
 
+/** 一开始勾哪几份：律师点名的优先 */
+function startDocs<D extends { document_version_id: string; filename: string }>(card: ScenarioCard, documents: readonly D[], picked: readonly string[] | undefined, said = ""): string[] {
+  const named = (picked ?? []).filter((id) => documents.some((d) => d.document_version_id === id));
+  if (named.length === 2 && isCompareCard(card)) return pairDrafts(documents.filter((d) => named.includes(d.document_version_id))) ?? [];
+  return named.length > 0 ? [...named] : preselectDocs(card, documents as D[], said);
+}
 
-export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatter, documentsFor, documents: allDocs, policy, initialExtra, onImport, onClose, onDocsChanged, onMatterUpdated, quick, method, viewing, onStarted }: Props) {
+export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatter, documentsFor, documents: allDocs, policy, initialExtra, picked, onImport, onClose, onDocsChanged, onMatterUpdated, quick, method, viewing, onStarted, pickedMode }: Props) {
   // 目标篇幅（V55 恢复第 9 项）：写进任务，做完由内核按实际字数核对
   const [length, setLength] = useState<LengthTarget | null>(null);
   const [line, setLine] = useState(!!quick);
+  const toMissing = useRef(false);
   const [fast, setFast] = useState(false);
   const [learned, setLearned] = useState<LearnedChoice>(NO_CHOICE);
+  const [knowledge, setKnowledge] = useState<KnowledgeChoice>(NO_KNOWLEDGE);
   const [expect, setExpect] = useState<Expect | null>(null);
   useEffect(() => {
     if (card.scenario !== "a1.agent_task") return;
@@ -123,8 +143,10 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
   const [docsOpen, setDocsOpen] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const day = useMemo(() => localDay(), []);
-  /** 已经存过的案情（同一段文字不重复存：点了“下一步：确认”又返回时）。 */
   const savedBrief = useRef<{ matter: string; text: string; id: string } | null>(null);
+  // 自己这次存的那份不算重名，否则一存完名字就变，任务说明里指的就不是它了
+  const briefFile = useMemo(() => briefFilename(day, card.title, documents.filter((d) => d.document_version_id !== savedBrief.current?.id).map((d) => d.filename)), [day, card, documents]);
+  /** 已经存过的案情（同一段文字不重复存：点了“下一步：确认”又返回时）。 */
   // 当事人信息（D-224）：要写身份首部的卡显示本事项已填 / 未填；发起时自动计入可读材料
   const parties = usePartiesInfo(card.needsParties && docsReady ? documents : null);
   const [partiesOpen, setPartiesOpen] = useState(false);
@@ -133,7 +155,7 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
   const partiesEditable = !!matter && (matter.lifecycle ?? "active") === "active" && !matter.is_sample;
   const [dragOver, setDragOver] = useState(false);
   const [adding, setAdding] = useState(false);
-  const [docIds, setDocIds] = useState<string[]>(() => preselectDocs(card, documents));
+  const [docIds, setDocIds] = useState<string[]>(() => startDocs(card, documents, picked, initialExtra));
   /** 本面板里刚改过的用途（未刷新事项材料前先按这里显示；保存失败即撤回）。 */
   const [roles, setRoles] = useState<Record<string, MaterialRole | null>>({});
   const [estimate, setEstimate] = useState<PendingStart | null>(null);
@@ -144,6 +166,7 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
   const [err, setErr] = useState("");
   const [errHint, setErrHint] = useState<StartHint | null>(null);
   const [confirm, setConfirm] = useState<PendingStart | null>(null);
+  const [toNames, setToNames] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const known = useRef(new Set(documents.map((d) => d.document_version_id)));
   const knownFor = useRef<string | null>(docsReady ? documentsFor : null);
@@ -154,29 +177,40 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
     if (knownFor.current !== documentsFor) {
       knownFor.current = documentsFor;
       known.current = new Set(documents.map((d) => d.document_version_id));
-      setDocIds(preselectDocs(card, documents));
+      setDocIds(startDocs(card, documents, picked, initialExtra));
       return;
     }
     const fresh = documents.filter((d) => !known.current.has(d.document_version_id)).map((d) => d.document_version_id);
     for (const d of documents) known.current.add(d.document_version_id);
-    if (fresh.length > 0) setDocIds((ids) => [...ids, ...fresh.filter((x) => !ids.includes(x))]);
+    if (fresh.length > 0)
+      setDocIds((ids) => {
+        const next = [...ids, ...fresh.filter((x) => !ids.includes(x))];
+        // 两稿一次拖进来：先后按文件名认，认不出的两格都留空请律师选——材料新的在前，照那个顺序摆就反了（V56 第六轮界面评审 Q6）
+        return isCompareCard(card) && next.length === 2 && ids.length < 2 ? (pairDrafts(documents.filter((d) => next.includes(d.document_version_id))) ?? (ids.length === 1 ? next : [])) : next;
+      });
   }, [documents, docsReady, documentsFor, card]);
 
   // 材料不齐也可先开始（UIUX 增量评审 S-4 / 历史 Demo D-5）：只限卡片声明允许的 Agent 场景（Z3 评审 #4：审合同没有合同不能先开始）；确定性流程仍须选够材料
   const [partial, setPartial] = useState(false);
+  // 企业法务线的卡：写给谁看按事项定，他可以改
+  const [readerPick, setReaderPick] = useState<Reader | null>(null);
+  const reader = readerPick ?? readerOf(card, matter);
   const goal = useMemo(() => {
     if (card.scenario !== "a1.agent_task") return extra.trim();
-    const g = [buildGoal(card, values, extra), briefGoalLine(card, brief, day)].filter(Boolean).join("\n");
+    const g = [buildGoal(card, values, extra, reader), briefGoalLine(card, brief, briefFile)].filter(Boolean).join("\n");
     // 只在材料确实还不齐时追加（复核 S6B-04：补齐材料后不能再让模型按“不齐”处理）
     return partial && card.minMaterials > docIds.length && g ? `${g}\n（材料还不齐：先按已有材料做，缺少的材料列为“待补充”，无法核实的内容标注“待补充”，不要推测。）` : g;
-  }, [card, values, extra, partial, docIds.length, brief, day]);
+  }, [card, values, extra, reader, partial, docIds.length, brief, briefFile]);
   const missing = card.fields.filter((f) => f.required && !(Array.isArray(values[f.key]) ? (values[f.key] as string[]).length : String(values[f.key] ?? "").trim()));
+  // 日期写错的和没填一样：不能照旧日期开始，也不能把写错的字交出去（V56 界面评审 N3）
+  const badDates = card.fields.filter((f) => f.kind === "date" && dateWrong(String(values[f.key] ?? "")));
   const needDocs = Math.max(0, card.minMaterials - docIds.length);
   const canPartial = canStartPartial(card) && needDocs > 0;
   // 示例事项不能存审查要点（复核 Q5-03）：从范本整理的任务在示例上不开始，免得跑完才在最后一步失败
   const sampleBlocked = !!matter?.is_sample && card.skill === "review-rules-draft";
   // 勾了一部分、同事项里还有这类任务通常要看的没勾（N-8）：提醒一句，勾不勾由律师定
   const related = relatedUnpicked(card, documents, docIds);
+  const left = matter ? leftOut(documents, docIds) : [];
   // 修改文书只认 Word 原件（V16 A4）：没有勾上 .docx 时不能开始，并写明原因
   const wordGap = docsReady ? wordDocGap(card, documents, docIds) : null;
   // 本事项已有的事实（第 55 批：原来只为“争点与证据分析”查确认数；现在 AI 任务都查——开工前就告诉律师助手手里有什么，
@@ -194,16 +228,16 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
       live = false;
     };
   }, [card.scenario, matter?.matter_id]);
-  // “争点与证据分析”只用确认过的事实（复核 R15B-01）：事项里还没有确认过的，开始前就说清楚
+  // “争点与证据分析”用全部事实（V57 D-704）：一条都没确认过的，开始前说一句会怎么标
   const confirmedFacts = card.skill === "issue-evidence-matrix" && factCounts ? factCounts.confirmed : null;
   // 没有材料、没有事实、也没写案情：不开始（助手只能凭事项名称猜案由）
   const noCase = docsReady && caseGap(card, { matterDocs: documents.length, facts: factCounts ? factCounts.confirmed + factCounts.proposed : null, brief });
-  const ready = !!matter && !sampleBlocked && docsReady && !wordGap && !noCase && missing.length === 0 && (needDocs === 0 || (canPartial && partial)) && (card.scenario !== "a1.agent_task" || goal.length > 0);
+  const ready = !!matter && !sampleBlocked && docsReady && !wordGap && !noCase && missing.length === 0 && badDates.length === 0 && (needDocs === 0 || (canPartial && partial)) && (card.scenario !== "a1.agent_task" || goal.length > 0);
   // 整理案卷（确定性流程）的“已知争点”直接交给争点矩阵框架（B-5）
   const issues = useMemo(() => (card.scenario === "s2.case_file" ? splitIssues(String(values.issues ?? "")) : []), [card.scenario, values]);
   // V18 第 43 批：场景卡缺省直接开始（步骤与字段已在本面板给律师看过）；想先看计划的勾一下，仍走计划确认
-  const [planFirst, setPlanFirst] = useState(false);
-  const value = useMemo(() => ({ goal, scenario: card.scenario, documentIds: docIds, choice: { ...scenarioChoice(policy), planFirst }, ...(issues.length > 0 ? { issues } : {}) }), [goal, card.scenario, docIds, policy, issues, planFirst]);
+  const [planFirst, setPlanFirst] = useState(() => cardPlanFirst(pickedMode, !!quick));
+  const value = useMemo(() => ({ goal, cardText: card.goal, scenario: card.scenario, documentIds: docIds, choice: { ...scenarioChoice(policy), planFirst }, ...(issues.length > 0 ? { issues } : {}) }), [goal, card.goal, card.scenario, docIds, policy, issues, planFirst]);
   // 本事项审查要点（v9.4 第 22 批，C1 #21）：审合同、回稿重审、起草合同缺省按在用的那一版；律师可本次不用
   const [rules, setRules] = useState<RuleSet | null>(null);
   const [useRules, setUseRules] = useState(true);
@@ -240,7 +274,7 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
   const model = card.scenario === "a1.agent_task" ? (models?.selected ?? null) : null;
   // 从头写的我的方法没有业务线：不按诉讼或非诉提示
   const free = !!method && card.id.startsWith("my-");
-  const opts = useMemo(() => ({ ...(model ? { model } : {}), ...(card.skill ? { skill: card.skill } : {}), label: card.title, ...(card.skill ? { skillArgs: { ...skillArgsOf(card, values), ...docArgsFor(card, pickedNames ? pickedNames.split("\n") : []) } } : {}), ...(rules && !useRules ? { reviewRules: false } : {}), ...primaryOpt(primaryOutputOf(card, values)), ...(fast ? { fast: true } : {}), ...(card.scenario === "a1.agent_task" ? { learned } : {}), ...(method ? { methodId: method.id } : {}), ...(card.scenario === "a1.agent_task" ? startExtras({ viewing: viewing ?? null, length, ...(onStarted ? { stay: onStarted } : {}) }) : {}) }), [card, values, rules, useRules, pickedNames, model, fast, learned, method?.id, viewing?.kind, viewing?.id, length, onStarted]);
+  const opts = useMemo(() => ({ ...(model ? { model } : {}), ...(card.skill ? { skill: card.skill } : {}), label: card.title, ...(card.skill ? { skillArgs: { ...skillArgsOf(card, values), ...docArgsFor(card, pickedNames ? pickedNames.split("\n") : []) } } : {}), ...(rules && !useRules ? { reviewRules: false } : {}), ...primaryOpt(primaryOutputOf(card, values)), ...(fast ? { fast: true } : {}), ...(card.scenario === "a1.agent_task" ? { learned } : {}), ...(method ? { methodId: method.id } : {}), ...(card.scenario === "a1.agent_task" ? startExtras({ viewing: viewing ?? null, length, knowledge, ...(onStarted ? { stay: onStarted } : {}) }) : {}) }), [card, values, rules, useRules, pickedNames, model, fast, learned, knowledge, method?.id, viewing?.kind, viewing?.id, length, onStarted]);
 
   // 疑似姓名核对之后重新估价
   const [reestimateTick, setReestimateTick] = useState(0);
@@ -265,7 +299,7 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
     return () => clearTimeout(t);
   }, [ready, matter, value, opts, reestimateTick]);
 
-  const start = async () => {
+  const start = async (otherOk = false) => {
     if (busy) return;
     setBusy(true);
     setErr("");
@@ -281,7 +315,10 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
       if (text) {
         let id = savedBrief.current && savedBrief.current.matter === matter.matter_id && savedBrief.current.text === text ? savedBrief.current.id : null;
         if (!id) {
-          const r = await api.importMaterialText(matter.matter_id, briefFilename(day), text);
+          // 停在授权那一步又回来改了几句再点：换掉刚存的那份，不再多存一份同名的（V56 第十轮界面评审）
+          const prev = savedBrief.current?.matter === matter.matter_id ? savedBrief.current.id : null;
+          const put = (over: string | null) => api.importMaterialText(matter.matter_id, briefFile, text, over);
+          const r = await put(prev).catch((e: unknown) => (prev ? put(null) : Promise.reject(e)));
           id = r.document_version_id;
           // 材料列表刷新后不把它自动勾上（“新导入的自动勾选”只针对律师自己添加的文件）
           known.current.add(id);
@@ -295,9 +332,17 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
       if (withParties.length !== v.documentIds.length) v = { ...v, documentIds: withParties };
       const fresh = v === value && estimate && f && f[0] === matter && f[1] === value && f[2] === opts ? estimate : null;
       const p = fresh ?? (await prepareStart(matter, v, opts));
+      if (otherOk) p.otherOk = true;
       // 依据未齐、去向有提醒：转到发起确认（在那里原地记录客户同意）
       if (p.estimate.data_where?.start_blocked || p.estimate.data_where?.warning) {
         setConfirm(p);
+        return;
+      }
+      // 有像姓名的没换成代号，估价还没回来就点了“开始”：先显示那一行，看过再点一次才发（隐私第十三轮 S1）。
+      // 换了材料马上点，新算出来的比律师看过的那个数多，也停（第十四轮）
+      if (!fresh && namesLeft(p.estimate.data_where) > namesLeft(estimate?.estimate.data_where) && !namesClear(matter.matter_id, p.estimate.data_where)) {
+        estimateFor.current = [matter, value, opts];
+        setEstimate(p);
         return;
       }
       await launchRun(p);
@@ -331,8 +376,29 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
     };
   }, [matter?.matter_id, card]);
 
+  // 事项里已经知道的先填上：程序、开庭日、争点、在这个程序里的地位（V56 产品评审）
+  useEffect(() => {
+    if (!matter || !card.fields.some((f) => ["procedure", "hearing_on", "focus_points", "side"].includes(f.key))) return;
+    let live = true;
+    void Promise.all([
+      casework.board(matter.matter_id).catch(() => null),
+      casework.proposedDeadlines(matter.matter_id).then((r) => r.items).catch(() => []),
+      casework.issues(matter.matter_id).then((r) => r.issues).catch(() => []),
+    ]).then(([board, proposed, issues]) => {
+      if (!live) return;
+      const known = knownValues(card.fields, { stage: matter.stage, stance: matter.stance, board, proposed, issues });
+      if (sideMustPick(partyRows.length, matter.stance)) delete known.side;
+      if (Object.keys(known).length > 0) setValues((cur) => ({ ...known, ...Object.fromEntries(Object.entries(cur).filter(([, v]) => (Array.isArray(v) ? v.some((x) => x.trim()) : String(v ?? "").trim()))) }));
+    });
+    return () => {
+      live = false;
+    };
+  }, [matter?.matter_id, card, partyRows.length]);
+
+  const [touched, setTouched] = useState<ReadonlySet<string>>(new Set());
   const setField = (k: string, v: string | string[]) => {
     setGuessed(null);
+    setTouched((cur) => (cur.has(k) ? cur : new Set([...cur, k])));
     setValues((cur) => ({ ...cur, [k]: v }));
   };
   // 合同类型按文件名预选（第 26 批）：律师没选过时，按所选合同的文件名与事项名猜；猜到了在下拉框下写“按文件名预选，可改”
@@ -347,6 +413,14 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
       setGuessed(g);
     }
   }, [typeField, docsReady, documents, docIds, matter?.title, values, extra]);
+  // 函件类型：话里说清了的直接选上，律师改过的不动
+  const letterField = card.fields.find((f) => f.key === "letter_type" && f.kind === "select");
+  useEffect(() => {
+    if (!letterField || values[letterField.key] || touched.has(letterField.key)) return;
+    // 没有材料时他写的话在案情里（V57 第四轮界面评审该改 10）
+    const g = guessLetterType(`${extra}\n${brief}`);
+    if (g && letterField.options?.includes(g)) setValues((cur) => (cur[letterField.key] ? cur : { ...cur, [letterField.key]: g }));
+  }, [letterField, values, touched, extra, brief]);
   // 面板里换了事项：上一个事项按文件名猜的合同类型作废，按新事项的材料重猜（V10 走查：换到增资事项后仍是“技术开发”）；律师亲手选的不动
   const guessedFor = useRef<string | null>(matter?.matter_id ?? null);
   useEffect(() => {
@@ -374,6 +448,8 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
     if (g) setValues((cur) => (cur[sideField.key] ? cur : { ...cur, [sideField.key]: g }));
   }, [sideField, matter?.stance, matter?.client_name, values, mustPickSide]);
   const order = (id: string) => docIds.indexOf(id) + 1;
+  const nameOfDoc = (id: string | undefined): string | undefined => documents.find((d) => d.document_version_id === id)?.filename;
+  const pair = nameOfDoc(docIds[0]) && nameOfDoc(docIds[1]) ? [nameOfDoc(docIds[0])!, nameOfDoc(docIds[1])!] : null;
   // 面板里添加文件：显示“正在添加…”，完成后由“新导入的自动勾选”勾上
   const addFiles = async (files: FileList | MaterialFile[]) => {
     setAdding(true);
@@ -383,6 +459,19 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
       setAdding(false);
     }
   };
+  const fileInput = (
+    <input
+      ref={fileRef}
+      type="file"
+      multiple
+      hidden
+      accept={MATERIAL_ACCEPT}
+      onChange={(e) => {
+        if (e.target.files && e.target.files.length > 0) void addFiles(e.target.files);
+        e.target.value = "";
+      }}
+    />
+  );
   // 字段分两组（第 55 批）：每次都要定的直接显示；不常用的收进“更多选项”，填过的自动展开
   const mainFields = card.fields.filter((f) => !f.more);
   const moreFields = card.fields.filter((f) => f.more);
@@ -489,7 +578,7 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
         ) : f.kind === "select" ? (
           <span className="ss-select">
             <Select aria-label={f.label} value={String(values[f.key] ?? "")} onChange={(v) => setField(f.key, v)} options={f.options!.map((o) => ({ value: o, label: o }))} placeholder={selectDefaultPlaceholder(f.help) ?? (f.required ? "请选择" : "请选择（可不选）")} />
-            {guessed && f === typeField && values[f.key] === guessed && <span className="ss-guess muted">按文件名预选，可改</span>}
+            {guessed && f === typeField && values[f.key] === guessed && <span className="ss-guess muted">按文件名或你写的话预选，可改</span>}
           </span>
         ) : f.kind === "multi" ? (
           <span className="ss-multi">
@@ -554,25 +643,32 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
   );
 
   // 转到发起确认：放在全部 hook 之后（第 29 批真实走查：早退在第 26 批新增的 useState/useEffect 之前，点“下一步：确认”整页报错）
-  if (confirm) return <RunSheet pending={confirm} onClose={() => setConfirm(null)} />;
+  // 关掉核对框回到这张卡：在那里核对过的姓名要重新算一遍
+  if (confirm) return <RunSheet pending={confirm} names={toNames} onClose={() => (setConfirm(null), setToNames(false), setReestimateTick((n) => n + 1))} />;
 
   // 第 66 批（V40 P0-2）：材料段头一行写清“助手读哪些”，长句留在悬停说明里
   // 第 67 批：不用 AI 的流程没有“可读全部”这回事，一份都没勾时不写“读取全部”
   // 第 67 批第二轮：全勾上时写“已选全部 n 份”（不再出现“已选 8/8 份 · 改为全部”的自相矛盾）
   // 第 71 批：全勾与一份不勾（D-183：都可读）都写“全部 n 份”，勾了一部分写“已选 k/n 份”——与确认框、任务页、复核页同一口径
   const scopeShort = !docsReady || documents.length === 0 ? "" : docIds.length === 0 && card.scenario !== "a1.agent_task" ? "" : materialsShort(docIds.length, documents.length);
-  const footWhy = !ready && !busy && (missing.length > 0 || needDocs > 0 || !!wordGap || noCase) ? (missing.length > 0 ? `先填写：${missing.map((f) => f.label).join("、")}` : wordGap ? "先添加或勾选要修改的 Word 文书（.docx）" : needDocs > 0 ? "先选择材料" : `先写${card.brief!.label}，或添加材料`) : "";
+  const gaps = startGaps(card, { fields: [...missing.map((f) => f.label), ...badDates.map((f) => `${f.label}（日期没写对）`)], needDocs: canPartial && partial ? 0 : needDocs, wordGap, noCase });
+  const footWhy = !ready && !busy ? gaps : "";
   const hasDecide = mainFields.length > 0 || moreFields.length > 0 || !!rules;
   const focusMissing = () => {
     const root = panelRef.current;
     if (!root) return;
-    const key = missing[0]?.key;
+    const key = (missing[0] ?? badDates[0])?.key;
     const el = key ? root.querySelector<HTMLElement>(`[data-field="${CSS.escape(key)}"]`) : needDocs > 0 || wordGap ? root.querySelector<HTMLElement>(".ss-docs") : root.querySelector<HTMLElement>(".ss-brief, .ss-brief-open");
     if (!el) return;
-    if (key && missing[0]?.more) setMoreOpen(true);
+    if (key && (missing[0] ?? badDates[0])?.more) setMoreOpen(true);
     el.scrollIntoView({ block: "center", behavior: "smooth" });
     requestAnimationFrame(() => el.querySelector<HTMLElement>("input, textarea, button, [tabindex]")?.focus());
   };
+  // 从一行卡片点“去补齐”进来：直接到缺的那一栏，不停在第一栏（V57 界面评审）
+  if (toMissing.current && !line) {
+    toMissing.current = false;
+    setTimeout(focusMissing, 60);
+  }
   const briefOpenDefault = !!brief || (docsReady && documents.length === 0);
   const showBrief = !!matter && !!card.brief && (briefOpen || briefOpenDefault);
   const hasParties = !!matter && !!card.needsParties && docsReady;
@@ -595,7 +691,7 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
                 </div>
                 {!parties.doc ? (
                   <div className="ss-parties-empty ss-parties-line" title="存一次，起诉状、答辩状等文书的首部都按它写">
-                    <span className="muted">还没填：起草首部会写【待填】。</span>
+                    <span className="muted">还没填：首部按材料里的记载写，材料里没有的（如委托诉讼代理人）写【待填】。</span>
                     {partiesEditable && (
                       <button type="button" className="btn-link" onClick={() => setPartiesOpen(true)}>
                         现在填 →
@@ -649,7 +745,7 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
                 {matter && documents.length > 0 && prefillable.length > 0 && (
                   <button
                     type="button"
-                    className="btn btn-sm ss-pf-btn"
+                    className="btn-ghost btn-sm ss-pf-btn"
                     disabled={pfBusy}
                     title={docIds.length > 0 ? `AI 读勾选的 ${docIds.length} 份材料，把能找到的填进空栏（每栏标出处）` : `AI 读本事项最近的 ${Math.min(12, documents.length)} 份材料，把能找到的填进空栏（每栏标出处）`}
                     onClick={() => void runPrefill()}
@@ -738,6 +834,12 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
                       </span>
                     );
                   })}
+                  {pair && (
+                    <p className="ss-pair">
+                      以《{pair[0]}》为准，看《{pair[1]}》改了什么。
+                      <button type="button" className="btn-link" onClick={() => setDocIds((ids) => [ids[1]!, ids[0]!, ...ids.slice(2)])}>对调</button>
+                    </p>
+                  )}
                 </div>
               )}
               {matter ? (
@@ -848,17 +950,7 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
                       )}
                     </div>
                   )}
-                  <input
-                    ref={fileRef}
-                    type="file"
-                    multiple
-                    hidden
-                    accept={MATERIAL_ACCEPT}
-                    onChange={(e) => {
-                      if (e.target.files && e.target.files.length > 0) void addFiles(e.target.files);
-                      e.target.value = "";
-                    }}
-                  />
+                  {fileInput}
                   {wordGap && <div className="ss-need">{wordGap}</div>}
                   {!wordGap && needDocs > 0 && !(canPartial && partial) && form !== "compare" && (
                     <div className="ss-need">
@@ -896,7 +988,7 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
                     <span className="ss-brief-tip muted">{docsReady && documents.length === 0 && (factCounts ? factCounts.confirmed + factCounts.proposed === 0 : true) ? "没有材料时，先把情况写在这里" : "材料里没有的情况写在这里（可选）"}</span>
                   </span>
                   <textarea aria-label={card.brief.label} rows={documents.length > 0 ? 3 : 5} placeholder={card.brief.placeholder} value={brief} onChange={(e) => setBrief(e.target.value)} />
-                  <span className="ss-field-help muted">会存成本事项的一份材料《{briefFilename(day).replace(/\.txt$/, "")}》，后面的任务接着用；助手把它当作你的陈述，其中的事实列为待你确认。</span>
+                  <span className="ss-field-help muted">会存成本事项的一份材料《{briefFile.replace(/\.txt$/, "")}》，后面的任务接着用；助手把它当作你的陈述，其中的事实列为待你确认。</span>
                 </label>
               )}
               {/* 本事项已有的事实：开工前就说助手手里有什么 */}
@@ -916,6 +1008,14 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
   const isAgent = card.scenario === "a1.agent_task";
   const startHint = estimate ? startHintOf(estimate.estimate.data_where?.start_hint) : null;
 
+  const readerRow = isAgent && card.line === "inhouse" && (
+    <>
+      {reader === "inhouse" ? "按企业法务的口径写，读者是本公司的业务部门与管理层。" : "按律所的口径写，读者是客户。"}
+      <button type="button" className="btn-link" onClick={() => setReaderPick(reader === "inhouse" ? "firm" : "inhouse")}>
+        {reader === "inhouse" ? "改成写给客户" : "改成写给本公司"}
+      </button>
+    </>
+  );
   const carry = isAgent && matter ? (
     <>
       {card.id === BATCH_CARD && (
@@ -927,34 +1027,57 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
         </p>
       )}
       <NeedsLine matterId={matter.matter_id} skill={card.skill} />
-      <LearnedForRun matterId={matter.matter_id} skill={card.skill ?? null} output={primaryOutputOf(card, values) ?? null} goal={goal} value={learned} onChange={setLearned} />
+      <LearnedForRun matterId={matter.matter_id} docs={docIds} skill={card.skill ?? null} output={primaryOutputOf(card, values) ?? null} goal={goal} value={learned} onChange={setLearned} />
+      <KbForRun matterId={matter.matter_id} skill={card.skill ?? null} goal={goal} value={knowledge} onChange={setKnowledge} />
     </>
   ) : null;
 
   if (line && quick) {
-    const { ask, tooMany } = quickAsks(card, missing, served);
+    const { ask, tooMany } = quickAsks(card, missing, served, touched);
     const full = tooMany || (!!matter && docsReady && (needDocs > 0 || !!wordGap || noCase));
+    const onlyDocs = !!matter && docsReady && !tooMany && ask.length === 0 && (needDocs > 0 || !!wordGap) && form !== "compare";
     return (
+      <>
+      {fileInput}
       <QuickLine
         title={card.title}
-        gets={free ? "按这个方法写出的文书" : deliverableSubtitle(card)}
-        lead={quickLead(card)}
+        gets={free ? "按这个技能写出的文书" : deliverableSubtitle(card).replace("交付：", "")}
+        lead={quickLead(card, pickedNames.split("\n").filter(Boolean))}
         expect={isAgent ? expect : null}
         asks={full ? [] : ask.map((f) => <Fragment key={f.key}>{renderField(f)}</Fragment>)}
+        known={missing.length === 0}
         pickSide={!full && mustPickSide && !!sideField && !values[sideField.key]}
-        why={!matter ? "先选事项" : !docsReady ? "正在读取材料…" : full ? (wordGap ?? (needDocs > 0 ? missingMaterialsText(card, needDocs) : noCase ? `还没有材料：先写${card.brief!.label}，或添加材料` : "这个方法要先填几项")) : missing.length > 0 ? `先填写：${missing.map((f) => f.label).join("、")}` : ""}
+        why={!matter ? "先选事项" : !docsReady ? "正在读取材料…" : gaps || (full ? "这个技能要先填几项" : "")}
         canStart={ready && !full}
         full={full}
-        busy={busy}
-        {...(isAgent ? { fast, onFast: setFast } : {})}
-        onStart={() => void start()}
-        onFull={() => setLine(false)}
+        busy={busy || adding}
+        {...(onlyDocs ? { onAdd: () => void pickMaterials(fileRef.current, addFiles) } : {})}
+        {...(isAgent ? { fast, onFast: setFast, planFirst, onPlanFirst: setPlanFirst } : {})}
+        firstAsk={missing[0]?.key ?? null}
+        onStart={() => void start((quick.elsewhere?.length ?? 0) > 0)}
+        onFull={() => ((toMissing.current = full), setLine(false))}
         onSwitch={quick.onSwitch}
         onPlain={quick.onPlain}
+        {...(quick.onAnswer ? { onAnswer: quick.onAnswer } : {})}
+        route={quick.info}
+        left={
+          left.length > 0 ? (
+            <>
+              这次读{leftNames(documents.filter((d) => docIds.includes(d.document_version_id)))}；没带{leftNames(left)}。
+              <button type="button" className="btn-link" onClick={() => setDocIds((ids) => [...ids, ...left.map((d) => d.document_version_id)])}>{left.length === 1 ? "带上" : "都带上"}</button>
+            </>
+          ) : null
+        }
+        matter={matter?.title ?? null}
+        {...(quick.unsure && needDocs === 0 && !wordGap ? { unsure: true } : {})}
+        doubt={matterDoubt(initialExtra ?? "", matter, quick.elsewhere)}
+        {...(quick.onMatter ? { onMatter: quick.onMatter } : {})}
         onClose={onClose}
         note={err || estErr || (errHint ? errHint.message : "")}
-        carry={carry}
+        {...(estimate && !namesClear(estimate.matter.matter_id, estimate.estimate.data_where) ? { names: namesLeft(estimate.estimate.data_where), onNames: () => (setToNames(true), setConfirm(estimate)) } : {})}
+        carry={readerRow || carry ? <>{readerRow && <p className="lk-hint">{readerRow}</p>}{carry}</> : null}
       />
+      </>
     );
   }
 
@@ -964,43 +1087,30 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
       onClose={onClose}
       size="card"
       icon={scenarioIcon(card)}
-      subtitle={<span title={gets.join("、")}>{free ? "交付：按这个方法写出的文书" : deliverableSubtitle(card)}</span>}
+      subtitle={<span title={gets.join("、")}>{free ? "交付：按这个技能写出的文书" : deliverableSubtitle(card)}</span>}
       headExtra={<HowItWorks card={card} gets={gets} hasPrefs={hasPrefs} isAgent={isAgent} />}
     >
       <div className="ss ss2 ss3" ref={panelRef} data-form={form}>
         <div className="ss-matter ss-ctx">
           <span className="ss-ctx-label">事项</span>
           <span className="ss-matter-pick" ref={matterMenuRef}>
-            <button type="button" className="ss-matter-chip" aria-haspopup="listbox" aria-expanded={matterMenu} onClick={() => setMatterMenu((v) => !v)} title={matter?.title ?? "新建事项"}>
-              <Icon.folder /> <span className="ss-matter-name">{matter ? matter.title : "新建事项"}</span> <Icon.down />
+            <button type="button" className="ss-matter-chip" aria-haspopup="listbox" aria-expanded={matterMenu} data-field={matter ? undefined : true} onClick={() => setMatterMenu((v) => !v)} title={matter?.title ?? "还没选事项"}>
+              <Icon.folder /> <span className="ss-matter-name">{matter ? matter.title : "选择事项"}</span>{!matter && <span className="ss-req" aria-label="必填">*</span>} <Icon.down />
             </button>
             {matterMenu && (
-              <div className="popover composer-menu ss-matter-menu" role="listbox" aria-label="选择事项">
-                {matters.map((m) => (
-                  <button
-                    key={m.matter_id}
-                    role="option"
-                    aria-selected={m.matter_id === matter?.matter_id}
-                    className={`menu-item${m.matter_id === matter?.matter_id ? " selected" : ""}`}
-                    onClick={() => {
-                      onMatterChange(m.matter_id);
-                      setMatterMenu(false);
-                    }}
-                  >
-                    <span className="menu-label">{m.title}</span>
-                    <span className="menu-desc">我方：{stanceLabel(m.stance)}</span>
-                  </button>
-                ))}
-                <button
-                  className="menu-item menu-new"
-                  onClick={() => {
-                    setMatterMenu(false);
-                    onNewMatter();
-                  }}
-                >
-                  <span className="menu-label"><Icon.plus /> 新建事项</span>
-                </button>
-              </div>
+              <MatterMenu
+                className="ss-matter-menu"
+                matters={matters}
+                chosen={matter?.matter_id}
+                onPick={(id) => {
+                  onMatterChange(id);
+                  setMatterMenu(false);
+                }}
+                onNew={() => {
+                  setMatterMenu(false);
+                  onNewMatter();
+                }}
+              />
             )}
           </span>
           {/* 第 71 批 D7：与下方“我方地位”同一口径（对不上时不硬写“我方 原告”） */}
@@ -1016,13 +1126,17 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
             </button>
           )}
           {matter && hints.length > 0 && <FactHints matter={matter} hints={hints} onSaved={(f, v) => setFilled((cur) => ({ ...cur, [f]: v }))} />}
-          {matter && !free && lineMismatchText(card, matter) && <span className="ss-ctx-warn">{lineMismatchText(card, matter)}</span>}
-          {matter && (free || !lineMismatchText(card, matter)) && stanceMismatchText(card.id, matter.stance) && <span className="ss-ctx-warn">{stanceMismatchText(card.id, matter.stance)}</span>}
+          {matter && readerRow && <span className="ss-ctx-note">{readerRow}</span>}
+          {/* 企业法务线的卡：放在哪类事项里都行，说清写给谁看就够了 */}
+          {matter && !free && !readerRow && lineMismatchText(card, matter) && <span className="ss-ctx-warn">{lineMismatchText(card, matter)}</span>}
+          {matter && (free || !!readerRow || !lineMismatchText(card, matter)) && stanceMismatchText(card.id, matter.stance) && <span className="ss-ctx-warn">{stanceMismatchText(card.id, matter.stance)}</span>}
         </div>
         {method && <p className="lk-hint lk-from-method">{method.from}</p>}
         {!matter && (
           <div className="ss-need">
-            还没有{free ? "" : LINE_LABELS[card.line]}事项。先新建一个事项（写明客户和我方立场），再开始{card.title}。{" "}
+            {matters.length > 0
+              ? `先在上面选这件事放进哪个事项，或新建一个（写明客户和我方立场），再开始${card.title}。`
+              : `还没有事项。先新建一个事项（写明客户和我方立场），再开始${card.title}。`}{" "}
             <button className="btn-link" onClick={onNewMatter}>新建事项</button>
           </div>
         )}
@@ -1038,7 +1152,7 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
         {isAgent && <LengthPick value={length} onChange={setLength} />}
 
         {confirmedFacts === 0 && (
-          <p className="banner banner-orange">这个事项还没有确认过的事实：AI 会先用材料载明的事实做矩阵（标【未确认】，评估写“初步判断”）。到事项页“事实”里逐条确认后再做，结论更可靠。</p>
+          <p className="banner banner-orange">这个事项的事实都还没有确认：照样能做，没确认的在矩阵里标出来，缺口只看有没有证据。</p>
         )}
         {/* 选项指向别的卡（第 26 批，评审 S2-03）：例如“收到的是劳动仲裁申请书”改用“劳动仲裁应对” */}
         {fieldRedirect(card, values) && (
@@ -1078,6 +1192,12 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
         {err && <div className="banner banner-red">{err}</div>}
         {/* 底部贴底（第 26 批）。第 67 批：右栏取消——去向一行、模型、先看计划都在开工按钮旁；还不能开始时左边写缺什么 */}
         <div className="modal-actions modal-actions-sticky ss-foot">
+          {!ready && !busy && footWhy && (
+            // 第 66 批：点“先填写：X”滚到并聚焦第一个没填的栏（必填栏可能在首屏外）
+            <button type="button" className="btn-link ss-foot-why" onClick={() => focusMissing()}>
+              {footWhy}
+            </button>
+          )}
           {/* 第 67 批第二轮（独立评审 R1-1）：去向一行常驻——估算到之前先按事项设置写（与内核同一口径），到了换成内核给的；
               “先填写：X”挪到开工按钮旁，不再顶掉去向；下面一行常驻“结果是草稿，须你复核” */}
           <div className="ss-foot-left">
@@ -1102,14 +1222,8 @@ export function ScenarioStart({ card, matter, matters, onMatterChange, onNewMatt
                 <span className="ss-send-text">{(matter && provisionalSendLine(matter, consentFirst(matter))) || "选好事项后写明发给谁 · 姓名等先换成代号"}</span>
               </span>
             )}
-            {isAgent && <span className="ss-foot-draft">结果是草稿，须你复核后使用</span>}
+            {isAgent && <span className="ss-foot-draft">结果是草稿，须你核对后使用</span>}
           </div>
-          {!ready && !busy && footWhy && (
-            // 第 66 批：点“先填写：X”滚到并聚焦第一个没填的栏（必填栏可能在首屏外）
-            <button type="button" className="btn-link ss-foot-why" onClick={() => focusMissing()}>
-              {footWhy}
-            </button>
-          )}
           {isAgent && models && (models.models.length > 1 || models.problem) && (
             <span className="ss-foot-model">
               <ModelPicker
@@ -1167,7 +1281,7 @@ function HowItWorks({ card, gets, hasPrefs, isAgent }: { card: ScenarioCard; get
         怎么做
       </button>
       {open && (
-        <div className="popover ss-how-pop" role="dialog" aria-label="这个方法怎么做">
+        <div className="popover ss-how-pop" role="dialog" aria-label="这个技能怎么做">
           <div className="ss-pop-h">交付</div>
           <ul className="ss-pop-gets">
             {gets.map((g) => (
@@ -1187,7 +1301,7 @@ function HowItWorks({ card, gets, hasPrefs, isAgent }: { card: ScenarioCard; get
           {facts && facts.not_for.length > 0 && <p className="ss-pop-note">不适用：{facts.not_for.join("、")}</p>}
           {facts && <p className="ss-pop-note">{methodFacts(facts)}</p>}
           <p className="ss-pop-note">
-            结果都是草稿，需要你复核后使用。{isAgent ? "处理中需要联网或用到当事人信息时，会先问你。" : ""}
+            结果都是草稿，需要你核对后使用。{isAgent ? "处理中需要联网或用到当事人信息时，会先问你。" : ""}
             {hasPrefs ? "按你的写作偏好写（设置 · 文书与写作里可改）。" : ""}
           </p>
         </div>
@@ -1206,6 +1320,10 @@ function SendLine({ estimate, matterId, docIds, goal, onReviewed, provisional }:
   const dw = estimate.estimate.data_where;
   const line = sendLine(dw?.bullets, dw?.bullet_kinds, dw?.block_kind, provisional);
   const suspects = dw?.send_summary?.suspects.unreviewed ?? 0;
+  // 是为了核对姓名点开的：弹层里直接滚到要核对的那几处，不压在底栏下面
+  useEffect(() => {
+    if (open && suspects > 0) ref.current?.querySelector(".send-summary")?.scrollIntoView({ block: "start" });
+  }, [open]);
   if (!line) return null;
   return (
     <div className="ss-send" ref={ref}>

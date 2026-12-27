@@ -1,7 +1,7 @@
 {
-  "upstream_commit": "472192c34c1efad89a369870eff0da0b708ce9bb",
-  "patch_digest_sha256": "468f1518f0ff78c3e6c89c4376264708e58b822fad09ee486afa34b97fe30f65",
-  "bundle_sha256": "5e4ae4a0661754c6953c8541696efc5a56787fdc86e6d35c77069b27c9164557",
-  "inputs": 2298,
-  "built_at": "2026-10-19T07:36:33.443Z"
+  "upstream_commit": "5ee2c92e37516b7cb4dbc3315d1e6de9959caee2",
+  "patch_digest_sha256": "fab9f0a7b65977893194724024e3e2db72d54d031fbeb03b045b69426a1bc996",
+  "bundle_sha256": "278341354741361ea42faec0d8588a89d2f0f7215ea67c31c0875b977b050bf9",
+  "inputs": 2459,
+  "built_at": "2026-12-23T17:08:34.467Z"
 }

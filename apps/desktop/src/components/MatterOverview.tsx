@@ -1,15 +1,13 @@
 /**
- * 事项概览的阶段条与待办（v9.4 第 20 批；评审 C1 §3.2：事项是大本营——下一步做什么、卡在哪、谁在等我）。
+ * 事项资料里的阶段条与当事人信息（v9.4 第 20 批）。
  * - 阶段条：律师点选当前阶段（不由 AI 推断）；旁边是事件时点与地域——签发前按它们核对引用的适用版本与地方性规定（S-08）；
- * - 待办：从任务与成果推出的（等你确认、AI 已完成待你复核、待签发）；手工待办在“期限与分工”里记（V55），这里只写有几条。
+ * - 当事人信息：填一次，各份文书的首部自动带入。
  */
-import { useCallback, useEffect, useState } from "react";
-import { api, type Matter, type PendingCheck, type TodoList } from "../api.ts";
-import { casework } from "../api-casework.ts";
-import { nav } from "../App.tsx";
-import { SCENARIO_LABELS, stanceLabel } from "../lib/labels.ts";
+import { useState } from "react";
+import { api, type Matter } from "../api.ts";
+import { dismiss, dismissed } from "../lib/hint-dismiss.ts";
+import { stanceLabel } from "../lib/labels.ts";
 import { ALL_STAGES, eventDateProblem, STAGE_LABELS, stagesFor, type Stage } from "../lib/matter-stage.ts";
-import { derivedTodoText } from "../lib/todos.ts";
 import { notifyDataChanged } from "../lib/events.ts";
 import { STANCE_OPTIONS } from "./NewMatter.tsx";
 import { Select } from "./Select.tsx";
@@ -174,102 +172,29 @@ export function PartiesInfoRow({ matter, docs, readOnly, onChanged }: { matter: 
   );
 }
 
-/**
- * 统一待核清单（v9.4 第 21 批，主文 §6.4）：事实、审阅表、审查意见、论点、成果未决项、引用逐条决定一处列全，每项点了去处理。
- * onGo 由事项页给（切到“事实”、材料的表格审阅、打开工作台）；任务与成果直接跳转。
- */
-export function PendingChecks({ matter, onGo, onCount, hideEmpty }: { matter: Matter; onGo?: (target: PendingCheck["target"]) => void; onCount?: (n: number) => void; hideEmpty?: boolean }) {
-  const [list, setList] = useState<PendingCheck[] | null>(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let live = true;
-    api
-      .pendingChecks(matter.matter_id)
-      .then((r) => {
-        if (!live) return;
-        setList(r.checks);
-        onCount?.(r.checks.length);
-      })
-      .catch(() => {
-        if (!live) return;
-        setFailed(true);
-        // 复核 Q8-11：读失败时告诉同一块里的待办“不是没有”，免得紧接着写“没有等你处理的事”
-        onCount?.(-1);
-      });
-    return () => {
-      live = false;
-    };
-  }, [matter.matter_id]);
-  if (failed) return <p className="muted">待核清单没有读出来，请稍后再试。</p>;
-  if (!list) return hideEmpty ? null : <p className="muted">载入中…</p>;
-  if (list.length === 0) return hideEmpty ? null : <p className="muted">没有等你核的内容。</p>;
-  const go = (t: PendingCheck["target"]) => {
-    if ("run_id" in t) nav(`/run/${t.run_id}/${matter.matter_id}`);
-    // 引用、待补占位在签发页核对；表格等不在签发页的，那一页会转到成果详情
-    else if ("artifact_version_id" in t) nav(`/signoff/${t.artifact_version_id}`);
-    else onGo?.(t);
-  };
+/** 还没填当事人信息：在材料页顶上提醒一句（原来只有翻到“看板”才看得到）。点过“不用”的不再提。 */
+export function PartiesMissing({ matter, docs, onChanged }: { matter: Matter; docs: PartiesDocRow[]; onChanged: () => void }) {
+  const info = usePartiesInfo(docs);
+  const key = `parties|${matter.matter_id}`;
+  const [off, setOff] = useState(() => dismissed(key));
+  const [open, setOpen] = useState(false);
+  if (off || info.loading || (info.doc && !open)) return null;
   return (
-    <div className="todos" role="list" aria-label="待核清单">
-      {list.map((c, i) => (
-        <button key={i} role="listitem" className="todo-row todo-derived" onClick={() => go(c.target)} disabled={!onGo && !("run_id" in c.target) && !("artifact_version_id" in c.target)}>
-          <span className="todo-mark" aria-hidden="true" />
-          <span className="todo-title" title={c.text}>{c.text}</span>
-          <span className="todo-meta todo-go">去处理</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-export function MatterTodos({ matter, readOnly, othersCount = 0, onTodos }: { matter: Matter; readOnly: boolean; othersCount?: number; onTodos?: () => void }) {
-  const [list, setList] = useState<TodoList | null>(null);
-  const [assigned, setAssigned] = useState(0);
-  const [failed, setFailed] = useState(false);
-  const reload = useCallback(() => {
-    api
-      .todos(matter.matter_id)
-      .then((r) => {
-        setList(r);
-        setFailed(false);
-      })
-      .catch(() => setFailed(true));
-    casework
-      .board(matter.matter_id)
-      .then((b) => setAssigned(b.todos.filter((t) => t.status === "open").length))
-      .catch(() => setAssigned(0));
-  }, [matter.matter_id]);
-  useEffect(reload, [reload]);
-  if (failed) return <p className="muted">待办没有读出来，请稍后再试。</p>;
-  if (!list) return <p className="muted">载入中…</p>;
-  // 第 74 批修复 FX5（真实端到端验收 A·P3-8）：只读的事项（结案、只看、被移出、负责人已删除）不再列“复核 N 份草稿”这类他做不了的事
-  const derived = readOnly ? [] : list.derived;
-  // V55：待办只在“期限与分工”里记、派给谁也在那里改；这里只写有几条，不再另有一张能加能删的清单
-  const open = list.open.length + assigned;
-  const nothing = derived.length === 0 && open === 0;
-  return (
-    <div className="todos">
-      {/* 与上面的待核合在“等你处理”里（第 27 批，评审 U2-29）：两边都空时才说“没有” */}
-      {nothing && othersCount === 0 && <p className="muted">{readOnly ? "没有等你处理的事。" : "没有等你处理的事。AI 完成的任务会自动出现在这里，等你复核。"}</p>}
-      {derived.map((d, i) => {
-        const t = derivedTodoText(d, (s) => SCENARIO_LABELS[s] ?? "任务");
-        return (
-          <button
-            key={`d${i}`}
-            className="todo-row todo-derived"
-            onClick={() => (d.artifact_version_id ? nav(`/review/${d.artifact_version_id}`) : d.run_id ? nav(`/run/${d.run_id}/${matter.matter_id}`) : undefined)}
-          >
-            <span className="todo-mark" aria-hidden="true" />
-            <span className="todo-title" title={t.title}>{t.title}</span>
-            <span className="todo-meta todo-go">{t.who}</span>
-          </button>
-        );
-      })}
-      {onTodos && (open > 0 || !readOnly) && (
-        <button className="btn-link" onClick={onTodos}>
-          {open > 0 ? `待办 ${open} 条，在“期限与分工”里` : "记一条待办"}
-        </button>
+    <span className="mat-hint" title="起诉状、答辩状、律师函的首部要用；没填的地方会留【待填】">
+      当事人的住所、证件号还没填
+      <button type="button" className="btn-link" onClick={() => setOpen(true)}>现在填</button>
+      <button type="button" className="btn-link" onClick={() => { dismiss(key); setOff(true); }}>不用</button>
+      {open && (
+        <PartiesDialog
+          matter={matter}
+          info={info}
+          onClose={() => setOpen(false)}
+          onSaved={() => {
+            setOpen(false);
+            onChanged();
+          }}
+        />
       )}
-    </div>
+    </span>
   );
 }

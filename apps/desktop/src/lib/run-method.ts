@@ -21,7 +21,7 @@ function method(run: { input_snapshot?: unknown } | null, titles: Record<string,
   const snap = snapOf(run);
   const id = typeof snap?.skill === "string" ? snap.skill : null;
   if (!id) return null;
-  const title = (typeof snap.skill_title === "string" && snap.skill_title) || titles[id] || SCENARIOS.find((c) => c.skill === id)?.title || "已下架的方法模板";
+  const title = (typeof snap.skill_title === "string" && snap.skill_title) || titles[id] || SCENARIOS.find((c) => c.skill === id)?.title || "已下架的技能";
   const recorded = typeof snap.skill_version === "string" && !!snap.skill_version;
   return { title: methodName(title), version: recorded ? snap.skill_version : null, recorded, current: versions[id] ?? null };
 }
@@ -38,6 +38,6 @@ export function methodShort(run: { input_snapshot?: unknown } | null, titles: Re
 export function methodLine(run: { input_snapshot?: unknown } | null, titles: Record<string, string>, versions: Record<string, string>): string | null {
   const m = method(run, titles, versions);
   if (!m) return null;
-  if (m.recorded) return `方法：${m.title} · v${m.version}（任务开始时的版本）`;
-  return `方法：${m.title} · 版本未记录${m.current ? `（本所当前使用的是 v${m.current}）` : ""}`;
+  if (m.recorded) return `技能：${m.title} · v${m.version}（任务开始时的版本）`;
+  return `技能：${m.title} · 版本未记录${m.current ? `（本所当前使用的是 v${m.current}）` : ""}`;
 }

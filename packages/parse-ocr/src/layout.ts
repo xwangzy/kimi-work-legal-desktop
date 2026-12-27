@@ -7,8 +7,12 @@
  * 改成逐框认之后字认对了，但输出是一框一行，表格的一行被拆成十几行，金额和账号对不上号。
  * 这里只用识别结果里的框坐标，不再调模型。
  *
+ * 画线表格另走一路（V57，ruled-table.ts）：按格子放字，写法与 Word 表格一致（“| 甲 |  | 乙 |”，空格子也留着位置）。
+ *
  * 不处理：多栏正文（报纸式左右两栏）的阅读顺序——法律材料里少见，按行合并与原先 per-line 同样效果，不更差。
  */
+
+import { cellOf, type RuledTable } from "./ruled-table.ts";
 
 export interface OcrBox {
   x: number;
@@ -108,4 +112,51 @@ export function layoutLines<T extends LayoutInput>(items: T[]): LayoutLine<T>[] 
       });
       return { text, items: cells.map((c) => c.it), minScore: Math.min(...cells.map((c) => c.it.score)), y: row.top, offsets };
     });
+}
+
+/** 两行接成一段：中文直接相连，两头都是字母的补一个空格。 */
+const seam = (a: string, b: string): string => (/[A-Za-z]$/.test(a) && /^[A-Za-z]/.test(b) ? " " : "");
+
+/** 整页：画线表格按格子写，其余照位置排行；按上下顺序合在一起。 */
+export function layoutPage<T extends LayoutInput>(items: T[], tables: readonly RuledTable[]): LayoutLine<T>[] {
+  const inside = new Map<RuledTable, Map<string, T[]>>(tables.map((t) => [t, new Map()]));
+  const free = items.filter((it) => {
+    const r = toRect(it.box);
+    if (!r) return true;
+    for (const t of tables) {
+      const c = cellOf(r, t);
+      if (!c) continue;
+      const m = inside.get(t)!, k = `${c.row}/${c.col}`;
+      m.set(k, [...(m.get(k) ?? []), it]);
+      return false;
+    }
+    return true;
+  });
+  const out = layoutLines(free);
+  for (const t of tables) {
+    const m = inside.get(t)!;
+    // 整列一个字都没有的不写（双线、多认的线会多出空列；真空着的列有表头）
+    const cols = Array.from({ length: t.cols }, (_, c) => c).filter((c) => [...m.keys()].some((k) => k.endsWith(`/${c}`)));
+    for (let r = 0; r < t.rows; r++) {
+      const used: T[] = [];
+      const offsets: number[] = [];
+      let text = "|";
+      for (const c of cols) {
+        text += " ";
+        let cell = "";
+        for (const line of layoutLines(m.get(`${r}/${c}`) ?? [])) {
+          const gap = cell ? seam(cell, line.text) : "";
+          const at = text.length + cell.length + gap.length;
+          used.push(...line.items);
+          offsets.push(...line.offsets.map((o) => at + o));
+          cell += gap + line.text;
+        }
+        text += `${cell} |`;
+      }
+      if (used.length === 0) continue;
+      const y = Math.min(...t.cells.filter((c) => c.row === r).map((c) => c.y0), t.y1);
+      out.push({ text, items: used, offsets, minScore: Math.min(...used.map((x) => x.score)), y });
+    }
+  }
+  return out.sort((a, b) => a.y - b.y);
 }

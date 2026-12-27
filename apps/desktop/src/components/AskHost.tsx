@@ -5,12 +5,12 @@ import { Modal } from "./Modal.tsx";
 import { AiNoticeHost } from "./AiNotice.tsx";
 
 export function AskHost() {
-  const [cur, setCur] = useState<{ req: AskRequest; done: (v: boolean) => void } | null>(null);
+  const [cur, setCur] = useState<{ req: AskRequest; done: (v: boolean | null) => void } | null>(null);
   useEffect(() => {
-    setAskHost((req) => new Promise<boolean>((resolve) => setCur({ req, done: resolve })));
+    setAskHost((req) => new Promise<boolean | null>((resolve) => setCur({ req, done: resolve })));
     return () => setAskHost(null);
   }, []);
-  const answer = (v: boolean) => {
+  const answer = (v: boolean | null) => {
     if (!cur) return;
     setCur(null);
     cur.done(v);
@@ -19,7 +19,7 @@ export function AskHost() {
     <>
       <AiNoticeHost />
       {cur && (
-        <Modal title={cur.req.title} onClose={() => answer(false)}>
+        <Modal title={cur.req.title} onClose={() => answer(null)}>
           <p>{cur.req.body}</p>
           <div className="modal-actions">
             <button className="btn-ghost" onClick={() => answer(false)}>{cur.req.no}</button>

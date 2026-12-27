@@ -22,7 +22,12 @@ export interface AigcInfo {
   produceId: string;
   /** 对外版：传播者一栏写律所；内部版留空 */
   propagator?: string | undefined;
+  /** false = 做这份文件没有用过 AI（两稿比对、整理案卷这类本机流程）：不写生成内容标识，作者栏也不说是 AI 生成 */
+  ai?: boolean | undefined;
 }
+/** 没有用 AI 的内部稿 */
+export const INTERNAL_PLAIN_MARK = "内部稿";
+const CREATOR = /<dc:creator>[\s\S]*?<\/dc:creator>/;
 
 export function aigcRecord(i: AigcInfo): string {
   return JSON.stringify({ Label: "1", ContentProducer: PRODUCER, ProduceID: i.produceId, ReservedCode1: "", ContentPropagator: i.propagator ?? "", PropagateID: i.propagator ? i.produceId : "", ReservedCode2: "" });
@@ -158,7 +163,7 @@ function markXlsxFirstRow(files: Map<string, Buffer>, text: string): void {
   let wb = files.get(wbName)?.toString("utf8");
   const rels = files.get("xl/_rels/workbook.xml.rels")?.toString("utf8");
   if (!wb || !rels) return;
-  const visible = [...wb.matchAll(/<sheet\b[^>]*>/g)].map((m) => m[0]).filter((t) => !/state="(?:hidden|veryHidden)"/.test(t));
+  const visible = [...wb.matchAll(/<sheet\b[^>]*>/g)].map((m) => m[0]).filter((t) => !/state=["'](?:hidden|veryHidden)["']/.test(t));
   const tag = visible[0];
   if (!tag) return;
   const sheetName = unescapeXml(/\bname="([^"]*)"/.exec(tag)?.[1] ?? "");
@@ -255,25 +260,28 @@ export interface MarkResult {
 
 /** 内部稿标识：显式一行加隐式记录。格式认不出或文件读不开的原样返回（visible: false）。 */
 export function markInternal(filename: string, bytes: Buffer, i: AigcInfo & { baseline?: string | undefined }): MarkResult {
+  const mark = i.ai === false ? INTERNAL_PLAIN_MARK : INTERNAL_MARK;
   const ext = filename.toLowerCase().split(".").pop() ?? "";
   if (ext === "md" || ext === "markdown" || ext === "txt") {
     const t = bytes.toString("utf8");
-    return { bytes: t.startsWith(INTERNAL_MARK) || t.startsWith(`> ${INTERNAL_MARK}`) ? bytes : Buffer.from(`${ext === "txt" ? "" : "> "}${INTERNAL_MARK}\n\n${t}`, "utf8"), visible: true };
+    return { bytes: t.startsWith(mark) || t.startsWith(`> ${mark}`) ? bytes : Buffer.from(`${ext === "txt" ? "" : "> "}${mark}\n\n${t}`, "utf8"), visible: true };
   }
   if (ext === "html" || ext === "htm") {
     const t = bytes.toString("utf8");
-    if (t.includes(INTERNAL_MARK)) return { bytes, visible: true };
-    const bar = `<div style="text-align:right;color:#c00000;font-size:12px;padding:4px 8px">${INTERNAL_MARK}</div>`;
+    if (t.includes(mark)) return { bytes, visible: true };
+    const bar = `<div style="text-align:right;color:#c00000;font-size:12px;padding:4px 8px">${mark}</div>`;
     const b = /<body\b[^>]*>/i.exec(t);
     return { bytes: Buffer.from(b ? t.slice(0, b.index + b[0].length) + bar + t.slice(b.index + b[0].length) : bar + t, "utf8"), visible: true };
   }
   if (!["docx", "xlsx", "pptx"].includes(ext)) return { bytes, visible: false };
   try {
     const files = readZipEntries(bytes);
-    if (ext === "docx") markDocxHeaders(files, INTERNAL_MARK);
-    else if (ext === "xlsx") markXlsxFirstRow(files, INTERNAL_MARK);
-    else markPptxFirstSlide(files, INTERNAL_MARK);
-    setCustomProp(files, PROP_AIGC, aigcRecord(i));
+    if (ext === "docx") markDocxHeaders(files, mark);
+    else if (ext === "xlsx") markXlsxFirstRow(files, mark);
+    else markPptxFirstSlide(files, mark);
+    setCustomProp(files, PROP_AIGC, i.ai === false ? null : aigcRecord(i));
+    const core = files.get("docProps/core.xml");
+    if (core && i.ai === false) files.set("docProps/core.xml", Buffer.from(core.toString("utf8").replace(CREATOR, "<dc:creator>Kimi Work 法律行业发行版</dc:creator>"), "utf8"));
     if (ext === "docx") setCustomProp(files, PROP_BASE, i.baseline ?? null);
     return { bytes: writeZip([...files.entries()].map(([name, data]) => ({ name, data }))), visible: true };
   } catch {
@@ -286,12 +294,13 @@ export function markExternal(filename: string, bytes: Buffer, i: AigcInfo & { vi
   const ext = filename.toLowerCase().split(".").pop() ?? "";
   if (!["docx", "xlsx", "pptx"].includes(ext)) return bytes;
   const files = readZipEntries(bytes);
-  setCustomProp(files, PROP_AIGC, aigcRecord(i));
+  setCustomProp(files, PROP_AIGC, i.ai === false ? null : aigcRecord(i));
   setCustomProp(files, PROP_BASE, null);
   // 作者栏只留方案定的这一句（06 §5.7）：“须经律师复核”是写给所内看的
   const core = files.get("docProps/core.xml");
-  if (core) files.set("docProps/core.xml", Buffer.from(core.toString("utf8").replace(/<dc:creator>[\s\S]*?<\/dc:creator>/, `<dc:creator>${EXTERNAL_CREATOR}</dc:creator>`), "utf8"));
-  if (ext === "docx" && i.visibleNote) {
+  if (core) files.set("docProps/core.xml", Buffer.from(core.toString("utf8").replace(CREATOR, `<dc:creator>${i.ai === false ? "" : EXTERNAL_CREATOR}</dc:creator>`), "utf8"));
+  const note = i.visibleNote && i.ai !== false;
+  if (ext === "docx" && note) {
     const xml = files.get("word/document.xml")!.toString("utf8");
     const p = `<w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:color w:val="7F7F7F"/><w:sz w:val="16"/></w:rPr><w:t xml:space="preserve">${escapeXml(EXTERNAL_VISIBLE_MARK)}</w:t></w:r></w:p>`;
     // 放在最后一个分节设置之前；没有的放在正文末尾
@@ -300,13 +309,41 @@ export function markExternal(filename: string, bytes: Buffer, i: AigcInfo & { vi
     const at = sect ? sect.index : body;
     files.set("word/document.xml", Buffer.from(xml.slice(0, at) + p + xml.slice(at), "utf8"));
   }
+  if (ext === "xlsx" && note) markLastRow(files, EXTERNAL_VISIBLE_MARK);
   return writeZip([...files.entries()].map(([name, data]) => ({ name, data })));
 }
 
-/** 打印成 PDF 的网页加内部稿页眉（每页重复）。 */
-export function markPrintHtml(html: string, text: string = INTERNAL_MARK): string {
-  if (html.includes("kwl-print-mark")) return html;
-  return html
-    .replace("</style>", `.kwl-print-mark{position:fixed;top:-9mm;right:0;color:#c00000;font-size:9pt;font-family:SimHei,"PingFang SC",sans-serif}</style>`)
-    .replace(/<body\b[^>]*>/, (m) => `${m}<div class="kwl-print-mark">${text}</div>`);
+/** 对方在我们发出去的稿子上改完发回来的：末页那一行标识是我们加的，导进来先拿掉，不然会列成“对方加了一段”。没有这一行的原样返回。 */
+export function withoutExternalMark(docx: Buffer): Buffer {
+  const files = readZipEntries(docx);
+  const xml = files.get("word/document.xml")?.toString("utf8") ?? "";
+  if (!xml.includes(EXTERNAL_VISIBLE_MARK)) return docx;
+  let cut = false;
+  const next = xml.replace(/<w:p\b(?![^>]*\/>)(?:(?!<w:p\b)[\s\S])*?<\/w:p>/g, (p) => {
+    const text = [...p.matchAll(/<w:t\b[^>]*>([^<]*)<\/w:t>/g)].map((m) => m[1]).join("");
+    if (unescapeXml(text).trim() !== EXTERNAL_VISIBLE_MARK || p.includes("<w:sectPr")) return p;
+    cut = true;
+    return "";
+  });
+  if (!cut) return docx;
+  files.set("word/document.xml", Buffer.from(next, "utf8"));
+  return writeZip([...files.entries()].map(([name, data]) => ({ name, data })));
+}
+
+/** 第一张看得见的工作表，数据下面隔一行写上标识（不挪动任何已有的行，公式与打印标题不受影响）。 */
+function markLastRow(files: Map<string, Buffer>, text: string): void {
+  const wb = files.get("xl/workbook.xml")?.toString("utf8") ?? "";
+  const rels = files.get("xl/_rels/workbook.xml.rels")?.toString("utf8") ?? "";
+  const tag = [...wb.matchAll(/<sheet\b[^>]*>/g)].map((m) => m[0]).find((t) => !/state=["'](?:hidden|veryHidden)["']/.test(t));
+  const rid = /\br:id="([^"]*)"/.exec(tag ?? "")?.[1];
+  const path = /Target="([^"]*)"/.exec([...rels.matchAll(/<Relationship\b[^>]*>/g)].map((m) => m[0]).find((t) => t.includes(`Id="${rid}"`)) ?? "")?.[1];
+  const name = path ? (path.startsWith("/") ? path.slice(1) : `xl/${path}`) : "";
+  const xml = files.get(name)?.toString("utf8");
+  const data = xml ? findElement(xml, "sheetData") : null;
+  if (!xml || !data) throw new Error("表格里找不到可以写标识的位置");
+  const body = xml.slice(data.start, data.end);
+  const last = Math.max(0, ...[...body.matchAll(/<row\b[^>]*?\br="(\d+)"/g)].map((m) => Number(m[1])));
+  const row = `<row r="${last + 2}"><c r="A${last + 2}" t="inlineStr"><is><r><rPr><color rgb="FF7F7F7F"/><sz val="9"/></rPr><t xml:space="preserve">${escapeXml(text)}</t></r></is></c></row>`;
+  const next = /^<sheetData\b[^>]*\/>$/.test(body) ? `<sheetData>${row}</sheetData>` : `${body.slice(0, body.lastIndexOf("</sheetData>"))}${row}</sheetData>`;
+  files.set(name, Buffer.from(xml.slice(0, data.start) + next + xml.slice(data.end), "utf8"));
 }

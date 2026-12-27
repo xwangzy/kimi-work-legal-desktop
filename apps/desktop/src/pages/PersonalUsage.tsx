@@ -68,9 +68,9 @@ export function PersonalUsage({ admin = false }: { admin?: boolean }) {
           <span className="pu-empty-ring" aria-hidden="true" />
           <div>
             <b>暂时看不到用量</b>
-            <span>{q.edition === "trial" ? "试用版不统计用量。" : (q.note ?? "还没有连接 Kimi Work 服务。登录后，这里显示你本期的用量、每天用了多少与重置时间。")}</span>
+            <span>{q.edition === "trial" ? "试用版不统计用量。" : q.mode !== "control_plane" ? "这个工作区没有连接中软账号，不统计用量。" : (q.note ?? "还没有连接 Kimi Work 服务。登录后，这里显示你本期的用量、每天用了多少与重置时间。")}</span>
             {/* 第四轮（独立评审 R3-3）：异常状态给出能做的事 */}
-            {q.edition !== "trial" && (
+            {q.edition !== "trial" && q.mode === "control_plane" && (
               <span className="pu-empty-actions">
                 <button type="button" className="btn-ghost btn-sm" onClick={load}>
                   重试

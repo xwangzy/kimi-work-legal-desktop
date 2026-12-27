@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { admissionWords, docTypeOf, exportChecks, externalFilename, limitationWarning, quantitiesOf, runDeliveryChecks, scopeQuantitiesOf, type CheckBlock } from "../src/services/delivery-checks.ts";
 import { applyMarksToSections, claimantSide, placeholderOf, PROCEDURAL, procDef, trackOf } from "../src/services/issues.ts";
+import { blanksIn } from "../src/services/placeholders.ts";
 import type { IssueView } from "../src/services/matter-record.ts";
 import { isOwnFiling } from "../src/services/served-documents.ts";
 
@@ -69,6 +70,12 @@ test("占位、已定未写、没有回应、程序性事项待定：各归各�
   const r = runDeliveryChecks({ docType: "answer", refsKnown: true, blocks: [block("b1", "【第 1 项：回应方式待定】", ["i1"]), block("b2", "【第 2 项：AI 建议否认，待你确定】", ["i2"])], issues });
   assert.deepEqual(r.map((x) => x.kind).sort(), ["decided_not_written", "no_response", "placeholder", "procedural"]);
   assert.match(r.find((x) => x.kind === "procedural")!.title, /管辖异议/);
+  // 算得出日子的，签发页一并写出来（V56 第四轮界面评审 N10）
+  const due = (registered: boolean) => runDeliveryChecks({ docType: "answer", refsKnown: true, blocks: [], issues, today: "2026-12-23", procDues: [{ proc_key: "jurisdiction", due: "2026-12-24", registered }] }).find((x) => x.kind === "procedural")!.title;
+  assert.match(due(false), /12 月 24 日截止（还有 1 天），还没登记）$/);
+  assert.match(due(true), /12 月 24 日截止（还有 1 天））$/);
+  const hear = runDeliveryChecks({ docType: "answer", refsKnown: true, blocks: [], issues, today: "2026-12-23", procDues: [{ proc_key: "jurisdiction", due: "2027-01-26", registered: true, hearing: true }] }).find((x) => x.kind === "procedural")!.title;
+  assert.match(hear, /1 月 26 日开庭（还有 34 天））$/, "最晚到开庭的写开庭那天");
 });
 
 test("没定、稿里也没有占位的：答辩状逐项拦；代理词没写到的合成一条写理由、写到了的照拦", () => {
@@ -85,7 +92,7 @@ test("没定、稿里也没有占位的：答辩状逐项拦；代理词没写�
 test("内部标记残留：签发前和导出时都拦，不分文书类型", () => {
   const r = runDeliveryChecks({ docType: "other", refsKnown: false, blocks: [block("b1", "〖回应1〗原告没有交货。")], issues: [] });
   assert.deepEqual(r.map((x) => [x.kind, x.release, x.quote]), [["placeholder", "fix", "〖回应1〗"]]);
-  for (const docType of ["answer", "other"] as const) assert.equal(exportChecks({ docType, text: "〖回应1〗原告没有交货。", filename: "a.docx", stance: "被告", client: "甲公司", counterparty: null }).at(-1)!.state, "fail");
+  for (const docType of ["answer", "other"] as const) assert.equal(exportChecks({ docType, text: "〖回应1〗原告没有交货。", filename: "a.docx", stance: "被告", client: "甲公司", counterparty: null })[2]!.state, "fail");
 });
 
 test("起草标记写在标题或表格里：标记不进正文，没定的那一行不留下态度", () => {
@@ -115,12 +122,17 @@ test("时效与承认的联动", () => {
 test("导出检查：代号、当事人与地位、占位；非诉文书写不适用；文件名", () => {
   const ok = { docType: "answer" as const, filename: "民事答辩状.docx", stance: "被告", client: "江南甲贸易有限公司", counterparty: "海东乙设备有限公司" };
   const st = (x: Partial<Parameters<typeof exportChecks>[0]>) => exportChecks({ ...ok, text: "答辩人（被告）：江南甲贸易有限公司\n被答辩人（原告）：海东乙设备有限公司", ...x }).map((c) => c.state);
-  assert.deepEqual(st({}), ["ok", "ok", "ok"]);
-  assert.deepEqual(st({ text: "答辩人（被告）：海东乙设备有限公司\n被答辩人（原告）：江南甲贸易有限公司" }), ["ok", "fail", "ok"]);
-  assert.deepEqual(st({ text: "答辩人：江南甲贸易有限公司 〔法人·A1B2C3〕【第 2 项：回应方式待定】" }), ["fail", "ok", "fail"]);
-  assert.deepEqual(st({ docType: "other" }), ["ok", "na", "na"]);
+  assert.deepEqual(st({}), ["ok", "ok", "ok", "ok"]);
+  assert.deepEqual(st({ text: "答辩人（被告）：海东乙设备有限公司\n被答辩人（原告）：江南甲贸易有限公司" }), ["ok", "fail", "ok", "ok"]);
+  assert.deepEqual(st({ text: "答辩人：江南甲贸易有限公司 〔法人·A1B2C3〕【第 2 项：回应方式待定】" }), ["fail", "ok", "fail", "ok"]);
+  assert.deepEqual(st({ docType: "other" }), ["ok", "na", "na", "ok"]);
+  // 没补完的空（V56 产品评审必须改 3）：【待填】和括注的“原文待核”都算，逐条列出在哪、差什么；补完之前不能导出
+  const gap = exportChecks({ ...ok, text: "", blanks: blanksIn([{ key: "b1", no: 3, text: "答辩人于【待填：送达日期】收到申请书。" }, { key: "b2", no: 9, text: "依据该意见第35条（原文待核）。" }, { key: "b3", no: 12, text: "【第 2 项：回应方式待定】" }]) }).at(-1)!;
+  assert.equal(gap.state, "fail");
+  assert.deepEqual(gap.items!.map((x) => [x.block_no, x.mark]), [[3, "【待填：送达日期】"], [9, "（原文待核）"]], "没定的争点另有一项检查，不重复列");
   assert.equal(st({ client: null, counterparty: null })[1], "na");
   assert.equal(externalFilename("民事答辩状（修订稿·内部版）.docx", "2026-12-18"), "民事答辩状-20261218.docx");
+  assert.equal(externalFilename("采购合同（修订稿）.docx", "2026-12-18", "redline"), "采购合同（修订稿）-20261218.docx", "带修订痕迹发出去的，名字写明是修订稿");
   assert.equal(externalFilename("采购合同-草稿.docx", "2026-12-18"), "采购合同-20261218.docx");
   assert.deepEqual(["民事答辩状.docx", "仲裁答辩书.docx", "提交前核对清单-答辩状.xlsx", "代理词.docx", "采购合同.docx"].map(docTypeOf), ["answer", "answer", "other", "statement", "other"]);
   assert.deepEqual(["民事答辩状及证据清单.docx", "答辩状（附证据清单）.docx", "民事起诉状、证据目录.docx", "证据清单-答辩状.docx", "反诉答辩状.docx"].map(docTypeOf), ["answer", "answer", "complaint", "other", "answer"]);

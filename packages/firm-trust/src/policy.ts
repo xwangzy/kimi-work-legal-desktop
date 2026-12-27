@@ -49,6 +49,11 @@ export interface FirmPolicyBody {
    * **可选字段**：没有 = 不提供；允许即放宽（须管理员设备签名）。
    */
   dictation?: "off" | "on";
+  /**
+   * 从别处带技能进来（V56，R-34）：off = 本所成员不能带，已经带进来的也不能再用于任务。**可选字段**：没有 = 允许（只能自己用、看过才保存）；
+   * 关掉是收紧，不算放宽；策略过期回退时，关掉的仍然关着。
+   */
+  skill_import?: "off" | "on";
   /** 签发后另存到律所文件夹时，建议怎么分文件夹（V55 恢复第 8 项）。只是建议，律师在自己电脑上可以改；不涉及数据去向，不算放宽。 */
   archive_layout?: ArchiveLayout;
 }
@@ -68,7 +73,7 @@ export const CLOCK_SKEW_MS = 5 * 60 * 1000;
 
 const POLICY_FIELDS = ["max_mode", "auto_preauthorizations", "fetch_allowlist_extra", "l3a_standard_model"] as const;
 /** 可选字段（没有即按最严处理；不在 POLICY_FIELDS 的“必须齐全”之列）。 */
-const OPTIONAL_POLICY_FIELDS = ["support_upload", "share_relay", "material_read_ahead", "dictation", "archive_layout"] as const;
+const OPTIONAL_POLICY_FIELDS = ["support_upload", "share_relay", "material_read_ahead", "dictation", "archive_layout", "skill_import"] as const;
 export const DOMAIN_RE = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
 type Check<T> = { ok: true; value: T } | { ok: false; reason: string };
@@ -95,6 +100,7 @@ export function validatePolicyBody(x: unknown): Check<FirmPolicyBody> {
   if ("material_read_ahead" in b && b.material_read_ahead !== "off" && b.material_read_ahead !== "on") return { ok: false, reason: "material_read_ahead_invalid" };
   if ("dictation" in b && b.dictation !== "off" && b.dictation !== "on") return { ok: false, reason: "dictation_invalid" };
   if ("archive_layout" in b && !(ARCHIVE_LAYOUTS as readonly unknown[]).includes(b.archive_layout)) return { ok: false, reason: "archive_layout_invalid" };
+  if ("skill_import" in b && b.skill_import !== "off" && b.skill_import !== "on") return { ok: false, reason: "skill_import_invalid" };
   return {
     ok: true,
     value: {
@@ -108,6 +114,7 @@ export function validatePolicyBody(x: unknown): Check<FirmPolicyBody> {
       ...("material_read_ahead" in b ? { material_read_ahead: b.material_read_ahead as "off" | "on" } : {}),
       ...("dictation" in b ? { dictation: b.dictation as "off" | "on" } : {}),
       ...("archive_layout" in b ? { archive_layout: b.archive_layout as ArchiveLayout } : {}),
+      ...("skill_import" in b ? { skill_import: b.skill_import as "off" | "on" } : {}),
     },
   };
 }
@@ -126,8 +133,14 @@ export function stricterBody(a: FirmPolicyBody, b: FirmPolicyBody): FirmPolicyBo
     ...(a.share_relay === "allow" && b.share_relay === "allow" ? { share_relay: "allow" as const } : {}),
     ...(a.material_read_ahead === "on" && b.material_read_ahead === "on" ? { material_read_ahead: "on" as const } : {}),
     ...(a.dictation === "on" && b.dictation === "on" ? { dictation: "on" as const } : {}),
+    ...(a.skill_import === "off" || b.skill_import === "off" ? { skill_import: "off" as const } : {}),
     ...(a.archive_layout ?? b.archive_layout ? { archive_layout: (a.archive_layout ?? b.archive_layout)! } : {}),
   };
+}
+
+/** 能不能从别处带技能进来（没有该字段 = 能）。 */
+export function skillImportAllowed(body: FirmPolicyBody): boolean {
+  return body.skill_import !== "off";
 }
 
 /** 是否允许律师上传诊断包（没有该字段 = 不允许）。 */
@@ -292,7 +305,7 @@ export function evaluatePolicy(candidate: unknown, ctx: PolicyContext): PolicyVe
  */
 export function isUnrecognizedFormat(detail: string): boolean {
   // 枚举类取值认不出（含第 9 批的 support_upload、第 11 批的 share_relay；复核 S9B-06）：按“更新的格式”回退最严，不沿用可能更宽的旧策略
-  return /^(unknown_(doc_)?field|doc_format_unsupported|max_mode_invalid|auto_preauthorizations_invalid|l3a_standard_model_invalid|support_upload_invalid|share_relay_invalid|dictation_invalid)/.test(detail);
+  return /^(unknown_(doc_)?field|doc_format_unsupported|max_mode_invalid|auto_preauthorizations_invalid|l3a_standard_model_invalid|support_upload_invalid|share_relay_invalid|dictation_invalid|skill_import_invalid)/.test(detail);
 }
 
 /**

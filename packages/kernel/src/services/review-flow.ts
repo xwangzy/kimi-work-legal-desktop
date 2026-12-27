@@ -19,7 +19,7 @@
  *   可改的行（SR2-P3-2）——引用确认、论点确认、材料用途按写的人自报的时刻“较新者胜”：导入时拒收晚于本机时钟 5 分钟以上的时刻。
  * 个人事项不写这些记录，行为与之前完全一样。
  */
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@zr-legal/domain";
 import { canonicalJson, verifyBytes, type DeviceCertificate } from "@zr-legal/keys";
 import type { SyncRow } from "@zr-legal/sync";
 import type { KernelDb } from "../db.ts";
@@ -69,10 +69,6 @@ export interface ReviewEventPayload {
   seq: number;
   at: string;
   heads: string[];
-}
-
-function sha256Hex(s: string): string {
-  return createHash("sha256").update(s).digest("hex");
 }
 
 const sigBytes = (v: string, id: string) => new TextEncoder().encode(`${v}\n${id}`);
@@ -570,6 +566,14 @@ export function collectReviewRows(db: KernelDb, matterId: string, w: string, pus
     [matterId, w],
   ))
     push("citation_decisions", `${r.artifact_version_id}|${r.cite_key}`, r);
+  // 撤回也是一次决定：同事那里还留着“已核对”的一并收回（旧版收到认不出这个取值，跳过这一行）
+  for (const r of db.all<Record<string, unknown>>(
+    `SELECT ro.artifact_version_id, ro.cite_key, 'reopened' AS decision, ro.by_user AS decided_by, ro.at AS decided_at FROM citation_reopened ro JOIN artifact_versions av ON av.artifact_version_id = ro.artifact_version_id
+      WHERE av.matter_id = ? AND ro.at > ? AND ro.by_user IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM citation_decisions cd WHERE cd.artifact_version_id = ro.artifact_version_id AND cd.cite_key = ro.cite_key)`,
+    [matterId, w],
+  ))
+    push("citation_decisions", `${r.artifact_version_id}|${r.cite_key}`, r);
   // 论点与依据：确认结果与确认人随同步（律师写给自己的备注不同步）
   for (const r of db.all<Record<string, unknown>>(`SELECT * FROM argument_outlines WHERE matter_id = ? AND COALESCE(decided_at, created_at) > ?`, [matterId, w])) {
     const { lawyer_note: _l, ...rest } = r;
@@ -602,6 +606,27 @@ export const newer = (inAt: unknown, inBy: unknown, localAt: unknown, localBy: u
   return a > b || (a === b && String(inBy ?? "") > String(localBy ?? ""));
 };
 
+/** 先前认不出、存着的行：现在认得了就收下（升级后第一次同步时）。事项已不在本机的一并清掉。 */
+export function applyHeldRows(deps: FlowDeps): number {
+  const { db } = deps;
+  let n = 0;
+  for (const x of db.all<{ k: string; v: string }>(`SELECT k, v FROM relay_kv WHERE k LIKE 'held:%'`)) {
+    const matterId = x.k.split(":")[1]!;
+    // 取出与收下同一事务：中途退出、所挂的材料还没到，都退回到“还存着”；仍认不出的由 applyReviewRow 再存回去
+    try {
+      db.tx(() => {
+        db.run(`DELETE FROM relay_kv WHERE k = ?`, [x.k]);
+        if (!db.get(`SELECT 1 AS x FROM matters WHERE matter_id = ?`, [matterId])) return;
+        const { r, segMember } = JSON.parse(x.v) as { r: SyncRow; segMember: string | null };
+        if (applyReviewRow(deps, r, { matterId, segMember, warnings: [] })) n += 1;
+      });
+    } catch {
+      // 退回之后下次同步再试
+    }
+  }
+  return n;
+}
+
 /**
  * 摄取（sync-engine.applyRow 对这几张表调这里）：返回是否落了库。
  * segMember：段签发设备的成员（证书已核）——可改的行（引用决定、论点确认、材料用途）只收写这一行的本人从自己电脑发出的。
@@ -611,6 +636,12 @@ export function applyReviewRow(deps: FlowDeps, r: SyncRow, ctx: { matterId: stri
   const row = r.row as Record<string, unknown>;
   const reject = (why: string) => {
     ctx.warnings.push(`review_row_rejected:${r.t}/${String(r.pk).slice(0, 60)}（${why}）`);
+    return false;
+  };
+  /** 同事的新版写了这一版认不出的取值：先存着，升级之后再收（V56，架构评审 S2），不当作拒收丢掉，也不卡住整段。 */
+  const hold = (why: string) => {
+    db.run(`INSERT INTO relay_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, [`held:${ctx.matterId}:${r.t}:${r.pk}`, JSON.stringify({ r, segMember: ctx.segMember })]);
+    ctx.warnings.push(`review_row_held:${r.t}/${String(r.pk).slice(0, 60)}（${why}）`);
     return false;
   };
   const artOf = (id: unknown) => db.get<{ matter_id: string }>(`SELECT matter_id FROM artifact_versions WHERE artifact_version_id = ?`, [String(id ?? "")]);
@@ -639,12 +670,19 @@ export function applyReviewRow(deps: FlowDeps, r: SyncRow, ctx: { matterId: stri
       const a = artOf(row.artifact_version_id);
       if (!a) throw new Error("citation_artifact_pending");
       if (a.matter_id !== ctx.matterId) return reject("成果不属于本段事项");
-      if (!["supported", "unsupported", "acknowledged"].includes(String(row.decision))) return reject("decision");
+      if (!["supported", "unsupported", "acknowledged", "reopened"].includes(String(row.decision))) return hold("决定是更新版本才有的写法");
       if (!ctx.segMember || row.decided_by !== ctx.segMember) return reject("只收确认人自己电脑发出的");
       if (!writerMember(db, ctx.matterId, row.decided_by)) return reject("确认人不是本事项能写的成员");
       if (fromFuture(row.decided_at)) return reject("确认时刻晚于本机时钟 5 分钟以上");
       const local = db.get<Record<string, unknown>>(`SELECT * FROM citation_decisions WHERE artifact_version_id = ? AND cite_key = ?`, [row.artifact_version_id, row.cite_key]);
       if (local && !newer(row.decided_at, row.decided_by, local.decided_at, local.decided_by)) return false;
+      const back = db.get<{ at: string; by_user: string | null }>(`SELECT at, by_user FROM citation_reopened WHERE artifact_version_id = ? AND cite_key = ?`, [row.artifact_version_id, row.cite_key]);
+      if (back && !newer(row.decided_at, row.decided_by, back.at, back.by_user)) return false;
+      if (row.decision === "reopened") {
+        db.run(`DELETE FROM citation_decisions WHERE artifact_version_id = ? AND cite_key = ?`, [row.artifact_version_id, row.cite_key]);
+        db.run(`INSERT OR REPLACE INTO citation_reopened (artifact_version_id, cite_key, at, by_user) VALUES (?,?,?,?)`, [row.artifact_version_id, row.cite_key, row.decided_at, row.decided_by]);
+        return true;
+      }
       db.run(
         `INSERT INTO citation_decisions (artifact_version_id, cite_key, decision, decided_by, decided_at) VALUES (?,?,?,?,?)
          ON CONFLICT (artifact_version_id, cite_key) DO UPDATE SET decision = excluded.decision, decided_by = excluded.decided_by, decided_at = excluded.decided_at`,
@@ -680,7 +718,7 @@ export function applyReviewRow(deps: FlowDeps, r: SyncRow, ctx: { matterId: stri
       const doc = db.get<{ matter_id: string }>(`SELECT matter_id FROM document_versions WHERE document_version_id = ?`, [row.document_version_id]);
       if (!doc) throw new Error("role_document_pending");
       if (doc.matter_id !== ctx.matterId) return reject("材料不属于本段事项");
-      if (row.role !== null && !["ours", "theirs", "reference"].includes(String(row.role))) return reject("role");
+      if (row.role !== null && !["ours", "theirs", "reference", "internal"].includes(String(row.role))) return hold("用途是更新版本才有的写法");
       if (!ctx.segMember || row.set_by !== ctx.segMember || !writerMember(db, ctx.matterId, row.set_by)) return reject("只收能写的成员从自己电脑改的用途");
       if (fromFuture(row.set_at)) return reject("设定时刻晚于本机时钟 5 分钟以上");
       const local = db.get<Record<string, unknown>>(`SELECT * FROM document_roles WHERE document_version_id = ?`, [row.document_version_id]);

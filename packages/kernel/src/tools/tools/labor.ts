@@ -12,6 +12,7 @@
  * end_date 是劳动关系的最后一日、含当日（复核 Q3-03：入职 2026-01-01、2026-06-30 解除是满六个月）——按 end_date 次日算整月。
  */
 import { DomainError } from "@zr-legal/domain";
+import { roundHalfUpCents as round2 } from "./court-fee.ts";
 
 export interface CalcLaborParams {
   start_date: string;
@@ -46,9 +47,6 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const LCL_START = "2008-01-01";
 
 const valid = (d: string) => DAY.test(d) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
-// 第 57 批全量验收：按十进制四舍五入到分。原先 Math.round(n * 100 + Number.EPSILON) 在 x.xx5 上约 4.6% 舍错（1.005→1.00、2.675→2.67），
-// 先按 15 位有效数字取整消掉浮点尾差再四舍五入
-const round2 = (n: number) => (Math.sign(n) * Math.round(Number((Math.abs(n) * 100).toPrecision(15)))) / 100;
 
 /** 日期加 n 个月：到期月没有对应日取月末（与期间计算同一口径）。 */
 function addMonths(d: string, n: number): string {
@@ -135,7 +133,7 @@ export function isPartialMonth(month: string, span: EmploymentSpan): boolean {
 }
 const PARTIAL_NOTE = "《劳动合同法实施条例》第二十七条按“实际工作的月数”算平均，没做满的月份不是一个月";
 
-export function wageFromTable(t: WageTable, span: EmploymentSpan = {}): { wage: number; total: number; steps: string[]; warnings: string[] } {
+export function wageFromTable(t: WageTable, span: EmploymentSpan = {}): { wage: number; total: number; from: WageFrom; steps: string[]; warnings: string[] } {
   if (!t || !Array.isArray(t.months) || t.months.length === 0 || t.months.length > 12) throw new DomainError("validation", "wage_table.months 须为 1～12 个月的工资台账", 422);
   if (!Array.isArray(t.include) || t.include.length === 0) throw new DomainError("validation", "wage_table.include 须写明本口径计入月工资的项目名", 422);
   const known = new Set<string>();
@@ -170,6 +168,7 @@ export function wageFromTable(t: WageTable, span: EmploymentSpan = {}): { wage: 
   return {
     wage,
     total,
+    from: { cents: sum, months: used.length },
     warnings,
     steps: [
       `工资口径：计入 ${t.include.join("、")}${excluded.length > 0 ? `；不计入 ${excluded.join("、")}` : ""}`,
@@ -179,7 +178,13 @@ export function wageFromTable(t: WageTable, span: EmploymentSpan = {}): { wage: 
   };
 }
 
-export function wageOf(p: { avg_monthly_wage_yuan?: number; monthly_wages_yuan?: number[]; wage_table?: WageTable }, span: EmploymentSpan = {}): { wage: number; steps: string[]; warnings: string[] } {
+/** 平均数是由几个月的合计除出来的：留着合计（分）与月数，后面相乘时不丢尾数。 */
+export interface WageFrom {
+  cents: number;
+  months: number;
+}
+
+export function wageOf(p: { avg_monthly_wage_yuan?: number; monthly_wages_yuan?: number[]; wage_table?: WageTable }, span: EmploymentSpan = {}): { wage: number; steps: string[]; warnings: string[]; from?: WageFrom } {
   if (p.wage_table !== undefined) {
     if (p.avg_monthly_wage_yuan !== undefined || p.monthly_wages_yuan !== undefined) throw new DomainError("validation", "wage_table、monthly_wages_yuan、avg_monthly_wage_yuan 只给一个", 422);
     return wageFromTable(p.wage_table, span);
@@ -194,7 +199,7 @@ export function wageOf(p: { avg_monthly_wage_yuan?: number; monthly_wages_yuan?:
     const cents = list.map((v, i) => Math.round(money(v, `monthly_wages_yuan 第 ${i + 1} 个月`, true)! * 100));
     const sum = cents.reduce((a, b) => a + b, 0);
     const wage = round2(sum / 100 / list.length);
-    return { wage, steps: [`月平均工资 = ${list.length} 个月应得工资合计 ${round2(sum / 100)} 元 ÷ ${list.length} = ${wage} 元`], warnings };
+    return { wage, from: { cents: sum, months: list.length }, steps: [`月平均工资 = ${list.length} 个月应得工资合计 ${round2(sum / 100)} 元 ÷ ${list.length} = ${wage} 元`], warnings };
   }
   return { wage: money(p.avg_monthly_wage_yuan, "avg_monthly_wage_yuan（或 monthly_wages_yuan）", true)!, steps: [], warnings };
 }
@@ -224,7 +229,7 @@ export interface CalcAnnualLeaveResult {
   warnings: string[];
 }
 
-/** 未休年休假工资报酬：日工资 = 月工资 ÷ 21.75（先取到分），再 × 未休天数 × 倍数——写出来的算式逐分可复算。 */
+/** 未休年休假工资报酬 = 月工资 ÷ 21.75 × 未休天数 × 倍数，最后取整一次：日工资先取到分再乘会差几分钱，和同一份文书里加班费、工资的算法对不上（V57 律师评审）。 */
 export function calcAnnualLeave(p: CalcAnnualLeaveParams): CalcAnnualLeaveResult {
   const w = wageOf(p, { start: p.start_date, end: p.end_date });
   const days = p.unused_days;
@@ -248,16 +253,17 @@ export function calcAnnualLeave(p: CalcAnnualLeaveParams): CalcAnnualLeaveResult
   warnings.push(...w.warnings);
   if (!p.start_date && p.wage_table && p.wage_table.months.length < 12) warnings.push("台账不满十二个月又没有给入职日（start_date）：系统核对不了入职当月是不是整月，补上再算");
   const daily = round2(w.wage / 21.75);
-  const pay = round2(daily * days * multiple);
+  const pay = round2(((w.from ? w.from.cents / 100 / w.from.months : w.wage) / 21.75) * days * multiple);
+  const formula = w.from ? `${round2(w.from.cents / 100)} ÷ ${w.from.months} ÷ 21.75` : `${w.wage} ÷ 21.75`;
   return {
     daily_wage_yuan: daily,
     unused_days: days,
     multiple,
     compensation_yuan: pay,
     total_yuan: pay,
-    steps: [...w.steps, `日工资 = 月工资 ${w.wage} 元 ÷ 21.75 = ${daily} 元`, `未休年休假工资报酬 = ${daily} × ${days} 天 × ${multiple}00% = ${pay} 元${multiple === 2 ? "（正常工作期间的工资已发，另付 200%）" : "（按 300% 全额，含正常工作期间的工资）"}`],
+    steps: [...w.steps, `日工资 = 月工资 ${w.wage} 元 ÷ 21.75 = ${daily} 元（只作说明，合计不用取整后的日工资去乘）`, `未休年休假工资报酬 = ${formula} × ${days} 天 × ${multiple}00% = ${pay} 元${multiple === 2 ? "（正常工作期间的工资已发，另付 200%）" : "（按 300% 全额，含正常工作期间的工资）"}`],
     basis: ["《职工带薪年休假条例》第五条", "《企业职工带薪年休假实施办法》第十条、第十一条"],
-    warnings: [...warnings, "月工资要剔除加班工资：给的数含加班费的请剔除后重算；文书里写这个月均数时写明起止月份", "应休未休天数的折算、跨年度安排与仲裁时效各地口径不一，请律师核对"],
+    warnings: [...warnings, "月工资要剔除加班工资：给的数含加班费的请剔除后重算；文书里写这个月均数时写明起止月份", "应休未休天数用 kind=leave_days 算过再填；跨年度安排与仲裁时效各地口径不一，请律师核对"],
   };
 }
 
@@ -291,6 +297,9 @@ export function calcLabor(p: CalcLaborParams): CalcLaborResult {
   let n = monthsOfWage(sp);
   steps.push(`工作年限 ${from} 至 ${p.end_date}（含当日）：${sp.years} 年 ${sp.months} 个月 ${sp.days} 天 → ${sp.years} 个月${n > sp.years ? ` + ${n - sp.years === 1 ? "1 个月（六个月以上不满一年按一年）" : "0.5 个月（不满六个月）"}` : ""} = ${n} 个月工资`);
 
+  // V57 仲裁申请真实任务：十月工资、三季度提成都在解除前十二个月里没发，月平均按实发算，赔偿金少算一万多，没有一处提
+  if (!(p.wage_table?.include ?? []).some((x) => /本案|欠付|未付|应付|补发|差额/.test(x))) warnings.push("月工资按应得工资算（实施条例第二十七条），不是实发：本案同时主张的欠付工资、提成、绩效落在这十二个月里的，加一项再算一次，两个数都写给律师");
+
   // 2. 月工资基数
   let base = wage;
   if (minWage !== undefined && wage < minWage) {
@@ -309,8 +318,12 @@ export function calcLabor(p: CalcLaborParams): CalcLaborResult {
     steps.push(`月工资高于当地上年度职工月平均工资 ${localAvg} 元的三倍：基数按 ${base} 元计${was > 12 ? `，年限按最高十二年（${was} → 12 个月）` : ""}`);
   } else steps.push(`月工资未超过当地上年度职工月平均工资 ${localAvg} 元的三倍，不封顶`);
 
-  const comp = round2(n * base * (p.kind === "unlawful" ? 2 : 1));
-  steps.push(p.kind === "unlawful" ? `赔偿金 = ${n} × ${base} × 2 = ${comp} 元（已含经济补偿，不再另付经济补偿）` : `经济补偿 = ${n} × ${base} = ${comp} 元`);
+  // 月平均是除出来的：直接用合计乘除，最后取整一次。先把平均数取到分再乘，会差出几分钱（V56 真实任务：199,840÷12×6 应为 99,920.00，算成了 99,919.98）
+  const times = p.kind === "unlawful" ? 2 : 1;
+  const exact = w.from && base === wage ? w.from : null;
+  const comp = exact ? round2((exact.cents * n * times) / exact.months / 100) : round2(n * base * times);
+  const formula = exact ? `${round2(exact.cents / 100)} ÷ ${exact.months} × ${n}` : `${n} × ${base}`;
+  steps.push(p.kind === "unlawful" ? `赔偿金 = ${formula} × 2 = ${comp} 元（已含经济补偿，不再另付经济补偿）` : `经济补偿 = ${formula} = ${comp} 元`);
 
   // 3. 代通知金
   let notice = 0;

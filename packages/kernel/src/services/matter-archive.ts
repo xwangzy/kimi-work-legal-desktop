@@ -14,14 +14,14 @@
  *
  * 归档含案卷原文：只由事项负责人发起，记审计（只记文件数与总 hash），界面提示保存位置由律师决定。已删除的事项不能导出。
  */
-import { createHash } from "node:crypto";
+import { PDF_NOTES_KIND } from "./pdf-notes.ts";
 import { shareBasisHistory, shareBasisViewOf } from "./share-basis.ts";
 import { readFileSync } from "node:fs";
-import { DomainError } from "@zr-legal/domain";
+import { DomainError, sha256Hex } from "@zr-legal/domain";
 import { writeZip } from "@zr-legal/docx-engine";
 import { canonicalJson, type DeviceCertificate, type DeviceSyncSigner } from "@zr-legal/keys";
 import type { BlobStore } from "../blobs.ts";
-import type { KernelDb } from "../db.ts";
+import { parseJson, type KernelDb } from "../db.ts";
 import type { MatterTokenStore } from "../egress/matter-tokens.ts";
 import { restoreArtifactBytes } from "./export-restore.ts";
 import { authorizationStateOf } from "../egress/gate-host.ts";
@@ -69,22 +69,12 @@ export interface ArchiveManifest {
   missing: { document_version_id: string; filename: string; reason: string }[];
 }
 
-const sha256Hex = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
-
 /** ZIP 内的安全文件名：去掉路径分隔与控制字符，限长，保留扩展名。 */
 function safeName(name: string): string {
   const cleaned = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/^\.+/, "_").trim() || "未命名";
   if (cleaned.length <= 80) return cleaned;
   const m = /(\.[A-Za-z0-9]{1,8})$/.exec(cleaned);
   return `${cleaned.slice(0, 80 - (m?.[1]?.length ?? 0))}${m?.[1] ?? ""}`;
-}
-
-function parseJson<T>(s: string | null | undefined, fallback: T): T {
-  try {
-    return s ? (JSON.parse(s) as T) : fallback;
-  } catch {
-    return fallback;
-  }
 }
 
 /** 签名事件对应的业务行原样（与 ledger-signer.ts recomputePayloadHash 同一取数口径）。 */
@@ -134,13 +124,13 @@ export function buildMatterArchive(d: ArchiveDeps, matterId: string, opts: { by:
   };
 
   // 1. 材料原件
-  const docs = d.db.all<{ document_version_id: string; filename: string; sha256: string; storage_mode: string; storage_uri: string; quarantined_at: string | null; created_at: string }>(
-    `SELECT document_version_id, filename, sha256, storage_mode, storage_uri, quarantined_at, created_at FROM document_versions WHERE matter_id = ? ORDER BY created_at`,
+  const docs = d.db.all<{ document_version_id: string; filename: string; sha256: string; storage_mode: string; storage_uri: string; quarantined_at: string | null; quarantine_reason: string | null; created_at: string }>(
+    `SELECT document_version_id, filename, sha256, storage_mode, storage_uri, quarantined_at, quarantine_reason, created_at FROM document_versions WHERE matter_id = ? ORDER BY created_at`,
     [matterId],
   );
   docs.forEach((doc, i) => {
     if (doc.quarantined_at) {
-      missing.push({ document_version_id: doc.document_version_id, filename: doc.filename, reason: "已隔离（带国家秘密标志），不收入归档" });
+      missing.push({ document_version_id: doc.document_version_id, filename: doc.filename, reason: doc.quarantine_reason === "removed_by_lawyer" ? "律师已从事项里移除，不收入归档" : "已隔离（带国家秘密标志），不收入归档" });
       return;
     }
     let bytes: Buffer | null = null;
@@ -162,7 +152,7 @@ export function buildMatterArchive(d: ArchiveDeps, matterId: string, opts: { by:
 
   // 2. 成果（导出即还原，与下载同口径）
   const arts = d.db.all<{ artifact_version_id: string; kind: string; version: number; filename: string; sha256: string; storage_uri: string; status: string }>(
-    `SELECT artifact_version_id, kind, version, filename, sha256, storage_uri, status FROM artifact_versions WHERE matter_id = ? ORDER BY created_at`,
+    `SELECT artifact_version_id, kind, version, filename, sha256, storage_uri, status FROM artifact_versions WHERE matter_id = ? AND NOT (kind = '${PDF_NOTES_KIND}' AND status = 'withdrawn') ORDER BY created_at`,
     [matterId],
   );
   let unresolved = 0;

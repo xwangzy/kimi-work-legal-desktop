@@ -73,3 +73,14 @@ export function transportFailureReason(e: unknown, aborted: boolean): string {
   }
   return (e as Error)?.name ?? "error";
 }
+
+/** 连不上（没有监听、解析不到、网络不通）：沿 cause 往里找错误码。 */
+export function connectFailed(e: unknown): boolean {
+  const seen = new Set<unknown>();
+  for (let c: unknown = e; c && typeof c === "object" && !seen.has(c); c = (c as { cause?: unknown }).cause) {
+    seen.add(c);
+    const code = (c as { code?: unknown }).code;
+    if (code === "ECONNREFUSED" || code === "ENOTFOUND" || code === "EAI_AGAIN" || code === "EHOSTUNREACH" || code === "ENETUNREACH") return true;
+  }
+  return false;
+}

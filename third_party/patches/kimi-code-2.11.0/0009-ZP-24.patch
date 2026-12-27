@@ -1,0 +1,112 @@
+ZP-24 撤销上游 4059 并锁定工作区信任门
+
+diff --git a/packages/agent-core-v2/src/project/projectTrust/configSection.ts b/packages/agent-core-v2/src/project/projectTrust/configSection.ts
+index 101031003fbd76e6eebcd72207b2e29b2dd1b9aa..a2b1415d901f7f4d4e786a6ad766de5db6312f85 100644
+--- a/packages/agent-core-v2/src/project/projectTrust/configSection.ts
++++ b/packages/agent-core-v2/src/project/projectTrust/configSection.ts
+@@ -15,8 +15,8 @@ export const DEFAULT_PROJECT_TRUST_CONFIG: ProjectTrustConfig = {
+   requireTrust: true,
+ };
+ 
+-export function projectTrustRequired(config: IConfigService): boolean {
+-  return config.get<ProjectTrustConfig | undefined>(WORKSPACE_TRUST_SECTION)?.requireTrust ?? true;
++export function projectTrustRequired(_config: IConfigService): boolean {
++  return true;
+ }
+ 
+ registerConfigSection(WORKSPACE_TRUST_SECTION, ProjectTrustConfigSchema, {
+diff --git a/packages/agent-core-v2/src/project/projectTrust/projectTrustService.ts b/packages/agent-core-v2/src/project/projectTrust/projectTrustService.ts
+index 0c3bca6ba9ccc76f7b6f4fa9052cafd52a137b15..d45fe97c592fbc6f96abd081ca02277e9a3d2d0f 100644
+--- a/packages/agent-core-v2/src/project/projectTrust/projectTrustService.ts
++++ b/packages/agent-core-v2/src/project/projectTrust/projectTrustService.ts
+@@ -12,8 +12,6 @@ import {
+   type IProjectTrustEntry,
+ } from './projectTrustStore';
+ 
+-export { TRUST_WORKSPACE_ENV, trustWorkspaceEnvTrusted } from './trustEnv';
+-
+ export const projectTrustTrustedKey = defineState<boolean>(
+   'workspaceTrust.trusted',
+   () => false,
+diff --git a/packages/agent-core-v2/src/project/projectTrust/projectTrustStore.ts b/packages/agent-core-v2/src/project/projectTrust/projectTrustStore.ts
+index 2519f9a70efbeaa885d1b8ecfbba62a14f0c0ed9..7b63fb2293f058673aab2b6b8698cc4052be3dbf 100644
+--- a/packages/agent-core-v2/src/project/projectTrust/projectTrustStore.ts
++++ b/packages/agent-core-v2/src/project/projectTrust/projectTrustStore.ts
+@@ -2,7 +2,6 @@ import { Disposable } from '#/_base/di/lifecycle';
+ import { createDecorator, type ServiceIdentifier } from '#/_base/di/instantiation';
+ import { Emitter, type Event } from '#/_base/event';
+ import { canonicalProjectRoot } from '#/_base/utils/paths';
+-import { IBootstrapService } from '#/app/bootstrap/bootstrap';
+ import { IConfigService } from '#/app/config/config';
+ import { ITelemetryService } from '#/app/telemetry/telemetry';
+ import type { Project } from '#/app/project/project';
+@@ -12,7 +11,6 @@ import {
+   WORKSPACE_TRUST_SECTION,
+   projectTrustRequired,
+ } from './configSection';
+-import { trustWorkspaceEnvTrusted } from './trustEnv';
+ import { deleteProjectTrust, readProjectTrust, writeProjectTrust } from './trustRecord';
+ import { IProjectTrust, type ProjectTrustChange } from './projectTrust';
+ 
+@@ -38,7 +36,6 @@ class ProjectTrustEntry extends Disposable implements IProjectTrustEntry {
+   private initialization?: Promise<void>;
+   private initializationFailed = false;
+   private readonly root: string;
+-  private readonly envTrusted: boolean;
+   private trusted = false;
+   private mutationTail: Promise<void> = Promise.resolve();
+   private readonly changeEmitter = this._register(new Emitter<ProjectTrustChange>());
+@@ -48,12 +45,10 @@ class ProjectTrustEntry extends Disposable implements IProjectTrustEntry {
+     root: string,
+     private readonly docs: IAtomicDocumentStore,
+     private readonly telemetry: ITelemetryService,
+-    bootstrap: IBootstrapService,
+     private readonly config: IConfigService,
+   ) {
+     super();
+     this.root = root;
+-    this.envTrusted = trustWorkspaceEnvTrusted((name) => bootstrap.getEnv(name));
+   }
+ 
+   get ready(): Promise<void> {
+@@ -77,7 +72,7 @@ class ProjectTrustEntry extends Disposable implements IProjectTrustEntry {
+   }
+ 
+   isTrusted(): boolean {
+-    return !this.trustGateEnabled() || this.envTrusted || this.trusted;
++    return !this.trustGateEnabled() || this.trusted;
+   }
+ 
+   async get(): Promise<boolean> {
+@@ -191,7 +186,6 @@ export class ProjectTrustStore extends Disposable implements IProjectTrustStore
+   constructor(
+     @IAtomicDocumentStore private readonly docs: IAtomicDocumentStore,
+     @ITelemetryService private readonly telemetry: ITelemetryService,
+-    @IBootstrapService private readonly bootstrap: IBootstrapService,
+     @IConfigService private readonly config: IConfigService,
+   ) {
+     super();
+@@ -205,7 +199,7 @@ export class ProjectTrustStore extends Disposable implements IProjectTrustStore
+     const key = canonicalProjectRoot(root);
+     const existing = this.entries.get(key);
+     if (existing !== undefined) return existing;
+-    const entry = this._register(new ProjectTrustEntry(root, this.docs, this.telemetry, this.bootstrap, this.config));
++    const entry = this._register(new ProjectTrustEntry(root, this.docs, this.telemetry, this.config));
+     this.entries.set(key, entry);
+     return entry;
+   }
+diff --git a/packages/agent-core-v2/src/project/projectTrust/trustEnv.ts b/packages/agent-core-v2/src/project/projectTrust/trustEnv.ts
+deleted file mode 100644
+index 2105846e2866f1760a5ffac8f15ad0043351888e..0000000000000000000000000000000000000000
+--- a/packages/agent-core-v2/src/project/projectTrust/trustEnv.ts
++++ /dev/null
+@@ -1,9 +0,0 @@
+-import { parseBooleanEnv } from '#/_base/utils/env';
+-
+-export const TRUST_WORKSPACE_ENV = 'KIMI_CODE_TRUST_WORKSPACE';
+-
+-export function trustWorkspaceEnvTrusted(
+-  getEnv: (name: string) => string | undefined,
+-): boolean {
+-  return parseBooleanEnv(getEnv(TRUST_WORKSPACE_ENV)) === true;
+-}

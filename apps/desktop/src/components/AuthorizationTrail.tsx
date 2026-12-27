@@ -14,11 +14,11 @@ const TONE: Record<string, string> = { valid: "dot-ok", needs_ref: "dot-warn", r
 /** 把中软两段服务合写成“不保存内容”的旧说明版本（D-446）。 */
 const SAID_NOT_KEPT: ReadonlySet<string> = new Set(["sp-2026-11", "sp-2026-11-team", "sp-2026-12"]);
 
-export function AuthorizationTrail({ matter, onReconfirm }: { matter: Matter; /** 事项页：待重新确认 / 待补记出处时这一行改成可点的“去重新确认 →”（上面的橙色胶囊已说了状态，不再说第二遍）。 */ onReconfirm?: () => void }) {
+export function AuthorizationTrail({ matter, onReconfirm, bare = false }: { matter: Matter; /** 前面已经写了“客户授权”，这一行不再写 */ bare?: boolean; /** 事项页：待重新确认 / 待补记出处时这一行改成可点的“去重新确认 →”（上面的橙色胶囊已说了状态，不再说第二遍）。 */ onReconfirm?: () => void }) {
   const [open, setOpen] = useState(false);
   const status = authorizationStatus(matter);
   const history = matter.authorization_history ?? [];
-  const line = authorizationRecordLine(matter);
+  const line = bare ? authorizationRecordLine(matter).replace(/^客户授权[：:]\s*/, "") : authorizationRecordLine(matter);
   // 第二轮复评 T12（41b）：同一状态只说一次——胶囊说“AI 暂不可用：客户授权待重新确认”，这一行只给去处
   if (onReconfirm && (status.key === "reconfirm" || status.key === "needs_ref"))
     return (

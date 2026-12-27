@@ -111,7 +111,7 @@ test("地址策略（行为）：生产只放行应用协议 kwl://app/；任何
   assert.equal(resolveAppFile(dist, "kwl://app/assets/%2e%2e%2f%2e%2e%2fsecret.txt"), null);
   assert.equal(resolveAppFile(dist, "kwl://app/index.html%00.js"), null);
   const main = read("electron/main.cjs");
-  assert.match(main, /registerAppScheme\(protocol\)/, "协议特权须在 ready 前登记");
+  assert.match(main, /registerAppScheme\(protocol, \[OFFICE_SCHEME\]\)/, "协议特权须在 ready 前登记");
   assert.match(main, /void win\.loadURL\(APP_INDEX_URL\)/);
   assert.doesNotMatch(main, /win\.loadFile\(/, "生产不得再用 loadFile（file:// 源为 null，界面空白）");
   assert.match(read("electron-builder.yml"), /grantFileProtocolExtraPrivileges:\s*false/, "熔断保持关闭");
@@ -134,17 +134,6 @@ test("渲染进程 CSP：生产 default-src 'none' 起步、connect-src 'none'�
   assert.match(read("index.html"), /content="%KWL_CSP%"/);
 });
 
-test("Agent 产物预览：sandbox=\"\" 隔离框架 + 注入只允许内联样式与 data: 资源的 CSP；清洗去掉脚本、框架、表单、meta 跳转与外部引用", () => {
-  const sp = read("src/lib/safe-preview.ts");
-  assert.match(sp, /export const PREVIEW_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; media-src data:; form-action 'none'; base-uri 'none'"/);
-  for (const tag of ["script", "iframe", "object", "embed", "base", "link", "meta", "form"]) assert.match(sp, new RegExp(`"${tag}"`), tag);
-  const comp = read("src/components/SafePreview.tsx");
-  // 第 62 批：框架按内容摘要换新元素（key 在前），隔离属性不变
-  // 第 79 批：框架键带看门重插次数（mountKey = frameKey:reloads:retry），隔离属性不变
-  assert.match(comp, /const mountKey = `\$\{frameKey\}:\$\{reloads\}:\$\{retry\}`;/);
-  assert.match(comp, /<iframe key=\{mountKey\} title=\{filename\} sandbox="" srcDoc=\{srcDoc\} referrerPolicy="no-referrer"/);
-});
-
 test("预加载脚本只暴露最小接口；渲染进程源码里只有 api.ts 接触内核通道与开发桥", () => {
   const pre = read("electron/preload.cjs");
   const exposed = [...pre.matchAll(/^\s{2}(\w+):/gm)].map((m) => m[1]);
@@ -152,13 +141,12 @@ test("预加载脚本只暴露最小接口；渲染进程源码里只有 api.ts 
   // pickFiles/pickSave/saveText：主进程文件对话框（Y5 P1-4），只回一次性句柄与文件名
   // pickFolder（第 14 批：备份位置、从备份恢复）：同样只回一次性句柄
   // openSaved（v9.4 第 21 批：在 Word / WPS 中打开）：只认成果保存成功后主进程发的一次性句柄，页面给不了路径
-  // exportPdf（第 29 批：律师指定要 PDF）：只收成果编号；主进程向内核取打印页、选保存位置、打印并写文件，页面拿不到路径
   // frameless / setWindowTheme（第 64 批无边框窗口）：一个只读布尔；换色只发 light / dark 两个取值（主进程另判主框架），不碰内核
   // restartKernel：第 72 批（A1 H5）应用内重拉内核——主进程只认应用主窗口、两次至少隔 15 秒、走按身份重启（不带换账号交接），不能借它切换身份（09 安全审查重点 7 已核）
   // openAuth：第 78 批专业数据库授权页——主进程只放行北大法宝、威科先行的授权请求（auth-browser.cjs，下面另有行为用例）
   // openEscrowTool（V55 G0⑤）：只让主进程打开“恢复份额工具”窗口，份额内容只在那个窗口与主进程之间走，页面拿不到
   // startDictation（V55 恢复第 9 项）：等同系统菜单“开始听写”，本应用不取麦克风；只回有没有开始
-  assert.deepEqual(exposed.sort(), ["exportPdf", "fileHandleFor", "frameless", "installUpdate", "invoke", "onEvent", "onSaveNow", "openAuth", "openEscrowTool", "openSaved", "pickFiles", "pickFolder", "pickSave", "platform", "rendererNet", "reportUnsaved", "restartKernel", "saveText", "setWindowTheme", "startDictation", "updateStatus"].sort());
+  assert.deepEqual(exposed.sort(), ["fileHandleFor", "frameless", "installUpdate", "invoke", "onEvent", "onSaveNow", "openAuth", "openEscrowTool", "openSaved", "pickFiles", "pickFolder", "pickSave", "platform", "rendererNet", "reportUnsaved", "restartKernel", "saveText", "setWindowTheme", "startDictation", "updateStatus"].sort());
 });
 
 test("对外口径（第 02 篇 §12 禁用词；复核 S5-A03）：界面、确认卡、告知函与估价文字不出现绝对化承诺", () => {
@@ -185,25 +173,26 @@ test("对外口径（第 02 篇 §12 禁用词；复核 S5-A03）：界面、确
       ...src.matchAll(/`(?:[^`\\]|\\.)*`/g),
       ...src.matchAll(/>([^<>{}]*[\u4e00-\u9fff][^<>{}]*)</g),
     ].map((m) => m[0]);
-    for (const t of texts) for (const w of BANNED) if (t.includes(w)) hits.push(`${f.slice(repo.length)}：${w}：${t.slice(0, 60)}`);
+    for (const t of texts) for (const w of BANNED) if (t.replaceAll("绝对化用语", "").includes(w)) hits.push(`${f.slice(repo.length)}：${w}：${t.slice(0, 60)}`);
   }
   assert.deepEqual(hits, []);
 });
 
 test("主进程转发内核广播只认白名单（复核 B4-B14）：run.updated、run.settled、kernel.event；系统通知正文只用固定文字（不含模板插值，不带事项与案情）", () => {
   const main = read("electron/main.cjs");
-  // 转发分支：在 kernel.on("message") 里、排除 RPC 应答与 kernel.ready/fatal 之后，只有一处 webContents.send 转发内核消息
   const onMsg = main.slice(main.indexOf('kernel.on("message"'), main.indexOf('kernel.on("exit"'));
-  const fwd = /if \(msg && \(([^)]*)\)\) \{\s*for \(const win of appWindows\(\)\) win\.webContents\.send\("kwl:event", msg\);/.exec(onMsg);
   // V55：只发给应用自己的窗口（恢复份额工具是另一个窗口、另一份预加载脚本，收不到内核广播）
   assert.match(main, /function appWindows\(\) \{\s*return BrowserWindow\.getAllWindows\(\)\.filter\(\(w\) => !escrowTool\.isToolWindow\(w\)\);/);
-  assert.ok(fwd, "转发分支须按类型白名单判断");
-  assert.deepEqual([...fwd[1]!.matchAll(/msg\.type === "([^"]+)"/g)].map((m) => m[1]).sort(), ["kernel.event", "run.settled", "run.updated"]);
-  assert.doesNotMatch(fwd[1]!, /typeof msg\.type/, "不得“有 type 即转发”");
-  assert.equal(onMsg.match(/webContents\.send\("kwl:event", msg\)/g)?.length, 1, "内核消息只有这一处转发");
-  // 第 78 批：专业数据库连接、第 77 批检索任务的状态广播——各自重新拼出固定字段再转发（不原样转发内核消息）
-  assert.match(onMsg, /msg\.type === "prodb\.changed" && \(msg\.source === "pkulaw" \|\| msg\.source === "wkinfo"\)\) \{\s*for \(const win of appWindows\(\)\) win\.webContents\.send\("kwl:event", \{ type: "prodb\.changed", source: msg\.source \}\);/);
-  assert.match(onMsg, /win\.webContents\.send\("kwl:event", \{ type: "research\.changed", matter_id: msg\.matter_id, job_id: msg\.job_id, status: msg\.status \}\);/);
+  // V57：哪些类型、哪些字段能到界面只在 kernel-events.cjs 一张表里定，主进程只转它洗过的那一份
+  assert.doesNotMatch(main, /webContents\.send\("kwl:event", msg/, "不直接转内核原消息");
+  assert.match(onMsg, /const ui = forUi\(msg\);\s*if \(!ui\) return;[^]*?for \(const win of appWindows\(\)\) win\.webContents\.send\("kwl:event", ui\);/, "转的是 forUi 洗过的，不是内核原消息");
+  const { forUi } = createRequire(import.meta.url)(join(root, "electron/kernel-events.cjs")) as { forUi: (m: unknown) => Record<string, unknown> | null };
+  for (const type of ["run.updated", "run.settled", "kernel.event"]) assert.deepEqual(forUi({ type, x: 1 }), { type, x: 1 });
+  // 不在表里的不转；在表里的只留登记的字段，字段不合格整条不转
+  for (const m of [{ type: "kernel.fatal", message: "x" }, { type: "不认识的" }, { type: "constructor" }, { type: 1 }, null, "run.updated"]) assert.equal(forUi(m), null);
+  assert.deepEqual(forUi({ type: "prodb.changed", source: "pkulaw", token: "t" }), { type: "prodb.changed", source: "pkulaw" });
+  assert.equal(forUi({ type: "prodb.changed", source: "别的" }), null);
+  assert.deepEqual(forUi({ type: "research.changed", matter_id: "mat_1", job_id: "lrj_1", status: "done", request: { subjects: ["某公司"] } }), { type: "research.changed", matter_id: "mat_1", job_id: "lrj_1", status: "done" });
   // 通知：title 与 body 只能是字面量常量（三元选择两条固定文字可以），不得拼接或插值
   const notes = [...main.matchAll(/new Notification\(\{([^}]*)\}\)/g)].map((m) => m[1]!);
   assert.ok(notes.length > 0);

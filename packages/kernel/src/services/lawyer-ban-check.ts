@@ -6,13 +6,14 @@
  * 复核却把“没写人数和算式”列为必须改，修改轮照做，回看判“已落实”——质量关自己写出了律师不让写的数。
  * 所以单独取出来：起草、提纲、复核、修改、回看都放在最前面、优先于别的要求；能机械核对的，最后一版再核一遍。
  *
- * 纯函数（除 readBans 取数）。
+ * 纯函数；取数在 lawyer-orders.ts。
  */
-import type { KernelDb } from "../db.ts";
-import type { AmountDoc } from "./amount-check.ts";
+import { textsOf, type AmountDoc } from "./amount-check.ts";
 import type { CrossIssue } from "./cross-deliverable-check.ts";
 import { typedName } from "./doc-type.ts";
 import type { ReviewFinding } from "./independent-review.ts";
+import { isOutboundName, TO_CLIENT } from "./outbound.ts";
+import { INSIDER_NAME, talksToLawyer } from "./insider-names.ts";
 
 export interface LawyerBan {
   /** 哪一项争点（对方主张或我方主张的原文）；本案指示没有。 */
@@ -24,7 +25,7 @@ export interface LawyerBan {
 }
 
 const BAN =
-  /不(?:要|得|能|应|主动)?写|不要?主动|不评价|不加形容|只(?:陈述|写到|写|说|认到|讲)(?!明)|仅(?:陈述|写|说)(?!明)|(?:放到|放在|列进|写进|留在)[^，。；]{0,8}(?:提示|清单)|不要(?:说|提|断言|引用|替|拿|展开|评价|主张|重复|否认)|(?:再|后)质证|不得[^，。；]{0,10}(?:引用|提到|出现)|(?:正文|答辩书|文书|这里)[^，。；]{0,6}不提|不引(?!起|发|致)|不(?:再)?(?:主张|展开)|(?:正文|答辩书)里?不争|不说|不(?:就|对)[^，。；]{0,30}(?:表态|认可)|不(?:予)?表态|不作[^，。；]{0,8}(?:表述|表态|否认|断言|认可)|不进(?:正文|答辩|文书|对外)|不(?:引用|作证据)|另行提示|单独(?:列|提示|告诉)|核(?:实|对)[^，。；]{0,12}(?:再定|之前|前(?:不|先))|(?:仍|还|尚)在核(?:对|实|查)|只供[^，。；]{0,8}(?:研究|参考|内部)|不确认也不否认|质证时/;
+  /不(?:要|得|能|应|主动|用|必|需要?)?写|不要?主动|不评价|不加形容|只(?:陈述|写到|写|说|认到|讲)(?!明)|仅(?:陈述|写|说)(?!明)|(?:放到|放在|列进|写进|留在)[^，。；]{0,8}(?:提示|清单)|不要(?:说|提|断言|引用|替|拿|展开|评价|主张|重复|否认)|(?:再|后)质证|不得[^，。；]{0,10}(?:引用|提到|出现)|(?:正文|答辩书|文书|这里)[^，。；]{0,6}不提|不引(?!起|发|致)|不(?:再)?(?:主张|展开)|(?:正文|答辩书)里?不争|不说|不(?:就|对)[^，。；]{0,30}(?:表态|认可)|不(?:予)?表态|不作[^，。；]{0,8}(?:表述|表态|否认|断言|认可)|不进(?:正文|答辩|文书|对外)|不(?:引用|作证据)|另行提示|单独(?:列|提示|告诉)|核(?:实|对)[^，。；]{0,12}(?:再定|之前|前(?:不|先))|(?:仍|还|尚)在核(?:对|实|查)|只供[^，。；]{0,8}(?:研究|参考|内部)|不确认也不否认|质证时|由我(?:去|来)?(?:跟|和|向|同|与)?[^，。；]{0,6}(?:说|讲|沟通|解释|转达|处理)/;
 
 /** 从律师写的范围、理由、本案指示里取出“不写”的那几句。 */
 export function bansIn(rows: readonly { at: string | null; text: string }[]): LawyerBan[] {
@@ -33,24 +34,6 @@ export function bansIn(rows: readonly { at: string | null; text: string }[]): La
     for (const s of r.text.split(/(?<=[。；\n])/).map((x) => x.trim().replace(/[。；]$/, "")).filter(Boolean))
       if (BAN.test(s) && !out.some((b) => b.text === s)) out.push({ at: r.at, text: s.slice(0, 200), scope: r.text });
   return out;
-}
-
-/** 本案的禁令：争点页的回应范围与理由、仍有效的本案指示。 */
-export const readBans = (db: KernelDb, matterId: string): LawyerBan[] => bansIn(readOrders(db, matterId));
-
-/** 律师对每一项对方主张的完整交代，连同仍有效的本案指示。按记录折叠出当前值。 */
-export function readOrders(db: KernelDb, matterId: string): { at: string | null; text: string }[] {
-  const issue = new Map<string, string>();
-  const said = new Map<string, string>();
-  const told = new Map<string, string>();
-  for (const r of db.all<{ k: string; s: string; p: string }>(`SELECT kind AS k, subject_id AS s, payload AS p FROM work_records WHERE matter_id = ? AND kind IN ('issue.set', 'issue.decide', 'issue.remove', 'instruction.set') ORDER BY seq, at, record_id`, [matterId])) {
-    const b = (JSON.parse(r.p) as { body: { text?: string; choice?: string; scope?: string | null; reason?: string | null; active?: boolean } }).body;
-    if (r.k === "issue.set") issue.set(r.s, b.text ?? "");
-    else if (r.k === "issue.remove") said.delete(r.s);
-    else if (r.k === "issue.decide") said.set(r.s, b.choice === "undecided" ? "" : [b.scope, b.reason].filter(Boolean).join("；"));
-    else told.set(r.s, b.active ? (b.text ?? "") : "");
-  }
-  return [...[...said].map(([k, text]) => ({ at: issue.get(k) ?? null, text })), ...[...told.values()].map((text) => ({ at: null, text }))].filter((x) => x.text.trim());
 }
 
 /** 给模型看的一节；没有禁令返回空串。 */
@@ -72,17 +55,10 @@ export function bansBlock(bans: readonly LawyerBan[]): string {
 const PEOPLE_BAN = /人数|几个人|多少人/;
 const PEOPLE = /\d+\s*(?:名|人)(?!民|次|份|均)/;
 const PEOPLE_ABOUT = /离职|解除|裁|减员|减少|安置|在册|职工总数|员工总数/;
-const OUTBOUND = /答辩(?:状|书|意见)|代理(?:词|意见)|起诉状|上诉状|仲裁申请书|律师函|证据(?:目录|清单)|质证意见/;
-const INTERNAL = /(?<!证据)清单|复核意见|备忘|草稿-|复算|明细/;
-/** 对外文书的正文（证据目录、清单不算）。 */
-export const MAIN_OUTBOUND = (filename: string): boolean => OUTBOUND.test(filename) && !INTERNAL.test(filename) && !/证据(?:目录|清单)/.test(filename);
 const num = (t: string): number => Number(t.replace(/,/g, ""));
-const cells = (d: AmountDoc): { where: string; text: string }[] => [...(d.paragraphs ?? []), ...(d.rows ?? []).map((r) => ({ where: r.where, text: r.cells.map((c) => String(c ?? "")).join("；") }))];
-const outbound = (docs: readonly AmountDoc[]): AmountDoc[] => docs.filter((d) => OUTBOUND.test(typedName(d)) && !INTERNAL.test(typedName(d)));
+export const isOutbound = (d: AmountDoc): boolean => isOutboundName(typedName(d));
+const outbound = (docs: readonly AmountDoc[]): AmountDoc[] => docs.filter(isOutbound);
 const sentences = (t: string): string[] => t.split(/(?<=[。；\n])/).map((x) => x.trim()).filter(Boolean);
-
-/** 判断用得上的内部材料：我方写给自己看的说明，正文与它说反了就是埋雷。 */
-const INSIDER = /情况说明|内部说明|致法务|供法务/;
 
 /**
  * 专门的一次小核对：只拿律师的禁令对最后一版对外文书，逐句找越线的。
@@ -90,21 +66,25 @@ const INSIDER = /情况说明|内部说明|致法务|供法务/;
  * 各部分均为代号形态。没有禁令或没有对外文书时返回 null，不发请求。
  */
 export function banCheckMessages(p: { bans: readonly LawyerBan[]; docs: readonly { filename: string; text: string }[]; materials: readonly { filename: string; text: string }[]; orders?: readonly { at: string | null; text: string }[] }): { role: "system" | "user"; content: string }[] | null {
-  const docs = p.docs.filter((d) => OUTBOUND.test(d.filename) && !INTERNAL.test(d.filename));
+  const docs = p.docs.filter((d) => isOutboundName(d.filename) || (TO_CLIENT.test(d.filename) && !/复核意见|清单|明细|内部稿/.test(d.filename)));
   if (p.bans.length === 0 || docs.length === 0) return null;
-  const inside = p.materials.filter((m) => INSIDER.test(m.filename) && !/证据/.test(m.filename));
+  // 判断用得上的内部材料：我方写给自己看的说明，正文与它说反了就是埋雷
+  const inside = p.materials.filter((m) => (INSIDER_NAME.test(m.filename) && !/证据/.test(m.filename)) || talksToLawyer(m.filename, m.text));
   return [
     {
       role: "system",
       content: [
-        "你是本所的复核律师，只做一件事：拿律师写明的几条限制，逐条到要交给对方和裁判机构的文书里找越线的句子。别的问题一概不提。",
+        "你是本所的复核律师，只做一件事：拿律师写明的几条限制，逐条到要交给对方、裁判机构或客户的文书里找越线的句子。别的问题一概不提。",
         "什么算越线：",
         "1. 律师说不写、不表态、等核实、放到提示或清单里的：正文或证据目录写了，或者几个数、几个日期、几句话放在一起能让人推出来（律师不让点明甲事晚于乙事，正文却把两件事的日期都写了，引写出甲事日期的那一句，改法是去掉日期）。",
         "2. 律师说“只陈述……”“只写……”的：超出那一步的每一句。转述那份文件里对我方不利的内容、把那份文件列进证据目录，都算超出。",
         "3. 律师说不得写相反的话的：正文里与律师点明的事实（或后面所附内部说明里的事实）相反的词。例如给过提纲而写“独立书写”，录音不全而写“全程录音”，没有书面答复而写“已认真研究并答复”。",
         "4. 把律师交代起草人的话抄进了正文（“不就此表态”“仍在核对”）。",
         "5. 律师说“不要否认”“看到原件再质证”“没有核实”的事，正文当成确实发生过来写（“部门经理此前的口头回复”）：既不否认也不坐实，改成“申请人所称的……即便属实，也……”。",
+        "6. 律师说“单独提示我”“由我去跟客户沟通”的：写进了要发给客户的意见书、报告，包括写成“咨询邮件要求不提……”“某某当时的意见是……”“某某的责任不作评价”。这件事推出的法律结论可以写，只写结论和依据；谁要求过、谁说过、该不该给别人看，留在给律师的说明里。",
         "什么不算：律师在同一条里、或者在【律师对各项主张的交代】别处让写的照写，哪怕与某条限制沾边（两处说法对不上，是律师要定的事，不在这里删）；只讲法律、对我方有利、既没有说出新的事实也没有转述不利内容的论证（“程序问题与解除理由应当分别审查”）；转述对方的主张随即否认；只用对方文书里已经写出的数；标题与法条原文。把握不大的不列。",
+        "律师说“材料就这些”“除了附上的几份没有别的书面材料”，是在告诉你手里有什么，不是限制引用范围：这些材料里写到的发票、回函、登记信息照样能写进正文、列进证据，证据编号比材料份数多也不算越线。",
+        "律师说“只回应对方提到的，不主动展开”的：对方的诉状、证据已经说到的那件事，把经过说清楚所必需的时间、到场、处理结果可以写，不算主动展开；对方没有提过的另一件事才算。",
         "改法只有两种：删掉，或者改窄到律师允许的那一步。不能是补证据，不能把这件事改成承认。",
         "输出：越线的每处一行，用竖线隔开五栏——限制的序号｜文件名｜越线的原句（一字不差抄一段，10～80 字）｜为什么越线（一句话）｜怎么改（一句话）。一处都没有，只输出：无。",
       ].join("\n"),
@@ -137,6 +117,8 @@ export function parseBanCheck(text: string, bans: readonly LawyerBan[], docs: re
     const doc = docs.find((d) => flat(c[at + 1]!).includes(flat(d.filename).replace(/\.(?:docx|xlsx)$/, "")) || flat(d.filename).includes(flat(c[at + 1]!).replace(/[《》]/g, "")));
     const said = c[at + 2]!.replace(/^[“"]|[”"]$/g, "");
     if (!ban || !doc || flat(said).length < 6 || !flat(doc.text).includes(flat(said))) continue;
+    // “超出律师限定的几份材料”不是律师写的限制，是把“手里有什么”听成了“只能引什么”（V56 新案 O：四份必需的证据差点被删）
+    if (/(?:超出|超过|不在|之外)[^。；]{0,24}(?:[一二两三四五六七八九十\d]+\s*份|书面(?:材料|证据)|材料范围)/.test(c[at + 3]!) && !/材料|证据/.test(ban.text)) continue;
     const key = `ban-said|${no}|${doc.filename}`;
     const had = out.get(key);
     if (had) {
@@ -169,22 +151,22 @@ export function checkLawyerBans(docs: readonly AmountDoc[], bans: readonly Lawye
   const people = bans.find((b) => PEOPLE_BAN.test(b.text));
   const gap = bans.find((b) => /足额|差额|少付|少算/.test(b.text));
   for (const d of outbound(docs)) {
-    for (const c of cells(d)) {
+    for (const c of textsOf(d)) {
       const t = totalledForThem(c.text, bans);
       if (t) push("ban-total", d, { where: c.where, text: t.text }, `律师写明“${t.ban.text.slice(0, 60)}”，这一句却把赔偿总额乘了出来：等于由我方把这个数摆给裁判机构。`, "只驳对方的基数和年限错在哪里，写到月平均工资为止；乘出来的总额删掉，留在内部清单里。论点提纲里确认过这个数的也照删，答复里告诉律师。");
     }
     if (people)
-      for (const c of cells(d)) {
+      for (const c of textsOf(d)) {
         const s = sentences(c.text).find((x) => PEOPLE_ABOUT.test(x) && [...x.matchAll(new RegExp(PEOPLE, "g"))].some((m) => !theirs.includes(m[0])));
         if (s) push("ban-headcount", d, { where: c.where, text: s }, `律师写明“${people.text.slice(0, 60)}”，这一句写出了具体人数。对方把几个数一加，就能算到我方没准备好回应的结论。`, "删掉人数和用人数算出来的比例，改成不带数字的说法（逐人协商、分别处理，对申请人本人的解除依据另行审查）；人数与各种算法只写进核对清单。复核意见要求写进去的，以律师这句话为准。");
       }
     const paidRaw = gap ? /已(?:支)?付[^。；，]{0,12}?(\d[\d,]*(?:\.\d+)?)\s*元/.exec(gap.scope)?.[1] : undefined;
     if (gap && paidRaw) {
       const paid = num(paidRaw);
-      const all = cells(d).map((c) => c.text).join("\n");
+      const all = textsOf(d).map((c) => c.text).join("\n");
       const told = [...all.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*元/g)].some((m) => num(m[1]!) === paid);
       const hit = told
-        ? cells(d).flatMap((c) => sentences(c.text).map((text) => ({ where: c.where, text }))).filter((x) => !/申请人(?:主张|请求|称|认为)|对方(?:主张|请求)|赔偿金|经济补偿|二倍|月平均工资(?:为|是)|加班|年休假|年终奖/.test(x.text)).find((x) =>
+        ? textsOf(d).flatMap((c) => sentences(c.text).map((text) => ({ where: c.where, text }))).filter((x) => !/申请人(?:主张|请求|称|认为)|对方(?:主张|请求)|赔偿金|经济补偿|二倍|月平均工资(?:为|是)|加班|年休假|年终奖/.test(x.text)).find((x) =>
             [...x.text.matchAll(/(?:应(?:当)?(?:为|是|付|发)|标准|上一个?月|上月)[^。；]{0,60}?(\d[\d,]*(?:\.\d+)?)\s*元/g)].some((m) => num(m[1]!) > paid && num(m[1]!) < paid * 1.6 && !(gap.at ?? "").includes(m[1]!) && !/(?:再按|并非|而非|不是|不应按|不能按)[^。；，]{0,20}$/.test(x.text.slice(0, m.index! + m[0].length - m[1]!.length - 1).trim())),
           )
         : undefined;

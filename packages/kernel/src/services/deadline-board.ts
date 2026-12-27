@@ -52,6 +52,8 @@ export interface DeadlineView {
   service_id: string | null;
   document_version_id: string | null;
   proc_key: string | null;
+  /** 文书写的是“收到后 n 日”：跟着那次送达的收到日期重算 */
+  after_days: number | null;
   confirm: "strict" | "default" | "none";
   author: string;
   at: string;
@@ -95,13 +97,17 @@ export function listServices(deps: FlowDeps, matterId: string): ServiceView[] {
 // 一致与否由各台电脑自己比，不信记录里写的 match
 const same = (a: Record<string, unknown>, b: ServiceBody): boolean => KEYS.every(([k]) => (a[k] ?? null) === ((b as unknown as Record<string, unknown>)[k] ?? null));
 
+/** 文书里写“收到后 n 日”的届满日。 */
+export const afterReceipt = (served: string, n: number): string | null => calcDeadline({ start: served, period: { unit: "day", n }, rule: "civil" }).deadline ?? null;
+
 /** 按现行的送达登记、现行的放假安排重算。算不出来（规则库没有了这一类）返回 undefined：照登记的显示。 */
-function current(category: string, ruleKind: string | null, start: string | null, svc: ServiceView | undefined): { due: string | null; start: string | null; name?: string; basis?: string | null; note?: string | null } | null | undefined {
+function current(category: string, ruleKind: string | null, start: string | null, svc: ServiceView | undefined, afterDays: number | null): { due: string | null; start: string | null; name?: string; basis?: string | null; note?: string | null } | null | undefined {
   try {
     if (category === "service" && svc && ruleKind) {
       const n = deriveDeadlines(svc).find((x) => x.rule_kind === ruleKind);
       return n ? { due: n.due, start: svc.served_on, name: n.name, basis: n.basis.slice(0, 1000) || null, note: n.notes.join("；").slice(0, 1000) || null } : null;
     }
+    if (category === "stated" && svc && afterDays) return { due: afterReceipt(svc.served_on, afterDays), start: svc.served_on, basis: `文书写的是收到后 ${afterDays} 日，按 ${svc.served_on} 收到算出` };
     if (category === "standing" && start && ruleKind) return { due: computeStanding(ruleKind, start).due, start };
   } catch {
     // 落到下面
@@ -117,8 +123,8 @@ export function listDeadlines(deps: FlowDeps, matterId: string): DeadlineView[] 
   const out: DeadlineView[] = [];
   for (const [id, r] of latestBySubject(recs.filter((x) => x.kind === "deadline.set"))) {
     const b = r.body;
-    if (b.category === "service" && !svcs.has(b.service_id)) continue;
-    const now = current(b.category, b.rule_kind ?? null, b.start ?? null, b.service_id ? svcs.get(b.service_id) : undefined);
+    if ((b.category === "service" || b.after_days) && !svcs.has(b.service_id)) continue;
+    const now = current(b.category, b.rule_kind ?? null, b.start ?? null, b.service_id ? svcs.get(b.service_id) : undefined, b.after_days ?? null);
     if (now === null) continue; // 送达登记更正成别的文书：这一项不再适用
     const c = closes.get(id);
     const v = { name: b.name as string, due: (b.due ?? null) as string | null, start: (b.start ?? null) as string | null, basis: (b.basis ?? null) as string | null, note: (b.note ?? null) as string | null, ...now };
@@ -132,6 +138,7 @@ export function listDeadlines(deps: FlowDeps, matterId: string): DeadlineView[] 
       service_id: b.service_id ?? null,
       document_version_id: b.document_version_id ?? null,
       proc_key: b.proc_key ?? null,
+      after_days: b.after_days ?? null,
       confirm: b.confirm,
       author: r.author,
       at: r.at,
@@ -174,11 +181,13 @@ export function setService(deps: FlowDeps, matterId: string, userId: string, p: 
   const how = s(p.served_how, 40);
   if (!how || !SERVED_HOW.includes(how)) throw new DomainError("validation", "请选送达方式", 422);
   if (how === "公告送达") throw new DomainError("validation", "公告送达的期限不在计算范围内：请按公告载明的日期登记为“文书载明的期限”", 422, { reason: "public_notice" });
+  // 同一份文书同一天送达给同一人，再登一次只会多出一组一样的期限（V56）
+  if (!old && listServices(deps, matterId).some((x) => x.doc_type === f.doc_type && x.served_on === f.served_on && x.served_to === to)) throw new DomainError("conflict", "这次送达已经登记过：日期不对的话，在下面的送达登记里点“更正”", 409);
   const checker = s(p.checker, 80);
   if (checker && (checker === userId || !o.canWrite(checker))) throw new DomainError("validation", "第二人须是本事项里另一位能编辑的成员（只看的成员填不了核对）", 422);
   const id = old?.service_id ?? newId("workItem");
   writeRecord(deps, { matterId, kind: "service.set", subjectId: id, author: userId, body: { ...f, served_to: to, served_how: how, document_version_id: s(p.document_version_id, 80), case_no: s(p.case_no, 100), checker, active: true } });
-  const now = listDeadlines(deps, matterId).filter((d) => d.service_id === id);
+  const now = listDeadlines(deps, matterId).filter((d) => d.service_id === id && d.category === "service");
   const next = deriveDeadlines(f);
   for (const n of next) {
     const cur = now.find((d) => d.rule_kind === n.rule_kind);
@@ -267,7 +276,11 @@ export function setDeadline(deps: FlowDeps, matterId: string, userId: string, p:
   } else {
     const name = s(p.name ?? old?.name, 200);
     if (!name) throw new DomainError("validation", "请填期限名称", 422);
-    body = { name, category: "stated", due: day(p.due ?? old?.due, "截止日"), owner, document_version_id: s(p.document_version_id ?? old?.document_version_id, 80), note: s(p.note ?? old?.note, 1000), proc_key: s(p.proc_key ?? old?.proc_key, 60), confirm: "none" };
+    const due = day(p.due ?? old?.due, "截止日");
+    // “收到后 n 日”挂在那次送达上：更正收到日期就跟着重算；律师自己改了日期的，以律师写的为准，不再跟
+    const svc = old ? (old.after_days && due === old.due ? old.service_id : null) : p.after_days ? s(p.service_id, 80) : null;
+    const after = svc ? (old?.after_days ?? Number(p.after_days)) : null;
+    body = { name, category: "stated", due, ...(svc ? { service_id: svc, after_days: after, start: old?.start ?? s(p.start, 10) } : {}), owner, document_version_id: s(p.document_version_id ?? old?.document_version_id, 80), note: s(p.note ?? old?.note, 1000), proc_key: s(p.proc_key ?? old?.proc_key, 60), confirm: "none" };
   }
   writeRecord(deps, { matterId, kind: "deadline.set", subjectId: id, author: userId, body });
   return id;

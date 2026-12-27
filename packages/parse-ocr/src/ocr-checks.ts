@@ -2,11 +2,11 @@
  * OCR 认不准的字与关键字段校验（第 79 批）。只在本机、不调模型，结果随页文本存下，供：
  * 材料片段读取时一并告诉助手、事实引文压到这些字时提醒律师对照原件、案卷“读取情况”列出。
  *
- * 门槛由两套真实尽调案例 47 页基准标定（逐字概率与人工参考文本对齐）：
- *   概率 < 0.5 的字错的占 55%～100%；0.6～0.8 约 25%；≥ 0.97 约 5%（多为表格阅读顺序造成的对齐噪声）。
- * 所以：关键字段里的字（数字、大写数字、与数字相邻的年月日元）< 0.8 记“认不准”；其他字 < 0.5 才记；标点、页码行不记。
+ * 门槛按现用模型（PP-OCRv6 small）在 56 页合成基准上标定，逐字与参考文本对齐（约 2 万字）：数字概率 < 0.95 的约两成是错的，
+ *   0.95～0.99 约一成，≥ 0.99 每千个不到一个；其他字 < 0.6 的四到七成是错的，0.6～0.8 约两成。换模型要重新标定。
+ * 所以：关键字段里的字（数字、大写数字、与数字相邻的年月日元）< 0.95 记“认不准”；其他字 < 0.6 才记；标点、页码行不记。
  * 关键字段校验是确定性规则：身份证号与统一社会信用代码校验位、日期是否存在、大写金额里有没有非大写数字的字、
- * 大写金额与紧挨着的小写金额是否相等。校验不过不改原文（不替律师“纠正”），只标出来。
+ * 大写金额与紧挨着的小写金额是否相等、按日计的比例是不是把千分号认成了百分号。校验不过不改原文（不替律师“纠正”），只标出来。
  */
 
 export interface UncertainSpan {
@@ -29,8 +29,8 @@ export interface CharProb {
   p: number;
 }
 
-export const UNCERTAIN_KEY_BELOW = 0.8;
-export const UNCERTAIN_ANY_BELOW = 0.5;
+export const UNCERTAIN_KEY_BELOW = 0.95;
+export const UNCERTAIN_ANY_BELOW = 0.6;
 const KEY_CHAR = /[0-9零〇壹贰叁肆伍陆柒捌玖拾佰仟万亿圆角分整]/;
 const KEY_NEAR = /[0-9零〇壹贰叁肆伍陆柒捌玖拾]/;
 const WORD = /[\p{L}\p{N}]/u;
@@ -160,18 +160,44 @@ export function keyFieldIssues(text: string): KeyFieldIssue[] {
   for (const m of text.matchAll(/(?<![0-9A-Za-z])\d{17}[\dXx](?![0-9A-Za-z])/g)) {
     // 18 位全数字也可能是统一社会信用代码或银行账号：只在前面写着“身份证”“公民身份号码”“证件号”时判
     const before = text.slice(Math.max(0, m.index! - 12), m.index!);
-    if (/身份证|身份号码|证件号/.test(before) && !idNumberValid(m[0])) out.push({ start: m.index!, end: m.index! + 18, text: m[0], issue: "身份证号校验位不符，可能有字认错" });
+    // 表格里“证件号码”写在表头，不在跟前：中间八位恰是一个说得通的生日，也按身份证判
+    const y = Number(m[0].slice(6, 10)), mo = Number(m[0].slice(10, 12)), d = Number(m[0].slice(12, 14));
+    const birth = y >= 1920 && y <= 2030 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31;
+    if (((birth && !/账号|帐号|卡号|代码/.test(before)) || /身份证|身份号码|证件号/.test(before)) && !idNumberValid(m[0])) out.push({ start: m.index!, end: m.index! + 18, text: m[0], issue: "身份证号校验位不符，可能有字认错" });
   }
   // 2) 统一社会信用代码
   for (const m of text.matchAll(/(?<![0-9A-Za-z])[0-9A-Z]{18}(?![0-9A-Za-z])/g)) {
     const before = text.slice(Math.max(0, m.index! - 14), m.index!);
-    if (/信用代码|代码[:：]/.test(before) && !creditCodeValid(m[0])) out.push({ start: m.index!, end: m.index! + 18, text: m[0], issue: "统一社会信用代码校验位不符，可能有字认错" });
+    // 北京、天津、四川、贵州、云南的身份证号也是 11、12、51、52、53 开头，末位是 X 的带着字母：不是信用代码（产品负责人第四轮：一字不错的一页写成“识别不清”）
+    if (/^\d{17}X$/.test(m[0]) && !/信用代码/.test(before) && (idNumberValid(m[0]) || /^\d{6}(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])/.test(m[0]))) continue;
+    // 同上：没写“信用代码”，但以 91、92、93、51、52、53、11、12 开头又带字母的 18 位，只能是它
+    if ((/信用代码|代码[:：]/.test(before) || /^(?:9[1-3]|5[1-3]|1[12])\d*[A-Z]/.test(m[0])) && !creditCodeValid(m[0])) out.push({ start: m.index!, end: m.index! + 18, text: m[0], issue: "统一社会信用代码校验位不符，可能有字认错" });
   }
   // 3) 日期是否存在
   for (const m of text.matchAll(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/g)) {
     const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
     const dim = new Date(Date.UTC(y, mo, 0)).getUTCDate();
     if (y < 1949 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > dim) out.push({ start: m.index!, end: m.index! + m[0].length, text: m[0], issue: "日期不存在，可能有字认错" });
+  }
+  // 3a) 少了字的：糊掉的数字整个没认出来，前后的字还在（V57 产品负责人第五轮：“2026年5月日”“24,80.00元”都没提示，页面还说其余没有问题）
+  const add = (at: number, t: string, issue: string): void => void out.push({ start: at, end: at + t.length, text: t, issue });
+  // 年、月、日只写了一部分的；整个空着的“　年　月　日”是没填的表格，不报
+  for (const m of text.matchAll(/(?<!\d)\d{4}[ \t]*年[ \t]*(?:\d{1,2}[ \t]*月[ \t]*日|月[ \t]*\d{1,2}[ \t]*日)/g)) add(m.index!, m[0], "日期少了数字，原件可能空着，也可能没认出来");
+  for (const m of text.matchAll(/(?<=[于在后起]|之日起)[ \t]*日内/g)) add(m.index!, m[0], "“日内”前面少了天数，原件可能空着，也可能没认出来");
+  // 千分位后面不是三位数字的金额
+  for (const m of text.matchAll(/(?<![\d.,，])\d{1,3}(?:[,，]\d{1,6})+(?:\.\d{1,2})?(?![\d,，]|\.\d)/g)) {
+    const money = /\.\d{1,2}$/.test(m[0]) || /^\s*(?:万?元|圆)/.test(text.slice(m.index! + m[0].length)) || /[¥￥]\s*$/.test(text.slice(0, m.index!));
+    if (money && readLowerAmount(m[0]) === null) add(m.index!, m[0], "金额的分隔符后面不是三位数字，可能少认了数字");
+  }
+  // 手机号位数不对
+  for (const m of text.matchAll(/(?<=(?:电话|手机|手机号|手机号码|联系方式)[ \t]*[:：][ \t]*)1[3-9]\d(?:[ \t-]?\d){3,12}(?!\d)/g)) {
+    const n = m[0].replace(/\D/g, "").length;
+    if (n !== 11) add(m.index!, m[0], `手机号只认出 ${n} 位，应为 11 位`.replace(/只认出 (1[2-9])/, "认出了 $1"));
+  }
+  // 3b) 按日计的百分之一以上：多半是千分号没认出来（“每逾期一日支付 2‰”认成 2%，违约金差十倍）
+  for (const m of text.matchAll(/(?:每逾期一[日天]|逾期付款一[日天]|每[日天]|逐日|按日)[^。；;\n%‰]{0,40}?(\d+(?:\.\d+)?)\s*[%％]/g)) {
+    const at = m.index! + m[0].lastIndexOf(m[1]!);
+    if (Number(m[1]) >= 0.5) out.push({ start: at, end: m.index! + m[0].length, text: text.slice(at, m.index! + m[0].length), issue: "按日计的比例到了这么高，原件可能是千分号（‰），请对照" });
   }
   // 4) 大写金额：写着“大写”的那一段
   for (const m of text.matchAll(/大写[)）]?\s*(?:为|是)?\s*[:：]?\s*[_\s]*(人民币)?([^\s（()）;；，,。、\n|]{2,32})/g)) {

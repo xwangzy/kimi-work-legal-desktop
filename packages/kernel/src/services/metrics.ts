@@ -83,7 +83,7 @@ export function setOutside(d: MetricsDeps, userId: string, art: { matter_id: str
 
 export type Outcome = "external" | "signed" | "abandoned" | "open";
 export const OUTCOME_LABEL: Readonly<Record<Outcome, string>> = { external: "导出了对外版", signed: "签发到内部版", abandoned: "发起后 7 天没有结果", open: "还在做" };
-export const HIT_LABEL: Readonly<Record<string, string>> = { admission: "承认类用词", partial_number: "部分承认的数额", placeholder: "没定回应的项", decided_not_written: "定了没写进稿子", no_response: "定了但稿中找不到回应", procedural: "程序性事项没定", cross_exam: "质证意见缺项" };
+export const HIT_LABEL: Readonly<Record<string, string>> = { admission: "承认类用词", partial_number: "部分承认的数额", served_date: "收到日期没跟着更正", placeholder: "没定回应的项", decided_not_written: "定了没写进稿子", no_response: "定了但稿中找不到回应", procedural: "程序性事项没定", cross_exam: "质证意见缺项" };
 /** 靠推断对上的拦截（没有记录、按相似度猜的）：拦错的多半在这里，单列。 */
 const inferredKind = (f: Pick<CheckFinding, "kind" | "inferred">): number => (f.inferred || f.kind === "no_response" ? 1 : 0);
 
@@ -265,9 +265,9 @@ export function metricsSheets(rows: readonly TaskMetrics[]): SheetSpec[] {
 export function ledgerSheet(rows: readonly TaskMetrics[], of: (runId: string) => RunLedger): SheetSpec {
   const body = [...rows].reverse().map((r, i) => {
     const l = of(r.run_id);
-    return [i + 1, weekOf(r.started_at), l.calls, l.input, l.output, l.hit_rate ?? "只有一次调用", l.expired_rewrites, l.other_rewrites, l.output_share ?? 0, l.reread_tokens ?? "没有记录"];
+    return [i + 1, weekOf(r.started_at), l.calls, l.unmetered, l.input, l.output, l.hit_rate ?? "只有一次调用", l.expired_rewrites, l.other_rewrites, l.output_share ?? 0, l.reread_tokens ?? "没有记录"];
   });
-  return { name: "AI 处理量", rows: [["序号", "发起那一周（周一）", "调用次数", "读入（token）", "写出（token）", "首次之后重复利用的比例", "隔久了重读的次数", "其他原因重读的次数", "写出占比", "回头读原文（约，token）"], ...body], percents: body.flatMap((b, i) => [...(typeof b[5] === "number" ? [`F${i + 2}`] : []), `I${i + 2}`]) };
+  return { name: "AI 处理量", rows: [["序号", "发起那一周（周一）", "调用次数", "其中断开没记到用量的次数", "读入（token）", "写出（token）", "首次之后重复利用的比例", "隔久了重读的次数", "其他原因重读的次数", "写出占比", "回头读原文（约，token）"], ...body], percents: body.flatMap((b, i) => [...(typeof b[6] === "number" ? [`G${i + 2}`] : []), `J${i + 2}`]) };
 }
 export const metricsXlsx = (rows: readonly TaskMetrics[], ledger?: (runId: string) => RunLedger): Buffer => {
   const [a, b, c] = metricsSheets(rows);

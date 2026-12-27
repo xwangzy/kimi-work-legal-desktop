@@ -106,7 +106,7 @@ export function isolationLines(v: IsolationView, latest: Confirmation | null): {
   const names = (xs: readonly { name: string | null }[]) => xs.map((x) => x.name ?? "名单里的一位同事").join("、");
   const pending = latest?.status === "pending";
   return {
-    main: `这个事项设了隔离（${v.set_by ?? "本所风控"} ${dayTime(v.at)}）：只有${names(v.allowed)}可以接触。由它整理的要点和方法只能自己用，不能提交到团队或本所。`,
+    main: `这个事项设了隔离（${v.set_by ?? "本所风控"} ${dayTime(v.at)}）：只有${names(v.allowed)}可以接触。由它整理的要点和技能只能自己用，不能提交到团队或本所。`,
     outside: v.outside.length > 0 ? `${names(v.outside)}还在事项里但不在名单上，${v.is_owner ? "请移出" : "要由负责人移出"}。` : "",
     release: pending ? `${latest.requested_by_name}已申请撤销，等风控确认。` : v.bad_release ? `${v.bad_release}申请的撤销不算数：要由负责人申请。` : "",
     ask: v.is_owner && !pending,

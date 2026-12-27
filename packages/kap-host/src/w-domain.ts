@@ -38,6 +38,7 @@ export function wCoreFactory(o: WCoreFactoryOptions = {}): ExecDomainFactory {
         broker: ctx.broker,
         work: { zone: ctx.workZone, root: ctx.workDir },
         readOnlyRoots: ctx.readOnlyRoots,
+        ...(ctx.aliases ? { aliases: ctx.aliases } : {}),
         ...(ctx.sealed ? { sealed: ctx.sealed } : {}),
         pathClass: ctx.pathClass,
         tmpDir: join(ctx.homeDir, "w-tmp"),

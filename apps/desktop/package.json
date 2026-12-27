@@ -1,6 +1,6 @@
 {
   "name": "@zr-legal/desktop",
-  "version": "0.19.0",
+  "version": "0.22.0",
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",
@@ -14,14 +14,22 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@codemirror/autocomplete": "6.20.4",
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.4",
     "@fontsource/noto-sans-sc": "5.3.1",
     "@zr-legal/design-tokens": "*",
     "@zr-legal/kernel": "*",
+    "@zr-legal/kimi-ui": "*",
+    "@zr-legal/research-contract": "*",
+    "d3-force": "3.0.1",
     "electron-updater": "6.8.9",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },
   "devDependencies": {
+    "@types/d3-force": "3.0.10",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.1.1",

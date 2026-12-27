@@ -9,12 +9,14 @@
  *
  * 文字字段按 Agent 提交时的令牌形态保存（同风险卡）；律师改写的论点为原文，交回 Agent 时由本机端点统一令牌化。
  */
+import { insiderDocIds } from "./insider-facts-check.ts";
 import { DomainError, newId, notFound } from "@zr-legal/domain";
 import type { Lawdb } from "@zr-legal/lawdb";
-import type { KernelDb } from "../db.ts";
+import { parseJson, type KernelDb } from "../db.ts";
 import { citationsVerify } from "../tools/tools/citations.ts";
 import { lawGetArticle, referralCues } from "../tools/tools/law.ts";
-import { readBans, totalledForThem } from "./lawyer-ban-check.ts";
+import { totalledForThem } from "./lawyer-ban-check.ts";
+import { readBans } from "./lawyer-orders.ts";
 import { localToday } from "./local-date.ts";
 
 export const OUTLINE_LIMITS = { args: 30, basisPerArg: 8, factsPerArg: 12, field: 2_000, perRun: 10, elementsPerBasis: 10 } as const;
@@ -40,9 +42,7 @@ export interface OutlineBasis {
 }
 
 export type OutlineMode = "direct" | "referral" | "extensive" | "analogy";
-export const OUTLINE_MODE_LABEL: Record<OutlineMode, string> = { direct: "直接适用", referral: "依转介条款参照适用", extensive: "扩张解释", analogy: "类推适用（无直接依据）" };
 export type OutlineElementStatus = "fact" | "to_prove" | "undisputed" | "opponent_burden";
-export const OUTLINE_ELEMENT_STATUS_LABEL: Record<OutlineElementStatus, string> = { fact: "有事实", to_prove: "待证", undisputed: "双方无争议", opponent_burden: "对方举证" };
 
 export interface OutlineElement {
   element: string;
@@ -147,22 +147,15 @@ function verifyOutlineBasis(lawdb: Lawdb | undefined, asOf: string, raw: unknown
 }
 
 function rowOut(r: any): OutlineRow {
-  const parse = <T>(s: string | null, d: T): T => {
-    try {
-      return s ? (JSON.parse(s) as T) : d;
-    } catch {
-      return d;
-    }
-  };
   return {
     outline_id: r.outline_id,
     run_id: r.run_id,
     seq: r.seq,
     doc_kind: r.doc_kind,
     title: r.title,
-    items: parse<OutlineItem[]>(r.items, []),
+    items: parseJson<OutlineItem[]>(r.items, []),
     status: r.status,
-    decisions: parse<OutlineDecision[] | null>(r.decisions, null),
+    decisions: parseJson<OutlineDecision[] | null>(r.decisions, null),
     lawyer_note: r.lawyer_note,
     decided_by: r.decided_by,
     decided_at: r.decided_at,
@@ -205,7 +198,7 @@ export function submitOutline(
     return { arg_id: `a${i + 1}`, claim, basis: verifyOutlineBasis(deps.lawdb, asOf, a?.basis, factOf), facts, counter: optStr(a?.counter, OUTLINE_LIMITS.field) };
   });
   // 律师写明不算的总额不能先摆上提纲、再请律师确认（第 38 轮新案：确认过的提纲成了写进正文的依据）
-  const bans = readBans(deps.db, scope.matterId);
+  const bans = readBans(deps.db, scope.matterId, scope.runId);
   for (const [i, x] of items.entries()) {
     const t = totalledForThem([x.claim, x.counter ?? "", ...x.facts.map((f) => f.statement)].join("\n"), bans);
     if (t) throw new DomainError("validation", `第 ${i + 1} 条论点把赔偿总额乘了出来（“${t.text.slice(0, 60)}”），而律师写明“${t.ban.text.slice(0, 60)}”。只写对方的基数和年限错在哪里，总额放进内部清单，改好后重新提交`, 422);
@@ -338,6 +331,21 @@ export function outlineFactsToConfirm(db: KernelDb, matterId: string, outlineId:
   const ids = new Set<string>();
   for (const x of rowOut(row).items) if (!dropped.has(x.arg_id)) for (const f of x.facts) if (f.fact_id) ids.add(f.fact_id);
   return [...ids].filter((fid) => db.get<{ status: string; matter_id: string }>(`SELECT status, matter_id FROM matter_facts WHERE fact_id = ?`, [fid])?.status === "proposed");
+}
+
+/**
+ * 材料里记下、论点却没引用的待确认事实（V56 第九轮界面评审 T3）：正文照样可能写到（入职日期、送达日期、合同份数），
+ * 卡上不列出来，律师以为都确认过了，稿子上却还标着“未确认”。逐条由律师勾，不替他勾。
+ */
+export function looseFacts(db: KernelDb, matterId: string, o: Pick<OutlineRow, "items">): { fact_id: string; statement: string; internal?: true }[] {
+  const used = new Set(o.items.flatMap((x) => [...x.facts.map((f) => f.fact_id), ...x.basis.flatMap((b) => (b.elements ?? []).flatMap((e) => e.facts.map((f) => f.fact_id)))]));
+  const inner = insiderDocIds(db, matterId);
+  return db
+    .all<{ fact_id: string; statement: string; doc: string | null }>(`SELECT fact_id, statement, document_version_id AS doc FROM matter_facts WHERE matter_id = ? AND status = 'proposed' ORDER BY occurred_on IS NULL, occurred_on, seq LIMIT 200`, [matterId])
+    .filter((f) => !used.has(f.fact_id))
+    .slice(0, 40)
+    // 只写在内部说明里的：不会写进对外文书，卡上单独说（V56 第十轮界面评审 U6）
+    .map((f) => ({ fact_id: f.fact_id, statement: f.statement, ...(f.doc && inner.has(f.doc) ? { internal: true as const } : {}) }));
 }
 
 /** 提纲里抄过来的事实按事项事实表刷新“是否已确认”（助手读确认版时看到的是现状，不是提交那一刻）。 */

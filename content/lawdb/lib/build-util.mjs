@@ -8,7 +8,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { signBytes, sha256B64 } from "@zr-legal/keys";
-import { LAWDB_SCHEMA_SQL, CONTENT_TABLES, computeContentSha256, computeHolidaysSha256, signerKeyId } from "@zr-legal/lawdb";
+import { LAWDB_SCHEMA_SQL, CONTENT_TABLES, articleLabel, computeContentSha256, computeHolidaysSha256, signerKeyId } from "@zr-legal/lawdb";
 import { registerDevFingerprint } from "../../../scripts/lib/dev-content-keys.mjs";
 
 export function loadJson(path) {
@@ -95,6 +95,30 @@ export function insertRegistry(db, rows) {
   }
 }
 
+const CN = "一二三四五六七八九十";
+const itemNo = (s) => { const [a, b] = s.includes("十") ? s.split("十") : ["", s]; return s.includes("十") ? (a ? CN.indexOf(a) + 1 : 1) * 10 + (b ? CN.indexOf(b) + 1 : 0) : CN.indexOf(s) + 1; };
+
+/**
+ * 条文是不是完整的一条（V57）：分项从（一）起连续；末行不是下一编、下一节的标题。
+ * 采集时漏一项、把标题并进上一条，读起来都像是对的——核对引用时却会把漏掉的那一项判成“法条里没有”。
+ */
+export function articleDefect(text) {
+  const lines = text.split("\n").map((l) => l.trim());
+  let prev = 0;
+  for (const l of lines) {
+    const m = /^（([一二三四五六七八九十]{1,3})）/.exec(l);
+    if (!m) continue;
+    const n = itemNo(m[1]);
+    if (n !== 1 && n !== prev + 1) return `分项不连续：第（${m[1]}）项前面少了内容`;
+    if (n === 1 && prev === 1) return "两个第（一）项挨着";
+    prev = n;
+  }
+  const last = lines.at(-1);
+  if (lines.length > 1 && !/[。；：;:，、”）)]$/.test(last)) return `末行像标题：${last}`;
+  if (/^（[一二三四五六七八九十]{1,3}）[^，。；：、]{2,12}$/.test(last)) return `末行像小节标题：${last}`;
+  return null;
+}
+
 export function insertLaw(db, law) {
   db.prepare(`INSERT OR REPLACE INTO laws (law_id, law_name, aliases_json, level, region) VALUES (?,?,?,?,?)`).run(
     law.law_id,
@@ -126,7 +150,15 @@ export function insertLaw(db, law) {
       v.official_url ?? "",
       v.source_license_id,
     );
-    for (const a of v.articles ?? []) aStmt.run(v.lsv_id, a.no, a.text);
+    for (const a of v.articles ?? []) {
+      // “第×条之一”写在主条的 sub 里：逐条查完整，再接在主条正文后面另起一行（读的时候由 Lawdb 切开）
+      const subs = a.sub ?? [];
+      for (const [i, x] of [a, ...subs].entries()) {
+        const bad = i > 0 && x.n !== i ? `“之${x.n}”的序号不连续` : articleDefect(x.text);
+        if (bad) throw new Error(`${law.law_name} ${articleLabel(a.no, i)}（${v.lsv_id}）${bad}`);
+      }
+      aStmt.run(v.lsv_id, a.no, [a.text, ...subs.map((x) => `${articleLabel(a.no, x.n)}　${x.text}`)].join("\n"));
+    }
     for (const [topic, no] of Object.entries(v.topics ?? {})) tStmt.run(v.lsv_id, topic, no);
   }
   for (const r of law.renumbering ?? []) rStmt.run(law.law_id, r.from_lsv_id, r.to_lsv_id, r.topic, r.from_article, r.to_article);

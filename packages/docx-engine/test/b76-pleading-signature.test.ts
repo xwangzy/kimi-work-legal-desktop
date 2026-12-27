@@ -9,7 +9,7 @@ import { alignSignature, createDocx, readZipEntries } from "../src/index.ts";
 
 const paras = (buf: Buffer) =>
   (readZipEntries(buf).get("word/document.xml")!.toString("utf8").match(/<w:p[ >][\s\S]*?<\/w:p>/g) ?? []).map((p) => ({
-    text: [...p.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((m) => m[1]).join(""),
+    text: [...p.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((m) => m[1]).join("").replace(/\u00a0/g, " "),
     style: /<w:pStyle w:val="([^"]+)"/.exec(p)?.[1] ?? "",
     flush: /<w:ind w:firstLineChars="0" w:firstLine="0"\/>/.test(p),
   }));

@@ -100,8 +100,9 @@ export function audienceText(a: string, collabTeam: boolean): string {
 }
 
 /** 提醒表单的初值：期限日缺省 7 天后、提前 3 天、上午 9 点。 */
-export function defaultForm(now = Date.now()): { kind: string; due_date: string; days_before: number; remind_time: string; note: string; audience: "me" | "team" } {
-  return { kind: "hearing", due_date: new Date(now + BJ + 7 * 86_400_000).toISOString().slice(0, 10), days_before: 3, remind_time: "09:00", note: "", audience: "me" };
+/** 日子留空让律师自己填：先填好一周后，“开庭”提醒容易就这么存成错的日子（V57 界面评审第二轮第 25 条）。 */
+export function defaultForm(): { kind: string; due_date: string; days_before: number; remind_time: string; note: string; audience: "me" | "team" } {
+  return { kind: "hearing", due_date: "", days_before: 3, remind_time: "09:00", note: "", audience: "me" };
 }
 
 /** 期限提醒页的一句话（Z3 #18 / 3.6）：已连接中软通知服务与未连接各一句。纯函数。 */

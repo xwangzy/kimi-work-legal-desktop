@@ -16,7 +16,10 @@ import { FactsPanel } from "./FactsPanel.tsx";
 import { IssuesPanel, type CaseDoc, type CaseMember } from "./IssuesPanel.tsx";
 import { ListSkeleton, LoadError, WaitBlock } from "./Loading.tsx";
 import { RiskPanel } from "./RiskPanel.tsx";
+import { Caret } from "./Icons.tsx";
 import { Select } from "./Select.tsx";
+import { NamesFirst } from "./SendSummary.tsx";
+import { useDismiss } from "./useDismiss.ts";
 
 type Doc = { document_version_id: string; filename: string };
 /** 各页共用：数据、正在做的事、出错与结果一句话。 */
@@ -28,6 +31,8 @@ export interface Desk {
   members: readonly CaseMember[] | null;
   /** 诉讼、仲裁事项；审合同、尽调这类事项没有争点时不催着列对方主张 */
   dispute: boolean;
+  /** 事项写的阶段（一审、仲裁……），决定先列哪种程序的事项 */
+  stage?: string | null;
   busy: boolean;
   /** 做一件事并换上返回的数据；成功返回结果，失败显示原因并返回 null */
   run: <T extends AnalysisView>(f: () => Promise<T>, done?: (r: T) => string | null) => Promise<T | null>;
@@ -41,10 +46,13 @@ type Job = { kind: "arrange" | "assess"; since: number };
 
 export function AnalysisDesk(p: {
   matterId: string;
+  /** 我方立场：争点页按原告、被告换说法 */
+  stance?: string | null;
   tab: DeskTab;
   docs: readonly CaseDoc[];
   members: readonly CaseMember[] | null;
   dispute: boolean;
+  stage?: string | null;
   /** 结案、只看、已移出：只能看 */
   locked: boolean;
   /** 示例事项：事实照常可确认，其余只看 */
@@ -156,6 +164,7 @@ export function AnalysisDesk(p: {
     docs: p.docs,
     members: p.members,
     dispute: p.dispute,
+    stage: p.stage ?? null,
     busy: busy || job !== null,
     run,
     arrange: () => long("arrange", () => analysis.arrange(matterId), (r) => `AI 整理完了：${r.arranged.elements + r.arranged.added} 条要件、${r.arranged.facts} 条事实的对方态度。都标着“AI 列的”，你定过的没有动。`),
@@ -168,8 +177,11 @@ export function AnalysisDesk(p: {
 
   return (
     <div className="an">
-      {navRow(p.dispute, view.issues.length, tab, p.onTab)}
-      {tab !== "issues" && <DeskBar desk={desk} reading={reading} since={readSince} onStop={stop} onBasis={p.onBasis} />}
+      <div className="an-top">
+        {navRow(p.dispute, view.issues.length, tab, p.onTab)}
+        {tab !== "issues" && <DeskSetup desk={desk} reading={reading} onStop={stop} />}
+      </div>
+      {tab !== "issues" && <DeskNotes desk={desk} reading={reading} since={readSince} onBasis={p.onBasis} />}
       {working && (
         <WaitBlock title={working.kind === "assess" ? "AI 正在按争点写初步判断…" : "AI 正在整理要件、证据与事实…"} hint="可以先去看别的页，写好会留在这里。" since={working.since}>
           <button type="button" className="btn-link" onClick={stop}>
@@ -187,8 +199,8 @@ export function AnalysisDesk(p: {
           {note}
         </p>
       )}
-      {tab === "facts" && <FactsPanel matterId={matterId} docs={p.docs} readOnly={p.locked} desk={desk} />}
-      {tab === "issues" && <IssuesPanel matterId={matterId} docs={p.docs} members={p.members} locked={locked} sub={p.sub} onSub={p.onSub} onOpenDoc={p.onOpenDoc} desk={desk} />}
+      {tab === "facts" && <FactsPanel matterId={matterId} docs={p.docs} readOnly={p.locked} desk={desk} sub={p.sub} />}
+      {tab === "issues" && <IssuesPanel matterId={matterId} stance={p.stance} docs={p.docs} members={p.members} locked={locked} sub={p.sub} onSub={p.onSub} onOpenDoc={p.onOpenDoc} desk={desk} />}
       {tab === "evidence" && <EvidencePanel desk={desk} sub={p.sub} />}
       {tab === "elements" && <ElementsPanel desk={desk} sub={p.sub} />}
       {tab === "risk" && <RiskPanel desk={desk} />}
@@ -211,52 +223,80 @@ const navRow = (dispute: boolean, issues: number, tab: DeskTab, onTab: (t: DeskT
   </div>
 );
 
-function DeskBar(p: { desk: Desk; reading: boolean; since: number | null; onStop: () => void; onBasis: (() => void) | null }) {
+/** 二级页签右边：材料读到哪、要不要接着读；案件类型与“新材料自动先读”不常改，收在一个按钮里（V56 UI 复评 M4）。 */
+function DeskSetup(p: { desk: Desk; reading: boolean; onStop: () => void }) {
   const { desk } = p;
   const { view, locked, matterId, busy, run } = desk;
+  const [open, setOpen] = useState(false);
+  const ref = useDismiss<HTMLSpanElement>(open, () => setOpen(false));
   const c = view.case;
-  const failed = failedRows(view);
   const unread = view.unread.filter((x) => !view.reading.includes(x));
   const fresh = unread.length > 0 && unread.length === view.evidence.length - view.no_text.length;
-  const block = view.ai_block;
-  const read = (docs?: string[]): void => void run(() => analysis.read(matterId, docs));
   return (
-    <div className="an-bar">
-      <div className="an-bar-row">
-        <div className="an-case">
-          <span className="an-k">案件类型</span>
-          {locked ? (
-            <span>{c.case_type_label ?? "还没定"}</span>
-          ) : (
-            <Select aria-label="案件类型" className="an-sel" disabled={busy} value={c.case_type ?? ""} placeholder="还没定" options={Object.entries(view.case_types).map(([value, label]) => ({ value, label }))} onChange={(v) => void run(() => analysis.setCase(matterId, { case_type: v }))} />
-          )}
-          {!locked && desk.dispute && !c.case_type && c.guess && (
-            <button type="button" className="btn-link" disabled={busy} onClick={() => void run(() => analysis.setCase(matterId, { case_type: c.guess }))}>
-              看名称像{view.case_types[c.guess]}，就定它
-            </button>
-          )}
-        </div>
-        <div className="an-read" role="status">
+    <div className="an-setup">
+      {/* 正在读才占地方；平时读到哪里、案件类型、自动先读都在右边一个按钮里（V57 界面评审 5） */}
+      {p.reading && (
+        <span className="an-read" role="status">
           <span title={READ_HINT}>{readLine(view)}</span>
-          {p.reading && !locked && (
+          {!locked && (
             <button type="button" className="btn-link" onClick={p.onStop}>
               停
             </button>
           )}
-          {!p.reading && !locked && !block && unread.some((x) => !view.failed[x]) && (
-            <button type="button" className="btn-ghost btn-sm" disabled={busy} title={READ_HINT} onClick={() => read()}>
-              {fresh ? "让 AI 读" : `读其余 ${unread.length} 份`}
+        </span>
+      )}
+      {!p.reading && !locked && !view.ai_block && unread.some((x) => !view.failed[x]) && (
+        <button type="button" className="btn-ghost btn-sm" disabled={busy} title={READ_HINT} onClick={() => void run(() => analysis.read(matterId))}>
+          {unread.every((x) => (view.facts_from?.[x] ?? 0) > 0) ? `让 AI 写 ${unread.length} 份材料的摘要` : fresh ? `让 AI 读 ${unread.length} 份材料` : `读其余 ${unread.length} 份`}
+        </button>
+      )}
+      {locked ? (
+        <span className="an-k">案件类型：{c.case_type_label ?? "还没定"}</span>
+      ) : (
+        <span className="an-set" ref={ref}>
+          <button type="button" className="an-set-go" aria-haspopup="dialog" aria-expanded={open} title="案件类型、新材料要不要自动先读" onClick={() => setOpen((v) => !v)}>
+            {c.case_type_label ?? "案件类型还没定"}<Caret open={open} />
+          </button>
+          {desk.dispute && !c.case_type && c.guess && view.case_types[c.guess] && !open && (
+            <button type="button" className="btn-link" disabled={busy} title={c.guess_from === "material" ? "看材料开头写的案由" : "看事项和材料的名称"} onClick={() => void run(() => analysis.setCase(matterId, { case_type: c.guess }))}>
+              定为{view.case_types[c.guess]}
             </button>
           )}
-        </div>
-        {!locked && (
-          <span className="switch-row an-auto" title={readAheadHint(c)}>
-            <button type="button" role="switch" className="switch" aria-checked={c.read_ahead} aria-label="新材料自动先读" aria-describedby="an-auto-hint" disabled={busy || (aiStopped(view.ai_block) && !c.read_ahead)} onClick={() => void run(() => analysis.setCase(matterId, { read_ahead: !c.read_ahead }))} />
-            新材料自动先读
-          </span>
-        )}
-      </div>
-      <div className="an-hint" id="an-auto-hint">
+          {open && (
+            <div className="popover an-set-pop" role="dialog" aria-label="分析台的设置">
+              <span className="an-k">案件类型{c.auto && `（系统按${c.guess_from === "material" ? "材料写的案由" : "名称"}定的，不对就改）`}</span>
+              <Select aria-label="案件类型" className="an-sel" disabled={busy} value={c.case_type ?? ""} placeholder="还没定" options={[...Object.entries(view.case_types).map(([value, label]) => ({ value, label })), ...(c.case_type ? [{ value: "none", label: "先不定类型" }] : [])]} onChange={(v) => void run(() => analysis.setCase(matterId, { case_type: v === "none" ? null : v }))} />
+              {desk.dispute && !c.case_type && c.guess && (
+                <button type="button" className="btn-link" disabled={busy} onClick={() => void run(() => analysis.setCase(matterId, { case_type: c.guess }))}>
+                  {c.guess_from === "material" ? "看材料写的案由" : "看名称"}像{view.case_types[c.guess]}，就定它
+                </button>
+              )}
+              <span className="switch-row an-auto">
+                <button type="button" role="switch" className="switch" aria-checked={c.read_ahead} aria-label="新材料自动先读" aria-describedby="an-auto-hint" disabled={busy || (aiStopped(view.ai_block) && !c.read_ahead)} onClick={() => void run(() => analysis.setCase(matterId, { read_ahead: !c.read_ahead }))} />
+                新材料自动先读
+              </span>
+              <p className="an-hint" id="an-auto-hint">{readAheadHint(c)}</p>
+              <p className="an-hint">{readLine(view)}。{READ_HINT}</p>
+            </div>
+          )}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** 要律师知道的才占一行：不能用 AI、正在读、没读成、敏感事项缺省不读。 */
+function DeskNotes(p: { desk: Desk; reading: boolean; since: number | null; onBasis: (() => void) | null }) {
+  const { desk } = p;
+  const { view, locked, matterId, busy, run } = desk;
+  const c = view.case;
+  const unsure = new Set(view.unsure ?? []);
+  const failed = failedRows(view).filter((f) => !unsure.has(f.id));
+  const block = view.ai_block;
+  const read = (docs?: string[]): void => void run(() => analysis.read(matterId, docs));
+  return (
+    <>
+      <div className="an-hint an-notes">
         {block ? (
           <AiBlockLine block={block} matterId={matterId} readOnly={locked} onBasis={p.onBasis} after="下面的内容可以自己写。" />
         ) : p.reading ? (
@@ -264,13 +304,17 @@ function DeskBar(p: { desk: Desk; reading: boolean; since: number | null; onStop
         ) : (
           !locked && (
             <>
-              {fresh && READ_HINT}
-              {readAheadHint(c)}
+              {c.sensitive && readAheadHint(c)}
             </>
           )
         )}
         {view.no_text.length > 0 && <> {view.no_text.length} 份没有可读的文字（还在识别，或是没有文字的图片），不会发给 AI。</>}
       </div>
+      {unsure.size > 0 && !locked && !aiStopped(view.ai_block) && (
+        <div className="an-failed">
+          <NamesFirst matterId={matterId} ids={[...unsure]} busy={busy} onDone={() => read([...unsure])} />
+        </div>
+      )}
       {failed.length > 0 && (
         <div className="an-failed" role="alert">
           <p>{failed.length} 份没读成，其余照常可用：</p>
@@ -294,7 +338,7 @@ function DeskBar(p: { desk: Desk; reading: boolean; since: number | null; onStop
           )}
         </div>
       )}
-    </div>
+    </>
   );
 }
 const ReadWait = ({ since }: { since: number | null }) => <WaitBlock variant="inline" title="AI 在后台读，可以先做别的；读完的先出来。" since={since} />;

@@ -79,7 +79,7 @@ const CN_DIGITS = "零一二三四五六七八九";
 const CN_LEGAL = "零壹贰叁肆伍陆柒捌玖";
 
 /** 中文计数（1–9999）：10–19 写“十X”，中间缺位写“零”。 */
-function chineseCount(n: number, digits = CN_DIGITS, units = ["", "十", "百", "千"]): string {
+export function chineseCount(n: number, digits = CN_DIGITS, units = ["", "十", "百", "千"]): string {
   if (n <= 0 || n > 9999) return String(n);
   const s = String(n);
   let out = "";

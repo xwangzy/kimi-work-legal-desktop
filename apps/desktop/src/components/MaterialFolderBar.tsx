@@ -56,6 +56,7 @@ export function MaterialFolderBar(p: { matterId: string; folder: MatterFolder | 
   const sync = () => void run("sync", () => api.syncFolder(p.matterId));
   const unlink = () => void run("unlink", () => api.unlinkFolder(p.matterId));
   const off = !!busy || !!p.disabled;
+  const note = `文件夹里的文件会复制并加密保存在这台电脑上；只有任务用到的内容才会替换代号后发给 AI。${p.sharedNote ? `这个事项的材料${p.sharedNote}。` : ""}`;
   const details = result ? result.skipped.length + result.missing_on_disk.length : 0;
 
   return (
@@ -63,7 +64,7 @@ export function MaterialFolderBar(p: { matterId: string; folder: MatterFolder | 
       <div className="mf-bar">
         {p.folder ? (
           <>
-            <span className="mf-name" title={p.folder.root}>
+            <span className="mf-name" title={`${p.folder.root}\n${note}`}>
               <Icon.folder />
               <span className="mf-name-text">{p.folder.name}</span>
             </span>
@@ -79,7 +80,7 @@ export function MaterialFolderBar(p: { matterId: string; folder: MatterFolder | 
           </>
         ) : (
           <>
-            <button className="btn-ghost btn-sm" disabled={off} aria-busy={busy === "link"} onClick={link}>
+            <button className="btn-ghost btn-sm" title={note} disabled={off} aria-busy={busy === "link"} onClick={link}>
               <BusyLabel busy={busy === "link"} busyText="正在关联并同步…">
                 <Icon.folder />
                 关联案卷文件夹
@@ -96,9 +97,6 @@ export function MaterialFolderBar(p: { matterId: string; folder: MatterFolder | 
           longHint="文件多或有扫描件时会久一些；同步完会在这里列出结果。"
         />
       )}
-      <p className="mf-note">
-        文件夹里的文件会复制并加密保存在这台电脑上；只有任务用到的内容才会替换代号后发给 AI。{p.sharedNote ? `这个事项的材料${p.sharedNote}。` : ""}
-      </p>
       {err && (
         <p className="mf-error" role="alert">
           {err}

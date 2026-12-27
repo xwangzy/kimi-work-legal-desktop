@@ -96,5 +96,5 @@ test("时间线：重新运行那一行说清上一次的文件收起、旧论�
   assert.match(String(s.detail), /论点与依据不再沿用/);
   assert.ok(!problemSteps(steps).includes(s));
   const kept = buildSteps([ev("run.earlier_superseded", { files: [], count: 0, kept: [{ filename: "x.docx", status: "approved" }], outlines: 0 }, 9)]);
-  assert.match(String(kept[0]?.detail), /你已提交复核或签发的 1 份保留不动/);
+  assert.match(String(kept[0]?.detail), /你已送签发或已签发的 1 份保留不动/);
 });

@@ -14,6 +14,7 @@
  * - 移出成员不轮换令牌钥匙（代号要稳定）：被移出者手里的旧钥匙只能对他自己猜的原文算出代号，新内容（按新纪元加密的段）他解不开。
  * - 令牌钥匙不进云端：只在加密的事项段里、成员电脑之间流动。
  */
+import { safeList } from "./matter-tokens.ts";
 import { createHash } from "node:crypto";
 import { canonicalJson, signSyncWith, verifyBytes, type DeviceCertificate } from "@zr-legal/keys";
 import { isGenericAlias, MatterTokenizer, type TokenEntry } from "@zr-legal/tokenizer";
@@ -457,13 +458,4 @@ export function restoreEntries(db: KernelDb, matterId: string, current: readonly
 /** 本机历史钥匙（只用于核验本机旧代号）。 */
 export function historyKeys(db: KernelDb, matterId: string): { fp: string; key: Buffer }[] {
   return db.all<{ key_fp: string; key_b64: string }>(`SELECT key_fp, key_b64 FROM matter_token_history_keys WHERE matter_id = ?`, [matterId]).map((r) => ({ fp: r.key_fp, key: Buffer.from(r.key_b64, "base64") }));
-}
-
-function safeList(s: string): string[] {
-  try {
-    const v = JSON.parse(s) as unknown;
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
 }

@@ -1,7 +1,8 @@
 /** 成果页、Word 导回、两版合并的接口（V55 B1a、C2、C4）。返回形状以内核 doc-page-api.ts、word-import-api.ts 为准。 */
 import type { LengthTarget, VersionLength } from "./api-matter-ask.ts";
 import type { AiBlock } from "./lib/ai-block.ts";
-import { fileToBase64, invoke, isPicked, KernelError, type MaterialFile } from "./api.ts";
+import { fileToBase64, invoke, isPicked, KernelError, reviewNames, type MaterialFile } from "./api.ts";
+import { withNamesChecked } from "./lib/unsure-names.ts";
 
 export type Origin = "self" | "member" | "ai" | "external";
 export type ChangeKind = "edit" | "insert_block" | "delete_block" | "insert_row" | "delete_row" | "split";
@@ -63,6 +64,8 @@ export interface DocRequest {
   status_by: string | null;
   status_at: string | null;
   note: string | null;
+  /** 复核意见点到的字，稿子里已经没有了 */
+  moved?: string;
   held: boolean;
 }
 export interface DocSuggestion {
@@ -98,16 +101,43 @@ export interface DocVersion {
   delta: number | null;
   length: VersionLength["check"];
 }
+export interface DocDisposed {
+  /** 改回时用的序号 */
+  i: number;
+  block: string | null;
+  no: number | null;
+  action: "accept" | "reject";
+  origin: Origin;
+  author: string;
+  before: string;
+  after: string;
+  /** 改后接受：律师定成的字 */
+  edited?: string;
+  /** 在审查工作台定的写法和助手写的不一样：退回助手那一处，换成了这几个字 */
+  swapped?: string;
+}
 export interface DocPage {
   artifact_version_id: string;
+  /** 刚照进来几条：任务还没结束时在审查工作台定过的 */
+  carried?: number;
+  /** 没照进来的几条，和为什么 */
+  carried_left?: { card_id: string; name: string; why: string }[];
+  /** 上一稿里律师自己写的、这一稿没有的字；back：这一处退回了原文 */
+  lost?: { artifact_version_id: string; version: number; items: { text: string; /** 你删掉的又回来了 */ back: boolean }[]; /** 没列出来的还有几处 */ more?: number };
   rev: number;
   dirty: boolean;
   running: DocRunning | null;
   saved_at: string;
   version: number;
   length: VersionLength | null;
+  /** 字数是和第几版比的：律师上次看的那一版；没有时是上一版 */
+  length_since?: number;
   latest_artifact_version_id: string;
   editable: boolean;
+  /** 写这一稿的任务还没做完（可能再改一版）：先只能看 */
+  writing?: string | null;
+  /** 修订稿对着哪份合同 */
+  source_document_version_id?: string | null;
   concurrent: { artifact_version_id: string; version: number; by: string; at: string }[];
   blocks: DocBlock[];
   /** 页眉、页脚、脚注里的修改 */
@@ -115,6 +145,8 @@ export interface DocPage {
   comments: { id: number; author: string; date: string | null; text: string; block: string | null; quote: string; resolved: boolean; origin: Origin }[];
   sections: { key: string; title: string; from: number; to: number; hash: string; seen: boolean }[];
   format_changes: number;
+  /** 这次已经接受、拒绝的（还没存成一版），可以改回待处理 */
+  disposed: DocDisposed[];
   requests: DocRequest[];
   suggestions: DocSuggestion[];
   held: boolean;
@@ -129,7 +161,15 @@ export interface DocPage {
   created_by: string;
   can_write: boolean;
   read_only: string | null;
+  /** 我上次看到（或自己存）的那一版；没有看过为 null */
+  last_seen_version_id: string | null;
+  /** 等签发时：是不是送给我签 */
+  awaiting: { me: boolean; name: string | null } | null;
   ai_block: AiBlock | null;
+  /** 任务页还列着、没有挂到文书上的复核意见有几条 */
+  review_unplaced?: number;
+  /** 客户要求不上云的事项 */
+  off_cloud: boolean;
   matter_title: string;
   team: boolean;
   closed: boolean;
@@ -140,6 +180,8 @@ export interface DocPage {
   names: Record<string, string>;
 }
 export interface DocStatus {
+  can_write: boolean;
+  writing?: string | null;
   rev: number;
   running: DocRunning | null;
   latest_artifact_version_id: string;
@@ -154,6 +196,16 @@ export interface DiffRow {
   before: string;
   after: string;
   no: number | null;
+  /** 表格里整行加的、删的：这一行的各格 */
+  cells?: string[];
+  /** Excel 里的一格：律师认得的位置（“序号 4 的“核验状态””）、哪张工作表的哪一格 */
+  at?: string;
+  sheet?: string;
+  ref?: string;
+  /** 公式没动、数跟着别处变了 */
+  computed?: true;
+  /** 改的是公式本身 */
+  formula?: true;
 }
 export interface DiffView {
   by_name: string | null;
@@ -161,6 +213,11 @@ export interface DiffView {
   from: { artifact_version_id: string; version: number | null } | null;
   version?: number | null;
   changes: DiffRow[];
+  /** 表格改得太多、只列了前几百格时的总数 */
+  total?: number;
+  /** 改动落在哪几节、请求那一节变没变（没有这一节的为 null） */
+  places?: string[];
+  asks?: "same" | "changed" | null;
 }
 
 export interface MergeConflict {
@@ -175,6 +232,8 @@ export interface MergeConflict {
 export type Take = { take: "mine" } | { take: "theirs" } | { take: "text"; text: string };
 export interface MergeSide {
   artifact_version_id: string;
+  /** 内核算出来的共同来源（两人各自又合过几次时，不是“我这版的上一版”） */
+  base_id: string;
   by: string;
   by_name: string;
   changes: number;
@@ -239,19 +298,23 @@ async function fileArgs(f: MaterialFile): Promise<Record<string, unknown>> {
 export const docApi = {
   open: (id: string) => invoke<DocPage>("drafts.open", A(id)),
   status: (id: string) => invoke<DocStatus>("drafts.status", A(id)),
+  /** from 不给和上一版比；"last" 和本人上次看过的那一版比 */
   diff: (id: string, from?: string) => invoke<DiffView>("versions.diff", { ...A(id), ...(from ? { from } : {}) }),
   edit: (id: string, rev: number, ops: DocOp[], reopen: boolean) => invoke<{ rev: number; noop: boolean; page: DocPage }>("drafts.edit", { ...A(id), rev, ops, ...(reopen ? { reopen: true } : {}) }),
-  resolve: (id: string, rev: number, what: { decisions: { id: string; action: "accept" | "reject" }[] } | { scope: { action: "accept" | "reject"; author_id?: string; origin?: Origin; block?: string } }, reopen: boolean) =>
+  resolve: (id: string, rev: number, what: { decisions: { id: string; action: "accept" | "reject"; text?: string }[] } | { scope: { action: "accept" | "reject"; author_id?: string; origin?: Origin; block?: string } }, reopen: boolean) =>
     invoke<{ rev: number; resolved: number; page: DocPage }>("drafts.resolve", { ...A(id), rev, ...what, ...(reopen ? { reopen: true } : {}) }),
-  commit: (id: string) => invoke<{ artifact_version_id: string; saved: boolean; learned?: { learned: { text: string }[]; candidates: { item_id: string; text: string }[]; paused: { text: string }[] } }>("drafts.commit", A(id)),
-  discard: (id: string) => invoke<{ discarded: boolean; page: DocPage }>("drafts.discard", A(id)),
+  /** leaving：离开页面顺手存；同事还在一起改时内容留在他们那里，不另出一版 */
+  commit: (id: string, leaving = false) => invoke<{ artifact_version_id: string; saved: boolean; learned?: { learned: { text: string }[]; candidates: { item_id: string; text: string }[]; paused: { item_id: string; text: string; why: string }[] } }>("drafts.commit", { ...A(id), ...(leaving ? { leaving: true } : {}) }),
+  reopen: (id: string, rev: number, items: number[]) => invoke<{ rev: number; reopened: number; page: DocPage }>("drafts.reopen", { ...A(id), rev, items }),
+  restore: (id: string) => invoke<{ artifact_version_id: string }>("drafts.restore", A(id)),
+  discard: (id: string) => invoke<{ discarded: boolean; page?: DocPage }>("drafts.discard", A(id)),
   choose: (id: string, against?: string) => invoke<{ artifact_version_id: string }>("drafts.choose", { ...A(id), ...(against ? { against } : {}) }),
   viewed: (id: string, items: { key: string; hash: string; ms: number }[]) => invoke<{ ok: true }>("drafts.viewed", { ...A(id), items }),
 
   addRequest: (id: string, r: { blocks: string[]; text: string; quote?: string; raised_by?: string }) => invoke<{ request_id: string; requests: DocRequest[] }>("requests.add", { ...A(id), ...r }),
   setRequest: (id: string, request_id: string, status: "open" | "done" | "declined", note?: string) => invoke<{ requests: DocRequest[] }>("requests.set_status", { ...A(id), request_id, status, ...(note ? { note } : {}) }),
   adopt: (id: string, request_ids: string[], accept: boolean) => invoke<{ requests: DocRequest[] }>("requests.adopt", { ...A(id), request_ids, accept }),
-  run: (id: string, request_ids: string[], length?: LengthTarget | null) => invoke<{ running: DocRunning }>("requests.run", { ...A(id), request_ids, ...(length ? { length_target: length } : {}) }),
+  run: (id: string, request_ids: string[], length?: LengthTarget | null) => withNamesChecked(() => invoke<{ running: DocRunning }>("requests.run", { ...A(id), request_ids, ...(length ? { length_target: length } : {}) }), reviewNames),
   stop: (id: string) => invoke<{ stopped: boolean }>("requests.stop", A(id)),
   /** 撤下还没轮到的一条意见（正在改的只能停整个任务） */
   unqueue: (id: string, request_id: string) => invoke<{ removed: boolean }>("requests.unqueue", { ...A(id), request_id }),

@@ -66,8 +66,8 @@ test("律师亲手选的事项开卡时照用，业务线不一致只提醒、�
     { matter_id: "m_loan", stance: "原告", created_at: "2026-11-01T15:00:00Z", activity: { last_at: "2026-11-01T15:40:00Z" } },
     { matter_id: "m_build", stance: "承包人", created_at: "2026-11-01T14:00:00Z", activity: { last_at: "2026-11-01T14:10:00Z" } },
   ];
-  assert.deepEqual(startMatterFor(undefined, ms as any, "m_build", card, true), { matterId: "m_build", missing: false }, "选了的照用");
+  assert.deepEqual(startMatterFor(undefined, ms as any, "m_build"), { matterId: "m_build", missing: false }, "选了的照用");
   assert.ok(lineMismatchText(card, ms[1]), "面板里提醒业务线不一致");
-  assert.equal(startMatterFor(undefined, ms as any, "m_build", card).matterId, "m_loan", "没亲手选（默认事项）时仍按业务线挑（第 31 批口径不变）");
-  assert.equal(startMatterFor(undefined, ms as any, "m_gone", card, true).matterId, "m_loan", "选的事项已不在列表里时按业务线挑");
+  assert.equal(startMatterFor(undefined, ms as any, null).matterId, null, "没选的空着，不替律师挑（V56 评审 P0-1）");
+  assert.equal(startMatterFor(undefined, ms as any, "m_gone").matterId, null, "选的事项已不在列表里时也不换成别的");
 });

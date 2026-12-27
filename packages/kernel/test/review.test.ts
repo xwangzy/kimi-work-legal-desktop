@@ -14,8 +14,8 @@ after(async () => {
   await tk.kernel.close();
 });
 
-async function runS1(matterId: string, docId: string): Promise<any> {
-  return runScenario(tk.inv, matterId, "s1.contract_review", { document_version_ids: [docId], topic_hint: "保密义务" }, 90_000);
+async function runS1(matterId: string, docId: string, topic = "保密义务"): Promise<any> {
+  return runScenario(tk.inv, matterId, "s1.contract_review", { document_version_ids: [docId], topic_hint: topic }, 90_000);
 }
 
 test("复核签发全链路（含版本失效与外发门禁）", { timeout: 240_000 }, async () => {
@@ -60,7 +60,8 @@ test("复核签发全链路（含版本失效与外发门禁）", { timeout: 240
   );
 
   // 新版本出现（run2 → v2）：旧版批准失效
-  const d2 = await runS1(matter.matter_id, doc.document_version_id);
+  // 意见书不再写每次请求的编号（V56）：内容一字不差就是同一份，所以第二次换一个关注点，才有新的一版
+  const d2 = await runS1(matter.matter_id, doc.document_version_id, "保密义务的期限");
   const v2 = d2.artifacts.find((a: any) => a.kind === "s1_opinion");
   assert.equal(v2.version, 2);
   await assert.rejects(

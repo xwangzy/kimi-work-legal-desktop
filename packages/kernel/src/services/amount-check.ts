@@ -32,6 +32,16 @@ export interface AmountDoc extends AmountBlocks {
   /** 文件名认不出类型时补认的类型（见 doc-type.ts）。 */
   docType?: string;
 }
+
+/** 一份成果里的每一处文字：段落照原样，表格一行并成一处。 */
+export const textsOf = (d: AmountDoc): AmountPara[] => [...(d.paragraphs ?? []), ...(d.rows ?? []).map((r) => ({ where: r.where, text: r.cells.map((c) => String(c ?? "")).join("；") }))];
+/** 名称对得上的那几张工作表的行。 */
+export const rowsOfSheet = (d: AmountDoc, name: RegExp): AmountRow[] => (d.rows ?? []).filter((r) => name.test(r.where.replace(/\s*第\s*\d+\s*行$/, "")));
+/** 一行里表头对得上的那一格；没有这一列为空串。 */
+export const cellOf = (r: AmountRow, head: RegExp): string => {
+  const i = (r.columns ?? []).findIndex((c) => head.test(String(c ?? "").replace(/\s/g, "")));
+  return i < 0 ? "" : String(r.cells[i] ?? "").trim();
+};
 export interface AmountCheckInput {
   docs: AmountDoc[];
   /** 可作为数字出处的文字：材料原文、律师的委托与回答等。 */
@@ -246,7 +256,8 @@ interface EqOutcome {
 
 /** 一段文字里的行内算式。 */
 function inlineEquations(where: string, text: string, out: EqOutcome): void {
-  const s = normalize(text);
+  // “2,680,000元×0.05%／日＝1,340元／日”：每日、每月只是单位，换成等长的空格再算
+  const s = normalize(text).replace(/\/(?=[日天月年](?!\d))./g, "  ");
   CHAIN_RE.lastIndex = 0;
   for (const m of s.matchAll(CHAIN_RE)) {
     const start = m.index!;
@@ -256,7 +267,8 @@ function inlineEquations(where: string, text: string, out: EqOutcome): void {
     const prev = before.slice(-1);
     // 算式与文字混在一起（“月工资×2×3＝…”“…＝8,487.12元/天”）、数字被截断、日期等：整条跳过
     // 全角冒号（“计算：a×b＝c”）可以；半角冒号多是比例或时刻（“1:2”“10:30”）
-    if (/[\dA-Za-z.,_#\-/*+=%‰:]/.test(prev)) continue;
+    // “违约金＝2,680,000元×…”：等号前面是名目，后面照样是一道完整的算式
+    if (/[\dA-Za-z.,_#\-/*+=%‰:]/.test(prev) && !/[一-龥)]=$/.test(before)) continue;
     if (/^\s*[\dA-Za-z*/+\-=%‰:：万千百亿兆]/.test(after)) continue;
     if (/^\s*[.,]\d/.test(after)) continue;
     if (APPROX_BEFORE_RE.test(before) || APPROX_AFTER_RE.test(after) || approxInClause(s, start)) continue;
@@ -330,10 +342,41 @@ function rowEquations(row: AmountRow, out: EqOutcome): void {
   });
 }
 
+/**
+ * 用话写出来的百分比（V56 真实任务：尽调报告第一项红旗“认缴1,400万元的40%即800万元出资额”，底数应当是注册资本 2,000 万元，
+ * 从第一版留到第八版，复核也没看出来）。只认“甲万元的百分之几，即乙万元”这一种写法；乙按它自己写到的位数舍入。
+ */
+const PERCENT_OF_RE = /(?<![\d.,])(\d[\d,]*(?:\.\d+)?)\s*(万|亿)?元(?:的|之)\s*(\d+(?:\.\d+)?)\s*%\s*[,(]?\s*(?:即|也就是|计为|计算为|折合|等于|=)\s*(?:人民币)?\s*(\d[\d,]*(?:\.\d+)?)\s*(万|亿)?元/g;
+const UNIT: Readonly<Record<string, number>> = { 万: 10_000, 亿: 100_000_000 };
+function percentPhrases(where: string, text: string, out: EqOutcome): void {
+  const s = normalize(text);
+  for (const m of s.matchAll(PERCENT_OF_RE)) {
+    if (APPROX_BEFORE_RE.test(s.slice(Math.max(0, m.index! - 6), m.index!)) || approxInClause(s, m.index!)) continue;
+    const [base, pct, said] = [parseNum(m[1]!), Number(m[3]), parseNum(m[4]!)];
+    if (base === null || said === null) continue;
+    const unit = UNIT[m[5] ?? ""] ?? 1;
+    const [want, got] = [(base * (UNIT[m[2] ?? ""] ?? 1) * pct) / 100, said * unit];
+    const digits = /\.(\d+)/.exec(m[4]!)?.[1]!.length ?? 0;
+    out.checked++;
+    if (Math.abs(want - got) <= 0.5 * unit * 10 ** -digits + 0.011) {
+      out.okNums.push(base * (UNIT[m[2] ?? ""] ?? 1), got);
+      continue;
+    }
+    out.badNums.push(got);
+    out.issues.push({ kind: "equation", where, text: clip(m[0].trim()), expected: round2(want), actual: round2(got), fix: `${m[1]}${m[2] ?? ""}元的 ${m[3]}% 是 ${fmt(want)} 元，这里写的是 ${fmt(got)} 元：先看是底数写错、比例写错还是结果写错，改正后把引用同一个数的地方一并核对` });
+  }
+}
+
 function runEquations(blocks: AmountBlocks): EqOutcome {
   const out: EqOutcome = { okNums: [], badNums: [], badRows: new Set(), checked: 0, issues: [] };
-  for (const p of blocks.paragraphs ?? []) inlineEquations(p.where, p.text, out);
-  for (const r of blocks.rows ?? []) rowEquations(r, out);
+  for (const p of blocks.paragraphs ?? []) {
+    inlineEquations(p.where, p.text, out);
+    percentPhrases(p.where, p.text, out);
+  }
+  for (const r of blocks.rows ?? []) {
+    rowEquations(r, out);
+    for (const c of r.cells) if (typeof c === "string") percentPhrases(r.where, c, out);
+  }
   return out;
 }
 
@@ -628,7 +671,8 @@ const colLetters = (i: number): string => {
   for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
   return s;
 };
-const serialToIso = (n: number): string => new Date(Date.parse("1899-12-30T00:00:00Z") + Math.round(n) * 86_400_000).toISOString().slice(0, 10);
+/** Excel 日期序号转 ISO 日期。 */
+export const serialToIso = (n: number): string => new Date(Date.parse("1899-12-30T00:00:00Z") + Math.round(n) * 86_400_000).toISOString().slice(0, 10);
 
 export function blocksOfSheets(sheets: readonly { name: string; rows: unknown[][]; dates?: readonly string[] }[]): AmountBlocks {
   const rows: AmountRow[] = [];

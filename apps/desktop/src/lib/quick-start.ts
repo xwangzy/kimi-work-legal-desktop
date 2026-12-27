@@ -11,7 +11,6 @@ export const CONFIRM_FIRST: Readonly<Record<string, string>> = Object.freeze({
   "arbitration-application": "先列出仲裁请求和论点，请你定了再写",
   "enforcement-application": "先列出申请事项，请你定了再写",
   "preservation-application": "先列出保全的请求与范围，请你定了再写",
-  "legal-research-memo": "先列出要查的问题，请你定了再写",
 });
 
 export interface Expect {
@@ -29,14 +28,17 @@ export const quotaText = (e: Expect | null): string => (e?.quota_pct ? `约占${
 export const expectTip = (e: Expect | null): string => (!e ? "" : e.from === "own" ? "按你最近几次同类任务算的，不含等你回答的时间" : "这类任务一般要这么久，不含等你回答的时间");
 
 /** 一行话的主句。 */
-export function quickLead(card: Pick<ScenarioCard, "title" | "skill">): string {
+export function quickLead(card: Pick<ScenarioCard, "title" | "skill">, docs: readonly string[] = []): string {
+  // 在哪一份文书上改，开始前就写明（V56 第七轮界面评审 R3：改到证据里的合同上去了）
+  if (card.skill === "doc-revise" && docs.length > 0) return `要改的是${docs.slice(0, 2).map((d) => `《${d.replace(/\.docx$/i, "")}》`).join("")}${docs.length > 2 ? `等 ${docs.length} 份` : ""}，不是这份就到“全部选项”里换。`;
   const first = card.skill ? CONFIRM_FIRST[card.skill] : undefined;
   return first ? `${first}。` : "";
 }
 
 /** 还需要知道的：没填的必填项；“我方是哪一方”和替他带出来的日期也列着给人改。超过 3 项就不在这一行里问，改进全部选项。 */
-export function quickAsks(card: Pick<ScenarioCard, "fields">, missing: readonly ScenarioField[], filled: string | null = null): { ask: ScenarioField[]; tooMany: boolean } {
-  const shown = card.fields.filter((f) => f.key === "side" || f.key === filled);
+export function quickAsks(card: Pick<ScenarioCard, "fields">, missing: readonly ScenarioField[], filled: string | null = null, touched: ReadonlySet<string> = new Set()): { ask: ScenarioField[]; tooMany: boolean } {
+  // 律师动过的那几项一直留着：打了一个字就不算“还没填”，框却不能因此消失（V56 第五轮界面评审 P1）
+  const shown = card.fields.filter((f) => f.key === "side" || f.key === filled || touched.has(f.key) || missing.includes(f));
   const ask = [...shown, ...missing.filter((f) => !shown.includes(f))];
   return { ask: ask.slice(0, 3), tooMany: ask.length > 3 || ask.some((f) => f.kind === "list" || f.kind === "long") };
 }
@@ -48,6 +50,7 @@ const SERVED_FOR: Readonly<Record<string, readonly string[]>> = {
   "labor-arbitration-draft": ["labor_application"],
   "appeal-draft": ["judgment", "ruling_appealable"],
   "ruling-digest": ["judgment", "ruling_appealable"],
+  "regulatory-letter": ["penalty_notice", "penalty_decision", "reconsideration_decision"],
 };
 export function servedDefault(skill: string | undefined, fields: readonly { key: string; kind: string }[], services: readonly { doc_type: string; served_on: string }[]): { key: string; value: string } | null {
   const f = fields.find((x) => x.kind === "date" && (x.key === "received_on" || x.key === "served_on"));

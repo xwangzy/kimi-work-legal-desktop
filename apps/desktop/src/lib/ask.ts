@@ -11,7 +11,8 @@ export interface AskRequest {
   no: string;
 }
 
-type Host = (req: AskRequest) => Promise<boolean>;
+/** 两个按钮都是一种做法时用：关掉窗口（null）与点“不同意”（false）不是一回事。 */
+type Host = (req: AskRequest) => Promise<boolean | null>;
 let host: Host | null = null;
 
 export function setAskHost(h: Host | null): void {
@@ -19,5 +20,10 @@ export function setAskHost(h: Host | null): void {
 }
 
 export function ask(req: AskRequest): Promise<boolean> {
-  return host ? host(req) : Promise.resolve(false);
+  return host ? host(req).then((v) => v === true) : Promise.resolve(false);
+}
+
+/** 两个按钮各是一种做法；关掉窗口返回 null，什么都不做。 */
+export function pick(req: AskRequest): Promise<boolean | null> {
+  return host ? host(req) : Promise.resolve(null);
 }

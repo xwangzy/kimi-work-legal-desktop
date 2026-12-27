@@ -5,7 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import { DomainError } from "@zr-legal/domain";
-import { readTemplate, templateLite, TEMPLATE_MAX_BYTES, type HouseStyle, type TemplateParts } from "@zr-legal/docx-engine";
+import { courtFilingStyle, isCourtFiling, isHouseStyled, isPartyDocument, partyDocumentStyle, readTemplate, restyleDocx, templateLite, TEMPLATE_MAX_BYTES, type HouseStyle, type TemplateParts } from "@zr-legal/docx-engine";
 import type { KernelDb } from "../db.ts";
 
 
@@ -91,6 +91,13 @@ export function houseStyleFor(db: KernelDb, tenantId: string, firmName: string |
   // 下载审计里记版式摘要（复核 R15A-12：同一份签发件在两台电脑下载得到不同版式时，事后查得到是哪一套）
   const digest = createHash("sha256").update(JSON.stringify({ style, template: r?.template_sha256 ?? null })).digest("hex");
   return { style, template, digest };
+}
+
+/** 本产品生成的 Word 套本机文书版式：递交法院、仲裁机构的与当事人文书不套函头与律所模板（第 28 批、第 35 批 A-08）。下载、预览、数页数都用这一份。 */
+export function styledForExport(db: KernelDb, tenantId: string, firmName: string | null, filename: string, docx: Buffer): { bytes: Buffer; digest: string | null } {
+  if (!/\.docx$/i.test(filename) || !isHouseStyled(docx)) return { bytes: docx, digest: null };
+  const { style, template, digest } = houseStyleFor(db, tenantId, firmName);
+  return { bytes: isCourtFiling(filename) ? restyleDocx(docx, courtFilingStyle(style), null) : isPartyDocument(filename) ? restyleDocx(docx, partyDocumentStyle(style), null) : restyleDocx(docx, style, template), digest };
 }
 
 const clean = (s: unknown, max: number): string => String(s ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max);

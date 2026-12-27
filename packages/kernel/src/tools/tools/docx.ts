@@ -82,13 +82,6 @@ function loadComparable(db: KernelDb, blobs: BlobStore, mid: string | undefined,
   return { buf: r.changed ? r.bytes : buf, sha256: art.sha256 };
 }
 
-export function docxSanitize(db: KernelDb, blobs: BlobStore, mid: string | undefined, params: { document_version_id: string }) {
-  const doc = loadDocument(db, blobs, mid, params.document_version_id);
-  const result = sanitizeDocx(doc.buf);
-  const stored = blobs.put(result.docx, doc.matter_id);
-  return { ...stored, removed: result.removed, source_document_version_id: params.document_version_id };
-}
-
 /** 文书里一张表的上限（第 32 批）：A4 纵向版心放 10 列已很挤；更大的表用 xlsx.render_table 作附件。 */
 const TABLE_MAX_COLUMNS = 10;
 const TABLE_MAX_ROWS = 300;
@@ -105,6 +98,11 @@ export function normalizeTables(sections: ReportSection[]): ReportSection[] {
   const out = sections.map((s, si) => {
     const t = s.table;
     if (t === undefined) return s;
+    // 表头和行都空着：就是没有表。为这个退回整批，十节正文要重交一遍（V56 真实合同审查）
+    if (t && Array.isArray(t.columns) && t.columns.length === 0 && Array.isArray(t.rows) && t.rows.length === 0) {
+      const { table: _none, ...rest } = s;
+      return rest as ReportSection;
+    }
     const where = `第 ${si + 1} 节${s.heading ? `（${s.heading}）` : ""}的表格`;
     if (!Array.isArray(t.columns) || t.columns.length === 0) problems.push(`${where}没有表头列`);
     else if (t.columns.length > TABLE_MAX_COLUMNS) problems.push(`${where}有 ${t.columns.length} 列，超过 ${TABLE_MAX_COLUMNS} 列；拆成两张表，或改用 xlsx.render_table 作附件`);
@@ -124,9 +122,19 @@ export function normalizeTables(sections: ReportSection[]): ReportSection[] {
   return out;
 }
 
+/**
+ * 起草说明里写着可以让到哪一步、还没定的事、别人不该知道的事：标题下面写一行（律师第十六轮：没有这一行，助理顺手连同合同一起发给了对方也不奇怪）。
+ * 导出时页眉另有“内部稿”三个字，说的是给谁看不清楚。
+ */
+export const OURS_ONLY = "只给本所律师和委托人看：里面写着我方可以让到哪一步和还没定的事，不要发给对方或其他人。";
+function withOursOnly(title: string, sections: ReportSection[]): ReportSection[] {
+  if (!/起草说明|谈判(?:要点|底线|策略|方案)|让步(?:方案|底线)/.test(title) || sections.slice(0, 2).some((s) => (s.paragraphs ?? []).some((t) => /不(?:要|得|能|可|宜)(?:发|给|转|交)[^。]{0,6}对方|只给[^。]{0,8}律师/.test(String(t))))) return sections;
+  return [{ heading: "", paragraphs: [OURS_ONLY] }, ...sections];
+}
+
 export function docxRenderReport(blobs: BlobStore, params: { title: string; sections: ReportSection[]; layout?: string }, matterId?: string) {
   if (!params.title || !Array.isArray(params.sections)) throw new DomainError("validation", "需要 title 与 sections", 422);
-  const buf = createDocx(params.title, normalizeTables(params.sections), params.layout === "one_page" ? { compact: true } : {});
+  const buf = createDocx(params.title, withOursOnly(params.title, normalizeTables(params.sections)), params.layout === "one_page" ? { compact: true } : {});
   return blobs.put(buf, matterId ?? null);
 }
 

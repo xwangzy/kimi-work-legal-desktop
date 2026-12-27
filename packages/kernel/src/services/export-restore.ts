@@ -6,7 +6,7 @@
  * - 文本类（md/txt/csv/json/html）：整篇还原；
  * - Office（docx/xlsx/pptx）：只改正文类部件里的文字（Word 正文、页眉页脚、批注、脚注尾注；Excel 共享字符串与工作表内联字符串；
  *   PowerPoint 幻灯片与备注），替换值按 XML 转义；包内其他部件原样保留；写出仍经 writeZip（去除外取引用）。
- * 代号被拆在两个格式片段里（例如一半加粗）时无法还原：如实计入 unresolved，由界面提示律师核对。
+ * 代号被拆在相邻的格式片段里（一半加粗、改稿时切开）的，先并回前一个片段再还原（V56，D-582）；中间隔着修订痕迹的不并，如实计入 unresolved，由界面提示律师核对。
  */
 import { readZipEntries, writeZip } from "@zr-legal/docx-engine";
 import { findTokens } from "@zr-legal/tokenizer";
@@ -29,6 +29,33 @@ const TEXT_PARTS = /^(?:word\/(?:document|header\d*|footer\d*|comments|footnotes
 
 const escapeXml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 
+/** 同一段里被切成几截的代号，并回它开头所在的那一截。只动文字，不动格式；中间有插入、删除痕迹的不动。 */
+export function joinSplitCodes(xml: string): string {
+  if (!xml.includes("〔")) return xml;
+  return xml.replace(/〔[^〔〕<>]{0,16}<\/((?:[wa]:)?t)>(?:(?!<\/?(?:w:p|w:ins|w:del|w:moveFrom|w:moveTo|w:tc|a:p|si)\b)<[^>]+>|\s|[^<>〔〕]{1,16}(?=<\/\1>))*?[^<>〔〕]{0,16}〕/g, (all, tag: string) => {
+    // 拆成“标签 / 文字”交替的几截：第一截以后的文字挪到第一截末尾
+    const parts = all.split(/(<[^>]+>)/);
+    const texts = parts.filter((x, i) => i % 2 === 0).join("");
+    if (texts.replace(/\s/g, "").length > 30 || findTokens(texts).length !== 1) return all;
+    let done = false;
+    let open = true;
+    const moved = parts.map((x, i) => {
+      if (i % 2 === 1) {
+        if (x === `</${tag}>`) open = false;
+        else if (new RegExp(`^<${tag}(?:\\s[^>]*)?>$`).test(x)) open = true;
+        return x;
+      }
+      if (!open) return x;
+      if (!done) {
+        done = true;
+        return texts;
+      }
+      return "";
+    });
+    return moved.join("");
+  });
+}
+
 export function restoreArtifactBytes(filename: string, buf: Buffer, restore: Restore): RestoreOutcome {
   if (TEXT_EXT.test(filename)) {
     const text = buf.toString("utf8");
@@ -48,7 +75,8 @@ export function restoreArtifactBytes(filename: string, buf: Buffer, restore: Res
   let changed = false;
   for (const [name, data] of files) {
     if (!TEXT_PARTS.test(name)) continue;
-    const xml = data.toString("utf8");
+    const raw = data.toString("utf8");
+    const xml = joinSplitCodes(raw);
     const tokens = findTokens(xml);
     if (tokens.length === 0) {
       // 代号被格式片段拆开时整串找不到：去掉标签后再看一次，如实报告

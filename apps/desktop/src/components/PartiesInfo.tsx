@@ -416,7 +416,7 @@ function RoleInput({ value, options, onChange }: { value: string; options: strin
         aria-autocomplete="list"
         aria-activedescendant={open && active >= 0 ? `${id}-${active}` : undefined}
         value={value}
-        placeholder="称谓，如 原告（可空）"
+        placeholder="称谓，如 原告（可选）"
         maxLength={20}
         onChange={(e) => {
           onChange(e.target.value);

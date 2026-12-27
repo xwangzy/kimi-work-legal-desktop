@@ -59,7 +59,7 @@ test("v39-m25-r3 原文：写成“2021版手册”也认出；要求先补足�
   );
   assert.deepEqual(r.downgraded, []);
   assert.equal(r.findings[0]!.must, true);
-  assert.match(r.findings[0]!.fix, /不改变依据的取舍/);
+  assert.match(r.findings[0]!.how ?? "", /不改变依据的取舍/);
 });
 
 test("写成“2021版手册”的无条件推翻同样降级", () => {

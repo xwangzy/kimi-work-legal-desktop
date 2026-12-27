@@ -6,7 +6,7 @@ when_to_use: 事项中有我方发出的基线稿和对方回稿两份 DOCX，�
 arguments: [baseline, current, focus]
 kwl:
   id: redraft-review
-  version: 1.3.2
+  version: 1.3.3
   lines: [非诉, 企业法务]
   chain: contract
   tier: beta
@@ -16,6 +16,12 @@ kwl:
   source_lineage: [v9:§S1b回稿比对, spec:历史Demo评估与融合方案#3.2-3, demo:contract@v2.4#合同全流程]
   profile: revise
   not_for: [第一次审对方给的合同, 写修订说明]
+  intents:
+    - { id: redraft, title: 对方回稿：比对与重审, covers: 两版稿子有什么不同、对方改了什么、影响多大, say: [比对一下我们的版本和对方发回来的, 合同来回改了三轮，这一版和上一版差在哪, 对方悄悄改了没标修订的地方，帮我找出来, 把两版协议逐条对照, 对方发来修订稿，分析每处改动的影响] }
+  data_sources:
+    - { id: lawdb, when: always }
+  checks: [对方没有标出来的改动逐处看过, 改了定义牵动的条款都查了, 上一轮我方坚持的几处对方有没有接受, 新出现的风险要不要告诉客户]
+  channel: matter
   needs: [materials]
   next: [contract-redline]
   origin: original

@@ -25,10 +25,10 @@
  */
 import { constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { copyFile, readFile, rename as renameAsync, writeFile } from "node:fs/promises";
-import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { dirname, join, relative, sep } from "node:path";
 import { canonicalJson } from "@zr-legal/keys";
-import { DomainError } from "@zr-legal/domain";
+import { DomainError, sha256Hex } from "@zr-legal/domain";
 import type { KernelDb } from "../db.ts";
 
 export const BACKUP_DIRNAME = "KimiWorkLegal-backup";
@@ -40,13 +40,15 @@ const OBJECTS = "objects";
 const LOCATION_MARKER = "location.kwlm";
 export const RESTORED_MARKER = ".restored-from-backup.json";
 /**
- * 不进备份的路径（相对工作区）：运行期日志与套接字、临时文件、账本本体（另行快照）、日志盐、入组/认领/设备恢复暂存、
+ * 不进备份的路径（相对工作区）：运行期日志与套接字、临时文件、文档引擎的工作夹（转换时有一两秒明文）、账本本体（另行快照）、日志盐、入组/认领/设备恢复暂存、
  * 设备导出（口令包裹，复核 R2A-13）、本机备份状态与摘要索引（含备份位置路径，不随恢复带到新电脑——R2A-08/R2A-17）、恢复标记、
  * 恢复托管份额（V55 G0⑤）、使用统计事件编号的本机随机钥（第 75 批 V49：keys/activity-key.json 只在这台电脑，不进备份与迁移包；恢复到新电脑会另生成一把）。
  */
 const SKIP = [
   /(^|\/)logs(\/|$)/,
   /^run(\/|$)/,
+  // 编辑器与转换用的文件夹（V57）：转换的一两秒里原件是明文，字体目录随时能重建。只要拷过一次就会在备份里留七代
+  /^office(\/|$)/,
   /(^|\/)\.kwl-tmp/,
   /\.kwl-tmp-[0-9a-z]+$/,
   /\.\d+\.(reseal\.)?tmp$/,
@@ -58,7 +60,7 @@ const SKIP = [
   /^\.log-salt$/,
   // V55 G0⑤：恢复托管份额不进备份——否则删了本机那份，同一台电脑还能从备份里把 5 份全部还原，删除回执就是不实的
   /^keys\/recovery-shares(\/|$)/,
-  /^keys\/(join-pending|join-approved|activation-claim|recovery-staged|activity-key)/,
+  /^keys\/(join-pending|join-approved|activation-claim|recovery-staged|activity-key|improve-key)/,
   /^recovery(\/|$)/,
   /^backup(-index)?\.json$/,
   /^\.restored-from-backup\.json$/,
@@ -93,7 +95,6 @@ interface ManifestFile {
   sig: string;
 }
 
-const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 const posix = (p: string) => p.split(sep).join("/");
 const tmpName = (p: string) => `${p}.tmp-${randomBytes(6).toString("hex")}`;
 
@@ -328,7 +329,7 @@ export async function runBackup(d: BackupDeps): Promise<BackupState & { copied: 
     // 1. 账本一致快照：检查点后同步读入内存（单连接同步驱动，读期间无写入），再异步写出；检查点没有完整完成即不备份（复核 R2B-14）
     if (!d.db.checkpointTruncate()) throw new DomainError("conflict", "案件数据正忙，这次没有备份，稍后会再试", 409);
     const ledgerBytes = readFileSync(d.dbFile);
-    const ledger = { size: ledgerBytes.length, sha256: sha256(ledgerBytes) };
+    const ledger = { size: ledgerBytes.length, sha256: sha256Hex(ledgerBytes) };
     await putObject(ledger.sha256, (tmp) => writeFile(tmp, ledgerBytes, { flag: "wx", mode: 0o600 }));
     // 2. 其余文件：摘要取自本机源文件（索引里大小与修改时间都没变的沿用上次算出的摘要）；列出之后消失的文件（运行中的任务刚删掉的临时文件）跳过
     const prev = readIndex(d.indexFile);
@@ -343,7 +344,7 @@ export async function runBackup(d: BackupDeps): Promise<BackupState & { copied: 
       try {
         const ss = statSync(src);
         const p = prev[rel];
-        const hash = p && p.size === ss.size && p.mtimeMs === ss.mtimeMs ? p.sha256 : sha256(await readFile(src));
+        const hash = p && p.size === ss.size && p.mtimeMs === ss.mtimeMs ? p.sha256 : sha256Hex(await readFile(src));
         await putObject(hash, (tmp) => copyFile(src, tmp, constants.COPYFILE_EXCL));
         next[rel] = { size: ss.size, mtimeMs: ss.mtimeMs, sha256: hash };
         files.push({ path: rel, size: ss.size, sha256: hash });
@@ -507,7 +508,7 @@ export async function restoreFromBackup(o: {
         const src = join(target, OBJECTS, hash);
         if (!existsSync(src) || lstatSync(src).isSymbolicLink()) throw new DomainError("validation", "备份里缺少文件或文件被改动过", 400);
         const buf = await readFile(src);
-        if (sha256(buf) !== hash) throw new DomainError("validation", "备份里的文件被改动过或不完整", 400);
+        if (sha256Hex(buf) !== hash) throw new DomainError("validation", "备份里的文件被改动过或不完整", 400);
         mkdirSync(dirname(dst), { recursive: true });
         await writeFile(dst, buf, { flag: "wx", mode: 0o600 });
       };

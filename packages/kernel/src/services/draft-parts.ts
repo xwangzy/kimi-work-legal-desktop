@@ -8,6 +8,7 @@
 import { DomainError } from "@zr-legal/domain";
 import { createDocx } from "@zr-legal/docx-engine";
 import type { KernelDb } from "../db.ts";
+import { LIVE_ARTIFACT } from "./attempt-supersede.ts";
 import { followUpChain } from "./run-answers.ts";
 
 export interface PartSection {
@@ -24,6 +25,9 @@ export interface DraftParts {
   first_at: string;
   at: string;
 }
+
+/** 文书名 → 文件名（不含扩展名）。 */
+export const fileTitle = (t: unknown): string => String(t ?? "文书").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "").trim().slice(0, 60) || "文书";
 
 const PREFIX = "draft_parts:";
 /** 一份文书最多分这么多节；再多是助手在循环重交 */
@@ -51,9 +55,33 @@ export function dropParts(db: KernelDb, runId: string, title: string): void {
   for (const r of new Set([runId, ...followUpChain(db, runId)])) db.run(`DELETE FROM step_checkpoints WHERE run_id = ? AND step_name = ?`, [r, step(title)]);
 }
 
+/** 这个名字的文书在本任务里已经合成过的最新一版。 */
+function composed(db: KernelDb, runId: string, title: string): { artifact_version_id: string; filename: string; version: number } | undefined {
+  return db.get(`SELECT artifact_version_id, filename, version FROM artifact_versions WHERE run_id = ? AND kind = 'agent_report' AND filename = ? AND ${LIVE_ARTIFACT} ORDER BY version DESC LIMIT 1`, [runId, `${fileTitle(title)}.docx`]);
+}
+
+/** 正在按独立复核意见改稿。 */
+export const inReviewFix = (db: KernelDb, runId: string): boolean =>
+  db.get<{ type: string }>(`SELECT type FROM run_events WHERE run_id = ? AND type IN ('redline.started', 'review.fix_started') ORDER BY event_id DESC LIMIT 1`, [runId])?.type === "review.fix_started";
+
 /** 这次连同前面交过的，一共哪些节。 */
 export function joinedSections(db: KernelDb, runId: string, title: string, part: PartNo, given: PartSection[]): PartSection[] {
   const had = part === "first" ? null : earlier(db, runId, title);
+  // 改稿阶段从第一部分起把全文重交一遍：一单答辩状因此多写了两遍全文，每次带二十来万字的上下文（架构评审第二轮 G2）
+  if (part === "first" && inReviewFix(db, runId)) {
+    const done = composed(db, runId, title);
+    if (done)
+      throw new DomainError(
+        "validation",
+        `《${title}》已经有完整的第 ${done.version} 版（${done.artifact_version_id}），按复核意见修改不用重写全文，这次没有收。用 docx.edit_draft 在这一版上改：换掉几句写 anchor 与 proposed_text，删掉一段 proposed_text 写空串，补一段或一节写 insert_after=true（标题用 style），几处一次交。只有文中表格要增减行、列时才用 docx.render_report 整份重出，那时不分部分、一次交全。`,
+        422,
+        { reason: "resubmitted", artifact_version_id: done.artifact_version_id },
+      );
+  }
+  if (part !== "first" && !had) {
+    const done = composed(db, runId, title);
+    if (done) throw new DomainError("validation", `《${title}》已经合成成一份完整的文书，不用再交：${done.filename} 第 ${done.version} 版（${done.artifact_version_id}）。要改的地方用 docx.edit_draft 在这一版上改；没有要改的就进入下一步。`, 422);
+  }
   if (part !== "first" && !had) throw new DomainError("validation", `前面没有收到《${title}》的节：title 要与第一次完全一致；第一次交的 part 写 first`, 422);
   const all = [...(had?.sections ?? []), ...given];
   if (all.length > MAX_SECTIONS) throw new DomainError("validation", `一份文书最多 ${MAX_SECTIONS} 节：不要重复提交已经交过的节`, 422);

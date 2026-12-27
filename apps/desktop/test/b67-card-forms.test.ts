@@ -11,8 +11,8 @@ import { cardForm, compareSlots, extraPlaceholder, isCalcCard, materialsHint, pr
 const src = (p: string) => readFileSync(fileURLToPath(new URL(`../src/${p}`, import.meta.url)), "utf8");
 const byId = (id: string) => SCENARIO_CARDS.find((c) => c.id === id)!;
 
-test("53 张卡都有形态（第 65 批加了诉讼成本卡）；要写当事人首部的一律是起草形态；比对、整理、审查、研究各有代表卡", () => {
-  assert.equal(SCENARIO_CARDS.length, 53);
+test("每张卡都有形态（第 65 批加了诉讼成本卡，V57 加了披露清单、收到来函、监管来函、合同沿革、新规比对）；要写当事人首部的一律是起草形态；比对、整理、审查、研究各有代表卡", () => {
+  assert.equal(SCENARIO_CARDS.length, 59);
   for (const c of SCENARIO_CARDS) {
     const f = cardForm(c);
     assert.ok(["draft", "review", "compare", "analyze", "organize"].includes(f), c.id);
@@ -100,8 +100,8 @@ test("页脚去向一行：只说发给谁 + 哪些先换成代号（到“等�
   assert.match(s, /mustReview=\{dw\.block_kind === "suspects"\}/, "敏感事项疑似姓名仍须核对");
   assert.match(s, /另有 \$\{suspects\} 处像姓名的文字没换成代号/, "没换成代号的疑似姓名直接写在页脚");
   assert.match(s, /headExtra=\{<HowItWorks/);
-  assert.match(s, /结果都是草稿，需要你复核后使用。/, "草稿须复核的告知仍在（怎么做弹层）");
-  assert.match(s, /<span className="ss-foot-draft">结果是草稿，须你复核后使用<\/span>/, "第二轮：开工按钮旁常驻");
+  assert.match(s, /结果都是草稿，需要你核对后使用。/, "草稿须复核的告知仍在（怎么做弹层）");
+  assert.match(s, /<span className="ss-foot-draft">结果是草稿，须你核对后使用<\/span>/, "第二轮：开工按钮旁常驻");
   assert.match(s, /provisionalSendLine\(matter, consentFirst\(matter\)\)/, "第二轮：估算到之前去向一行也在（第 69 批：首次用 AI 时后接“先记录客户授权”，估算前后同一句）");
   // 弹层的 Esc 不把开始面板一起关掉（第 75 批：收进共用的 useDismiss / lib/dismiss.ts，事项菜单与模型菜单也用它；行为用例见 b75-fixui）
   assert.match(s, /import \{ useDismiss \} from "\.\/useDismiss\.ts";/);
@@ -109,10 +109,9 @@ test("页脚去向一行：只说发给谁 + 哪些先换成代号（到“等�
   assert.match(src("components/Modal.tsx"), /headExtra\?: ReactNode/);
 });
 
-test("首页上传：一个材料面板两种进入——“+”打开面板并直接选择文件（进度与结果在面板里），“@ 材料”选读哪些；面板整块接拖放、标题栏上传、底栏隐私说明", () => {
+test("首页上传：“+”直接选文件附进输入框（V56），材料面板选读哪些；面板整块接拖放、标题栏上传、底栏隐私说明", () => {
   const c = src("components/Composer.tsx");
   assert.doesNotMatch(c, /className="popover add-pop"/, "第四轮：不再有与“@ 材料”重复的“+”小菜单");
-  assert.match(c, /setMenu\("material"\);\s*\/\/[^\n]*\n\s*if \(props\.matterId && props\.importOne\) setTimeout\(\(\) => pickInPop\.current\?\.\(\), 60\);/);
   assert.match(c, /dropZone="root"\s*openRef=\{pickInPop\}/);
   assert.match(c, /<Icon\.upload \/> 选择文件/);
   assert.match(c, /原件只读；发给 AI 前，姓名、证件号等先换成代号/);
@@ -140,7 +139,7 @@ test("登录与注册同一骨架（第 69 批：注册分两步，每步至多�
   assert.doesNotMatch(reg, /activate-lead|auth-check-note|不勾选即自助注册/);
   assert.match(reg, /<div className="auth-links">\s*<span>\s*已有账号？/, "第①步表单下方：已有账号？登录");
   const css = src("styles-auth.css");
-  assert.match(css, /\.auth-page \{[^}]*place-items: start center; padding: max\(40px, calc\(50vh - 330px\)\)/);
+  assert.match(css, /\.auth-page \{[^}]*place-items: start center; padding: max\(40px, calc\(calc\(50 \* var\(--vh\)\) - 330px\)\)/);
   // 第二轮（独立评审 R1-3）：卡片整体同一最小高度、页脚固定在卡底
   // 第三轮：最小高度 520——短状态（登录、注册两步、找回、换账号）同高且不留大块空白；电脑数已满（列表）按内容长高
   assert.match(css, /\.auth-card \{ display: flex; flex-direction: column; min-height: 532px; box-sizing: border-box; width: min\(420px, 100%\);/);

@@ -2,6 +2,7 @@
  * 点数估算（v0 费率表；§4.3 经济性内建：任务开始前显示预计点数）。
  * 平台失败不扣点（§4.3 交互 9）；点数与真实成本分账（W2 G1 完整实现）。
  */
+import { LOCAL_SCENARIOS } from "./artifact-lineage.ts";
 export interface EstimateInput {
   scenario: string;
   material_count: number;
@@ -26,7 +27,7 @@ const TABLE: Record<string, { base: number; per_doc: number; per_page: number; c
 };
 
 /** 不调用 AI 的本机流程（回稿比对、整理案卷、对外脱敏件）：10-23 拍板不计点（原 S1b 10、S2 40、S6 5 点起）。 */
-const LOCAL = new Set(["s1b.draft_compare", "s2.case_file", "s6.redaction"]);
+const LOCAL = LOCAL_SCENARIOS;
 
 export function estimatePoints(input: EstimateInput): Estimate {
   if (LOCAL.has(input.scenario)) {

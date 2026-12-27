@@ -1,8 +1,8 @@
 /** V16 第 41 批界面精修：任务时间线不露引擎英文与本机路径、同类步骤合并计次、修改文书只预选 Word 等（见 research/2026-11-10-V16产品体验精修/04）。 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { buildSteps, isMethodReference, lawyerToolDescription, mergeRepeatSteps, toolLabel } from "../src/lib/timeline.ts";
+import { readFileSync } from "./page-source.ts";
+import { buildSteps, flowOf, isMethodReference, lawyerToolDescription, toolLabel } from "../src/lib/timeline.ts";
 
 const src = (p: string) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
 let id = 0;
@@ -16,7 +16,7 @@ test("V16 A1：检索方法参考资料的英文自述与本机路径不进律�
   assert.ok(isMethodReference("Grep", REAL));
   const steps = buildSteps([ev("agent.tool_started", { tool: "Grep", tool_call_id: "g1", description: REAL }), ev("agent.tool_result", { tool_call_id: "g1" })]);
   assert.equal(steps.length, 1);
-  assert.equal(steps[0]!.title, "查阅方法参考资料");
+  assert.equal(steps[0]!.title, "查阅技能参考资料");
   assert.equal(steps[0]!.level, "detail");
   assert.equal(steps[0]!.detail, undefined);
   for (const s of steps) assert.doesNotMatch(`${s.title}${s.detail ?? ""}${s.meta ?? ""}`, /Searching|\/private|kap-trusted|skills/);
@@ -34,27 +34,18 @@ test("V16 A1：引擎内置工具的自述一律不显示；含路径或英文�
   assert.deepEqual([steps[0]!.title, steps[0]!.level, steps[0]!.detail], ["阅读材料", "lawyer", undefined]);
 });
 
-test("V16 A2：Read 与 materials.read_excerpt 同叫“阅读材料”；连续查条文合成一行并写次数", () => {
-  assert.equal(toolLabel("Read"), toolLabel("mcp__legal__materials_read_excerpt"));
-  const events: any[] = [];
-  for (let i = 0; i < 8; i++) events.push(ev("agent.tool_started", { tool: "mcp__legal__law_get_article", tool_call_id: `a${i}` }), ev("agent.tool_result", { tool_call_id: `a${i}` }));
-  events.push(ev("agent.tool_started", { tool: "Read", tool_call_id: "r" }), ev("agent.tool_result", { tool_call_id: "r" }));
-  events.push(ev("agent.tool_started", { tool: "mcp__legal__materials_read_excerpt", tool_call_id: "m" }), ev("agent.tool_result", { tool_call_id: "m" }));
-  events.push(ev("agent.tool_started", { tool: "mcp__legal__calc_interest", tool_call_id: "c1" }), ev("agent.tool_result", { tool_call_id: "c1" }));
-  events.push(ev("agent.tool_started", { tool: "mcp__legal__calc_interest", tool_call_id: "c2" }), ev("agent.tool_result", { tool_call_id: "c2" }));
-  events.push(ev("agent.tool_started", { tool: "mcp__legal__law_search", tool_call_id: "s1" }), ev("agent.tool_result", { tool_call_id: "s1" }));
-  const titles = mergeRepeatSteps(buildSteps(events)).filter((s) => s.level === "lawyer").map((s) => s.title);
-  assert.deepEqual(titles, ["查看条文原文（8 条）", "阅读材料", "计算利息与违约金（2 次）", "检索法规"]);
-});
-
-test("V16 A2：中间夹着处理细节（查阅方法参考资料）不打断合并", () => {
+test("V16 A2：Read 与 materials.read_excerpt 同叫“阅读材料”；连着查的条文、中间夹的处理细节都在一个活动组里，带上查的是哪一条", () => {
   const events = [
-    ev("agent.tool_started", { tool: "mcp__legal__law_get_article", tool_call_id: "a" }),
-    ev("agent.tool_started", { tool: "Grep", tool_call_id: "g", description: REAL }),
-    ev("agent.tool_started", { tool: "mcp__legal__law_get_article", tool_call_id: "b" }),
+    ev("agent.tool_started", { tool: "Read", tool_call_id: "r", arg: "买卖合同.docx" }),
+    ev("agent.tool_started", { tool: "mcp__legal__materials_read_excerpt", tool_call_id: "m" }),
+    ev("agent.tool_started", { tool: "mcp__legal__law_get_article", tool_call_id: "a", arg: "民法典第五百八十五条" }),
+    ev("agent.tool_started", { tool: "Grep", tool_call_id: "g", description: REAL, arg: "买卖|设备" }),
+    ev("agent.tool_started", { tool: "mcp__legal__law_get_article", tool_call_id: "b", arg: "民法典第五百八十八条" }),
   ];
-  const lawyer = mergeRepeatSteps(buildSteps(events)).filter((s) => s.level === "lawyer");
-  assert.deepEqual(lawyer.map((s) => s.title), ["查看条文原文（2 条）"]);
+  const flow = flowOf(buildSteps(events).filter((s) => s.level === "lawyer"));
+  assert.equal(flow.length, 1);
+  const steps = flow[0]!.kind === "activity" ? flow[0]!.steps : [];
+  assert.deepEqual(steps.map((s) => `${s.title} ${s.tool?.arg ?? ""}`.trim()), ["阅读材料 买卖合同.docx", "阅读材料", "查看条文原文 民法典第五百八十五条", "查看条文原文 民法典第五百八十八条"]);
 });
 
 test("V16 A4：按你的意见修改文书没有 Word 时不预选、说明原因并禁用开始；其它卡预选不变", async () => {
@@ -80,8 +71,8 @@ test("V16 A3：确认卡、提问卡不再粘在中栏（不盖住页眉与任�
   assert.doesNotMatch(css, /\.interactions \{[^}]*position: sticky/);
   const rv = src("pages/RunView.tsx");
   assert.match(rv, /className="interactions" ref=\{cardsRef\}/);
-  assert.match(rv, /cardsRef\.current\?\.scrollIntoView\?\.\(\{ block: "start"/);
-  assert.match(rv, /outlineRef\.current\?\.scrollIntoView/);
+  // V57 第五轮界面评审必改 3：停在题目那里由 useTail 负责，卡片再长高也不会被贴底带走
+  assert.match(rv, /useTail\([\s\S]{0,200}?outlineRef\.current : cardsRef\.current/);
 });
 
 test("V16 A5：开始前确认的用量说明缩成一行、原话进“了解更多”；发送要点每行不超过 26 字；先看计划时“做什么”多半句", async () => {
@@ -104,7 +95,7 @@ test("V16 A5：开始前确认的用量说明缩成一行、原话进“了解�
   ];
   for (const b of bullets) assert.ok([...sendPointShort(b).replace(/ /g, "")].length <= 26, `${sendPointShort(b)}`);
   assert.match(sendPointShort(bullets[4]!), /没认出的姓名也按原文/, "按原文发送的风险句不能缩掉");
-  assert.equal(freeTaskWhat(true), "按你的描述处理（助手会选用合适的方法，开始前先给你看计划）");
+  assert.equal(freeTaskWhat(true), "按你的描述处理（助手会选用合适的技能，开始前先给你看计划）");
   assert.equal(freeTaskWhat(false), "按你的描述处理");
 });
 
@@ -123,17 +114,17 @@ test("V16 V-3：旧的 .btn 类已全部换成 .btn-ghost 并删除；提交动�
 
 test("V16 IA-1：设置分区（第 47 批加“套餐与用量”）；旧地址落到新分区；提示里的“设置 → …”用新名称", async () => {
   const app = src("App.tsx");
-  // 第 72 批：团队空间多一个“团队”页签；第 78 批加“专业数据库”（databases）
-  assert.match(app, /export type SettingsTab = "general" \| "writing" \| "account" \| "team" \| "usage" \| "databases" \| "backup" \| "visibility" \| "admin";/);
   assert.match(app, /if \(a === "device"\) return "backup";/);
-  assert.match(app, /if \(a === "sources" \|\| a === "data"\) return "visibility";/);
+  assert.match(app, /if \(a === "sources" \|\| a === "data"\) return "databases";/);
   assert.match(app, /nav\("\/connections\/backup"\)/);
   const c = src("pages/Connections.tsx");
   // 第 72 批：“账号与团队”改“账号”（团队的事在团队空间自己的“团队”页签）
-  for (const l of ["通用", "文书与写作", "账号", "套餐与用量", "备份与安全", "数据去向"]) assert.match(c, new RegExp(`: "${l}",`), l);
+  // V56：分组目录，每页一个入口；客户授权、帮助与诊断各自成页
+  const { SETTINGS_ENTRIES } = await import("../src/lib/settings-nav.ts");
+  assert.deepEqual(SETTINGS_ENTRIES.map((e) => e.label), ["通用", "账号", "套餐与用量", "文书与写作", "专业数据库", "客户授权", "数据去向", "备份与安全", "帮助与诊断", "团队", "管理"]);
   assert.doesNotMatch(c.slice(0, c.indexOf("function AdminTab(")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, ""), /即将推出/, "设置不列“即将推出”");
   for (const f of ["lib/errors.ts", "components/MembersAdmin.tsx", "lib/offboarding.ts", "App.tsx"]) assert.doesNotMatch(src(f).replace(/\/\/.*$/gm, ""), /本机与安全(?!”）→)/, f);
-  assert.match(src("lib/errors.ts"), /设置 → 备份与安全/);
+  assert.match(src("lib/errors.ts"), /设置 → 帮助与诊断/);
   assert.doesNotMatch(src("components/RecoveryBackup.tsx") + src("pages/Activate.tsx"), /<span>开发形态/);
 });
 
@@ -147,7 +138,8 @@ test("V16 F1～F6：出具法律意见书新卡；劳动者卡改名；催告函
   assert.deepEqual(NEXT_STEPS["legal-opinion"], ["audience-pack"]);
   assert.equal(buildGoal(op, { question: "担保是否有效" }, ""), "请就以下问题出具正式的法律意见书（Word），签署栏留空：担保是否有效。");
   assert.ok(!card("compliance-qa").intents.some((w) => w.join() === "法律意见"));
-  assert.equal(card("labor-apply").title, "劳动者请求梳理与金额测算");
+  assert.equal(card("labor-apply").title, "劳动争议方案（劳动者一方）");
+  assert.equal(card("labor-response").title, "劳动争议方案（用人单位一方）");
   assert.equal(card("demand-inhouse").fields.find((f) => f.key === "letter_type")!.options![0], "先帮我判断该走哪条路径");
   assert.equal(card("demand-lit").gets[1], "依据与发送前核对.xlsx");
   assert.equal(card("corporate-resolutions").gets[0], "决议（草稿）.docx");
@@ -156,7 +148,7 @@ test("V16 F1～F6：出具法律意见书新卡；劳动者卡改名；催告函
     const base = buildGoal(c, { type: "买卖", redline: "不用，先看审查意见" }, "");
     assert.doesNotMatch(base, /建议修订稿/, id);
     assert.ok(!("redline" in skillArgsOf(c, { type: "买卖", redline: "不用，先看审查意见" })));
-    assert.match(buildGoal(c, { type: "买卖", redline: "要：按审查意见直接在原件上写修订" }, ""), /审查意见出完后，按必须修改与建议修改的意见在原件上写一份建议修订稿（修订痕迹）。(?:\n读者是本公司的业务部门与管理层：[^\n]*)?$/);
+    assert.match(buildGoal(c, { type: "买卖", redline: "要：按审查意见直接在原件上写修订" }, ""), /审查意见出完后，按必须改与尽量争的意见在原件上写一份建议修订稿（修订痕迹）。(?:\n读者是本公司的业务部门与管理层：[^\n]*)?$/);
   }
   assert.match(src("lib/timeline.ts"), /only_attachments: "助手只交了附件，没有交出主文书，可以在本任务里追问补出"/);
   assert.match(src("components/Cards.tsx"), /<textarea className="q-other"/, "提问卡“其他”改多行");

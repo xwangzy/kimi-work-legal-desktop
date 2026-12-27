@@ -78,7 +78,7 @@ test("勾了一份：目录里另两份只有文件名、没有编号；按编�
     for (const d of [b, c]) {
       const r = await ag.raw("materials.read_excerpt", { parse_version_id: parseOf(d.document_version_id) });
       assert.equal(r.result?.isError, true, JSON.stringify(r).slice(0, 300));
-      assert.match(JSON.stringify(r), /没有勾选给本次任务，不能读取[\s\S]*请律师在追问时补勾这份材料，或勾选后重新发起任务/);
+      assert.match(JSON.stringify(r), /没有勾选给本次任务，不能读取[\s\S]*带上《/);
       assert.equal(/三分之二|员工持股平台/.test(JSON.stringify(r)), false, "拒绝时不带出材料内容");
     }
     // 修订、比对同样只认勾选的（清理元数据、脱敏两个工具不在助手的工具面里，内核入口同样加了把关）

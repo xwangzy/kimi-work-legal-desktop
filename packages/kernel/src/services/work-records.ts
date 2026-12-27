@@ -9,8 +9,7 @@
  * - 同一对象（subject）的记录按（序号，时刻，编号）排先后；序号 = 本机见过的最大序号 + 1，比上一条有效记录大出 1000 以上的不计入。
  * - held：外部回稿里的批注在导入者确认前只留在本机，不随同步发出（06 §5.3）。
  */
-import { createHash } from "node:crypto";
-import { DomainError } from "@zr-legal/domain";
+import { DomainError, sha256Hex } from "@zr-legal/domain";
 import { canonicalJson, verifyBytes } from "@zr-legal/keys";
 import type { SyncRow } from "@zr-legal/sync";
 import type { KernelDb } from "../db.ts";
@@ -33,6 +32,9 @@ export const REQUEST_SOURCES = ["member", "reviewer", "word_comment", "external"
 export type RequestSource = (typeof REQUEST_SOURCES)[number];
 /** 外部批注的初始状态是“待采纳”（pending_adoption），律师点过才成为 open。 */
 export const REQUEST_STATUSES = ["open", "pending_adoption", "done", "declined"] as const;
+/** 修改之后系统回看的结果：改到了、没看到改、没能回看。 */
+export const REQUEST_RECHECKS = ["done", "open", "unknown"] as const;
+export type RequestRecheck = (typeof REQUEST_RECHECKS)[number];
 export type RequestStatus = (typeof REQUEST_STATUSES)[number];
 
 export const ISSUE_TYPES = ["ours", "opponent", "procedural", "court"] as const;
@@ -50,7 +52,7 @@ const KINDS: Readonly<Record<string, { roles: ReadonlySet<string>; check: Check 
   "request.add": {
     roles: WRITE_ROLES,
     check: (b) =>
-      !str(b.artifact_version_id, 80) ? "artifact" : !str(b.text, 4000) ? "text" : !oneOf(b.source, REQUEST_SOURCES) ? "source" : !strs(b.blocks, 200, 80) ? "blocks" : !optStr(b.raised_by, 80) || !optStr(b.raised_name, 80) || !optStr(b.quote, 500) || !optStr(b.category, 40) || !optStr(b.comment_key, 64) ? "fields" : null,
+      !str(b.artifact_version_id, 80) ? "artifact" : !str(b.text, 4000) ? "text" : !oneOf(b.source, REQUEST_SOURCES) ? "source" : !strs(b.blocks, 200, 80) ? "blocks" : !optStr(b.raised_by, 80) || !optStr(b.raised_name, 80) || !optStr(b.quote, 500) || !optStr(b.category, 40) || !optStr(b.comment_key, 64) || !(b.recheck === undefined || oneOf(b.recheck, REQUEST_RECHECKS)) ? "fields" : null,
   },
   "request.status": { roles: WRITE_ROLES, check: (b) => (!oneOf(b.status, REQUEST_STATUSES) ? "status" : !optStr(b.note, 500) || !optStr(b.artifact_version_id, 80) ? "fields" : null) },
   // 意见落在哪几段（会话里新加的段落合成版本后换键、导入后重新对应）
@@ -102,8 +104,16 @@ const KINDS: Readonly<Record<string, { roles: ReadonlySet<string>; check: Check 
   // ── 正在改（C4）：开始改一条、保存一条；只是提醒，不加锁。subject = 文书的第一版编号
   "edit.presence": { roles: WRITE_ROLES, check: (b) => (!str(b.artifact_version_id, 80) ? "artifact" : typeof b.on === "boolean" ? null : "on") },
   // ── 本案指示、采用的依据
-  "instruction.set": { roles: WRITE_ROLES, check: (b) => (!str(b.text, 1000) ? "text" : typeof b.active !== "boolean" ? "active" : !optStr(b.run_id, 80) || !(b.ai === undefined || typeof b.ai === "boolean") ? "fields" : null) },
+  "instruction.set": { roles: WRITE_ROLES, check: (b) => (!str(b.text, 1000) ? "text" : typeof b.active !== "boolean" ? "active" : !optStr(b.run_id, 80) || !optStr(b.only_run, 80) || !(b.ai === undefined || typeof b.ai === "boolean") ? "fields" : null) },
   "authority.set": { roles: WRITE_ROLES, check: (b) => (!str(b.name, 300) ? "name" : !optStr(b.quote, 4000) || !optStr(b.source, 60) || typeof b.active !== "boolean" || !optStr(b.run_id, 80) || !(b.ai === undefined || typeof b.ai === "boolean") ? "fields" : null) },
+  // 律师把两段原文连起来（V56 补 R-08）：subject = 关系编号
+  "passage_link.set": {
+    roles: WRITE_ROLES,
+    check: (b) => {
+      const end = (e: any): boolean => !!e && str(e.document_version_id, 80) && str(e.quote, 1200, 4);
+      return !oneOf(b.rel, ["changes", "cites", "conflicts", "depends", "except", "supports"]) ? "rel" : !end(b.from) || !end(b.to) ? "ends" : !optStr(b.note, 600) || typeof b.active !== "boolean" ? "fields" : null;
+    },
+  },
   // 事实改过或驳回时，改之前那一条怎么写（06 §5.2“依据已变”要拿它对稿子）：subject = 事实编号
   "fact.changed": { roles: WRITE_ROLES, check: (b) => (str(b.was, 2000) && (b.now === null || str(b.now, 2000)) ? null : "fields") },
   // 任务结束时写回了什么（04 §4.2）：subject = 任务编号；四样皆空 = 写明了“本次没有”
@@ -111,7 +121,7 @@ const KINDS: Readonly<Record<string, { roles: ReadonlySet<string>; check: Check 
   // ── 修改处置：subject = 处置时的基准版本。接受之后文件里看不出这处曾是谁写的，另存一份（04 §3.5“修改的来源分四类并记录”）
   "change.disposed": {
     roles: WRITE_ROLES,
-    check: (b) => (!Array.isArray(b.items) || b.items.length === 0 || b.items.length > 2000 ? "items" : b.items.every((x: any) => str(x?.block, 80) && oneOf(x?.action, ["accept", "reject"]) && oneOf(x?.origin, ["self", "member", "ai", "external"]) && str(x?.author, 200, 0) && str(x?.before, 4000, 0) && str(x?.after, 4000, 0)) ? null : "items"),
+    check: (b) => (!Array.isArray(b.items) || b.items.length === 0 || b.items.length > 2000 ? "items" : b.items.every((x: any) => str(x?.block, 80) && oneOf(x?.action, ["accept", "reject"]) && oneOf(x?.origin, ["self", "member", "ai", "external"]) && str(x?.author, 200, 0) && str(x?.before, 4000, 0) && str(x?.after, 4000, 0) && (x?.edited === undefined || str(x.edited, 4000, 0))) ? null : "items"),
   },
   // 团队里“按人全部接受”等批量动作也逐条进 items；AI 建议的去留：
   "suggestion.add": { roles: WRITE_ROLES, check: (b) => (!optStr(b.request_id, 80) || !str(b.artifact_version_id, 80) || !str(b.block, 80) || !str(b.op, 20) || !optStr(b.text, 8000) || !optStr(b.reason, 1000) || !str(b.base_hash, 64) ? "fields" : null) },
@@ -127,12 +137,16 @@ const KINDS: Readonly<Record<string, { roles: ReadonlySet<string>; check: Check 
   // 提交一版：subject = 条目编号；同一条目再次提交就是新版本
   "library.submit": {
     roles: WRITE_ROLES,
-    check: (b) => (!oneOf(b.type, ["point", "method"]) ? "type" : typeof b.content !== "object" || b.content === null || JSON.stringify(b.content).length > 64_000 ? "content" : typeof b.scope !== "object" || b.scope === null ? "scope" : !optStr(b.note, 500) || !optStr(b.base_version, 80) || !optStr(b.source, 80) ? "fields" : null),
+    check: (b) => (!oneOf(b.type, ["point", "method", "note"]) ? "type" : typeof b.content !== "object" || b.content === null || JSON.stringify(b.content).length > 64_000 ? "content" : typeof b.scope !== "object" || b.scope === null ? "scope" : !optStr(b.note, 500) || !optStr(b.base_version, 80) || !optStr(b.source, 80) ? "fields" : null),
   },
   // 批准、退回、停用、设为必须：只有知识库负责人与批准人
   "library.decide": { roles: SIGN_ROLES, check: (b) => (!oneOf(b.action, ["approve", "reject", "retire"]) ? "action" : !str(b.submission, 80) ? "submission" : typeof b.must !== "boolean" ? "must" : optStr(b.note, 500) ? null : "note") },
+  // 来源事项后来不能往外带了（客户改成不上云、不用 AI……），提交人的电脑写；同事的电脑查不到来源，靠它停用。恢复了再写一条 stopped:false
+  "library.source": { roles: WRITE_ROLES, check: (b) => (!str(b.submission, 80) ? "submission" : typeof b.stopped !== "boolean" ? "stopped" : null) },
+  // 条目在这位成员手里的结果（V57）：subject = 条目编号；只有次数，不写哪个事项、哪份稿子
+  "library.effect": { roles: WRITE_ROLES, check: (b) => (!str(b.submission, 80) ? "submission" : ["used", "held", "again", "wrong"].every((k) => Number.isSafeInteger(b[k]) && b[k] >= 0 && b[k] <= 9999) ? null : "counts") },
   // ── 分析台（V55 恢复范围第 2 项）：案件类型与开关、材料要点、证据、要件、事实状态、风险评估
-  "case.set": { roles: WRITE_ROLES, check: (b) => (!optStr(b.case_type, 20) ? "case_type" : b.read_ahead === null || typeof b.read_ahead === "boolean" ? null : "read_ahead") },
+  "case.set": { roles: WRITE_ROLES, check: (b) => (!optStr(b.case_type, 20) ? "case_type" : b.cleared !== undefined && typeof b.cleared !== "boolean" ? "cleared" : b.read_ahead === null || typeof b.read_ahead === "boolean" ? null : "read_ahead") },
   "digest.set": {
     roles: WRITE_ROLES,
     check: (b) =>
@@ -146,7 +160,7 @@ const KINDS: Readonly<Record<string, { roles: ReadonlySet<string>; check: Check 
   "element.set": {
     roles: WRITE_ROLES,
     check: (b) =>
-      !str(b.issue_id, 80) || !str(b.text, 500) || !Number.isSafeInteger(b.order) ? "text" : !oneOf(b.burden, ["us", "them", "unset"]) || !oneOf(b.state, ["in_hand", "contested", "weak", "none", "exempt"]) ? "state" : !strs(b.evidence, 40, 80) ? "evidence" : !optStr(b.burden_note, 300) || !optStr(b.basis, 300) || !optStr(b.usual, 300) || !optStr(b.gap, 500) || typeof b.ai !== "boolean" ? "fields" : b.state === "exempt" && !str(b.gap, 500) ? "gap" : null,
+      !str(b.issue_id, 80) || !str(b.text, 500) || !Number.isSafeInteger(b.order) ? "text" : !oneOf(b.burden, ["us", "them", "unset"]) || !oneOf(b.state, ["in_hand", "contested", "weak", "none", "exempt"]) ? "state" : !strs(b.evidence, 40, 80) || !(b.counter === undefined || strs(b.counter, 40, 80)) || !(b.facts === undefined || strs(b.facts, 40, 80)) ? "evidence" : !(b.cites === undefined || (Array.isArray(b.cites) && b.cites.length <= 40 && b.cites.every((c: any) => str(c?.document_version_id, 80) && typeof c?.against === "boolean" && optStr(c?.quote, 300) && optStr(c?.at, 40)))) || !(b.rebut === undefined || optStr(b.rebut, 500)) ? "cites" : !optStr(b.burden_note, 300) || !optStr(b.basis, 300) || !optStr(b.usual, 300) || !optStr(b.gap, 500) || typeof b.ai !== "boolean" ? "fields" : b.state === "exempt" && !str(b.gap, 500) ? "gap" : null,
   },
   "element.remove": { roles: WRITE_ROLES, check: (b) => (optStr(b.reason, 500) ? null : "reason") },
   "fact.attr": { roles: WRITE_ROLES, check: (b) => (!oneOf(b.stance, ["admitted", "denied", "silent", "theirs", "pending", "exempt"]) ? "stance" : !optStr(b.why, 300) || !(b.ours === null || oneOf(b.ours, ["accept", "dispute"])) || typeof b.client !== "boolean" || !strs(b.issues, 20, 80) || typeof b.ai !== "boolean" ? "fields" : null) },
@@ -193,7 +207,6 @@ export interface WorkRecord<B = any> {
   body: B;
 }
 
-const sha256Hex = (s: string): string => createHash("sha256").update(s).digest("hex");
 const sigBytes = (id: string): Uint8Array => new TextEncoder().encode(`${WORK_RECORD_V}\n${id}`);
 
 interface Row {

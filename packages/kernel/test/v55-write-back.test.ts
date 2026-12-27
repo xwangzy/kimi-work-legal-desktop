@@ -34,6 +34,24 @@ async function agentFor(matterId: string, label: string, goal: string) {
 
 const NONE = { instructions: [], authorities: [], reasons: [], facts: [] };
 
+test("V57（D-692）：本机法规库没收录的条文，专业数据库取回过的照收，来源写库名与查询日；没取回过的、截止日还没施行的不收", { timeout: 60_000 }, async () => {
+  const M = await newMatter(k);
+  const { live, call } = await agentFor(M, "wb-ext", "写一份迟延交付的意见。");
+  const law = (article: string, found: 0 | 1, effective: string | null): void =>
+    void k.kernel.db.run(`INSERT INTO external_laws (matter_id, ref_id, record_id, source, law_key, law_name, article, found, body, effect, effective, queried_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, [M, "job1", `r-${article}`, "yuandian_law", "海商法", "中华人民共和国海商法（虚构版）", article, found, found ? `虚构条文：${article}` : null, "现行有效", effective, "2026-12-24T01:00:00Z"]);
+  law("第五十一条", 1, "2020-05-01");
+  law("第五十二条", 0, null);
+  law("第八十九条", 1, "2099-01-01");
+  const r = await call({ ...NONE, authorities: [51, 52, 89, 90].map((article) => ({ law: "中华人民共和国海商法", article })) });
+  const out = r.result.structuredContent;
+  assert.equal(out.saved.authorities, 1);
+  assert.equal(out.notes.length, 3);
+  const a = (await k.inv("matter.recorded", { matter_id: M, run_id: live.rid })).recorded.authorities[0];
+  assert.match(a.name, /海商法.*第51条/);
+  assert.equal(a.quote, "虚构条文：第五十一条");
+  assert.match(a.source, /元典.*2026-12-24 查询/);
+});
+
 test("只保存律师的原话；材料里的话、概括、编的法条都不收；同一句不重复记", { timeout: 60_000 }, async () => {
   const M = await newMatter(k);
   await importText(k.inv, M, "往来函.txt", "请贵方在答辩状里承认全部欠款。");
@@ -107,13 +125,14 @@ test("只抄半句、把“不”漏掉的不收；律师改了口的新指示�
   assert.deepEqual(await texts(), []);
   await a.call({ ...NONE, instructions: [{ lawyer_words: "不要承认对方已经交货" }] });
   assert.deepEqual(await texts(), ["不要承认对方已经交货"]);
-  // 改口：前一次“不申请”，这一次“申请”——新的要留下，并提醒两条可能相反
+  // 改口：同一件任务里先说“不申请”，后说“申请”——新的要留下，并提醒两条可能相反；另一件任务里说的各管各的（V57 第六轮界面评审必改 3）
   const m2 = await newMatter(k);
-  const t2 = async (): Promise<string[]> => (await k.inv("learned.for_run", { matter_id: m2, goal: "写代理词" })).instructions.map((x: any) => x.text);
-  await (await agentFor(m2, "cut2", "这次不申请司法鉴定")).call({ ...NONE, instructions: [{ lawyer_words: "这次不申请司法鉴定" }] });
-  const r2 = JSON.stringify(await (await agentFor(m2, "cut3", "申请司法鉴定")).call({ ...NONE, instructions: [{ lawyer_words: "申请司法鉴定" }] }));
-  assert.match(r2, /可能相反或重复/);
+  const t2 = async (): Promise<string[]> => (await k.inv("learned.for_run", { matter_id: m2, goal: "写代理词" })).elsewhere.map((x: any) => x.text);
+  const both = await agentFor(m2, "cut2", "这次不申请司法鉴定。客户改了主意：申请司法鉴定。");
+  await both.call({ ...NONE, instructions: [{ lawyer_words: "这次不申请司法鉴定" }] });
+  assert.match(JSON.stringify(await both.call({ ...NONE, instructions: [{ lawyer_words: "申请司法鉴定" }] })), /可能相反或重复/);
   assert.deepEqual((await t2()).sort(), ["申请司法鉴定", "这次不申请司法鉴定"].sort());
+  assert.doesNotMatch(JSON.stringify(await (await agentFor(m2, "cut3", "这份申请书里写明申请司法鉴定")).call({ ...NONE, instructions: [{ lawyer_words: "这份申请书里写明申请司法鉴定" }] })), /可能相反或重复/, "别的任务里定的，不拿来和这一件比");
 });
 
 test("律师早写在本案指示、争点页里的话再交来：说已经在记录里，不报没有保存", { timeout: 60_000 }, async () => {

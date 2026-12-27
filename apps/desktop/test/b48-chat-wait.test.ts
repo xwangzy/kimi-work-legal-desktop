@@ -1,10 +1,12 @@
 // 第 48 批：问答等待体验。推理型模型“深度思考”时先静默 1～3 分钟才出字：默认快速回答；深度思考时把阶段、已用时间、还在动说清楚。
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { chatWaitView, deepToggleTitle, fmtChars, fmtElapsed } from "../src/lib/chat-wait.ts";
 
+const { forUi } = createRequire(import.meta.url)("../electron/kernel-events.cjs") as { forUi: (m: unknown) => unknown };
 const src = (p: string) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), "utf8");
 
 test("fmtElapsed / fmtChars", () => {
@@ -65,25 +67,21 @@ test("开关提示文字：写明两种模式与耗时", () => {
   assert.equal(chatWaitView({ deep: false, phase: "waiting", elapsedMs: 500, thoughtChars: 0 }).title, "正在回答…");
 });
 
-test("界面接线：Chat 页订阅 chat.progress、发送带 deep、开关记在本机；主进程与开发桥只转发阶段与字数", () => {
+test("界面接线：Chat 页订阅 chat.progress、发送带 deep、开关记在本机；主进程与开发桥转发阶段、字数与思考的文字", () => {
   const chat = src("../src/pages/Chat.tsx");
   assert.match(chat, /m\?\.type === "chat\.progress"/);
-  assert.match(chat, /chatSendWithModel\([\s\S]{0,300}\bdeep \}\)/, "发送时带上 deep");
+  assert.match(chat, /chatSendWithModel\([\s\S]{0,300}\bdeep,/, "发送时带上 deep");
   assert.match(chat, /<ChatWait pending=\{pending\} now=\{now\} \/>/);
-  assert.match(chat, /aria-pressed=\{deep\}/);
+  assert.match(chat, /effort=\{deep \? "on" : "off"\}/);
   assert.match(chat, /kwl\.chat\.deep/);
+  assert.match(chat, /<Thinking text=\{pending\.thought\} streaming=/, "正在想的文字逐字显示");
+  assert.match(chat, /m\.thinking && <Thinking text=\{m\.thinking\.text\}/, "答完后思考过程收成一行，可以点开");
   // 等回答时不再只是一行静态“正在回答…”
   assert.doesNotMatch(chat, /<div className="msg-pending muted">正在回答…<\/div>/);
-  for (const f of ["../electron/main.cjs", "../dev/bridge.ts"]) {
-    const s = src(f);
-    const i = s.indexOf('"chat.progress"');
-    assert.ok(i > 0, `${f} 转发 chat.progress`);
-    const near = s.slice(i, i + 900);
-    assert.match(near, /thinking/);
-    assert.match(near, /writing/);
-    assert.match(near, /thought_chars/);
-    assert.doesNotMatch(near, /\.text\b/, "不转发任何文字内容");
-  }
+  // V56 D-540：思考的文字也转发，界面在回答上方显示；这一类消息里不带回答正文
+  const m = { type: "chat.progress", stream_id: "s1", phase: "thinking", thought_chars: 12, thought: "先看条款", conversation_id: "conv_1" };
+  assert.deepEqual(forUi({ ...m, text: "正文" }), m);
+  assert.equal(forUi({ ...m, phase: "leak" }), null);
   // 第 51 批：等回答的动画点换成统一的 Kimi 蓝点（styles-motion.css），系统要求减少动效时同样静止
   const css = src("../src/styles-motion.css");
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)[^}]*\.kwl-pulse/s, "系统要求减少动效时动画静止");

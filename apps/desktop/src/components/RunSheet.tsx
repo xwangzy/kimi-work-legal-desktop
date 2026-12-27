@@ -9,6 +9,9 @@ import type { LengthTarget, ViewingRef } from "../api-matter-ask.ts";
 import { LengthPick } from "./LengthPick.tsx";
 import { NO_CHOICE, type LearnedChoice } from "../lib/learned-page.ts";
 import { NeedsLine } from "./NeedsLine.tsx";
+import { knowledgeArg, NO_KNOWLEDGE } from "../lib/kb-page.ts";
+import type { KnowledgeChoice } from "../api-kb.ts";
+import { KbForRun } from "./KbForRun.tsx";
 import { LearnedForRun } from "./LearnedForRun.tsx";
 import { useEffect, useState } from "react";
 import { api, type Matter } from "../api.ts";
@@ -25,8 +28,8 @@ import type { AiAuthorization, MatterBasis, SendSummaryView } from "../api.ts";
 import { AI_NOTICE_DECLINED, ensureAiNotice } from "../lib/ai-notice.ts";
 import { BusyLabel } from "./Loading.tsx";
 import { SendSummary } from "./SendSummary.tsx";
-import { SendPoints } from "./SendPoints.tsx";
-import { notifyDataChanged } from "../lib/events.ts";
+import { markSendSeen, sendSeen, SendPoints } from "./SendPoints.tsx";
+import { COMPOSER_DONE, notifyDataChanged } from "../lib/events.ts";
 import { afterConsentNotice, busyRunOfError, startHintOf, type StartHint } from "../lib/start-block.ts";
 import { StartHintBanner } from "./StartHint.tsx";
 import { authzScopeReady, localOnlyBlocked, reconfirmReason, teamFaultText } from "../lib/team-matters.ts";
@@ -55,10 +58,15 @@ export interface PendingStart {
   /** V55 恢复第 3、9 项：说话时正在看的那一项、接着哪一次说、目标篇幅；stay = 发起后留在这一页（交回任务编号）。 */
   viewing?: ViewingRef | null;
   followOf?: string;
+  replyOf?: string;
   length?: LengthTarget | null;
+  /** V57 D-746：律师勾的以前的知识 */
+  knowledge?: KnowledgeChoice;
   stay?: (runId: string) => void;
   /** 第 66 批：首页选择器选的模型（api.modelsList("task") 的 ModelOption.id）；不给 = 内核按律师记住的或缺省。 */
   model?: string;
+  /** 说明里提到别的事项的当事人，律师已经在确认行上点了“就在这个事项里开始”：不再弹一次 */
+  otherOk?: boolean;
   estimate: {
     estimate_id: string;
     points: number;
@@ -74,15 +82,18 @@ export async function launchRun(p: PendingStart): Promise<string> {
   if (!(await ensureAiNotice(api.aiNotice, api.ackAiNotice))) throw new Error(AI_NOTICE_DECLINED);
   const agent = p.value.scenario === "a1.agent_task";
   const run = await api.startRun(p.matter.matter_id, {
+    ...(p.otherOk ? { other_matter_ok: true } : {}),
     estimate_id: p.estimate.estimate_id,
     idempotency_key: `${p.matter.matter_id}-${p.value.scenario}-${Date.now()}`,
     ...(p.value.goal.trim() ? { goal: p.value.goal.trim() } : {}),
+    ...(p.value.cardText ? { goal_card: p.value.cardText } : {}),
     // 任务名（第 26 批）：场景卡名等固定文字，列表与执行页标题用它；律师自己描述的任务不传，标题用描述
     ...(p.label ? { title: p.label } : {}),
     ...(agent && p.viewing ? { viewing: p.viewing } : {}),
+    ...(agent && p.replyOf ? { reply_of: p.replyOf } : {}),
     ...(agent && p.length ? { length_target: p.length } : {}),
     // 接着说：沿用原会话与上一轮的做法、模型
-    ...(agent && p.followOf ? { followup_of: p.followOf, plan_first: false } : {}),
+    ...(agent && p.followOf ? { followup_of: p.followOf, plan_first: false, ...(p.value.choice.mode === "chat" ? { mode: "chat" as const } : {}) } : {}),
     ...(agent && !p.followOf ? { mode: p.value.choice.mode, plan_first: p.value.choice.mode === "chat" ? false : p.value.choice.planFirst, preauthorizations: p.value.choice.mode === "auto" ? p.value.choice.preauth : [] } : {}),
     ...(agent && p.skill ? { skill: p.skill } : {}),
     ...(agent && p.skill && p.skillArgs && Object.keys(p.skillArgs).length > 0 ? { skill_args: p.skillArgs } : {}),
@@ -92,8 +103,10 @@ export async function launchRun(p: PendingStart): Promise<string> {
     ...(agent && p.fast ? { pace: "fast" as const } : {}),
     ...(agent && p.learned && p.learned.use.length + p.learned.skip.length > 0 ? { learned: p.learned } : {}),
     ...(agent && p.methodId ? { method_id: p.methodId } : {}),
+    ...(agent ? knowledgeArg(p.knowledge) : {}),
   });
   notifyDataChanged();
+  if (!p.stay) window.dispatchEvent(new Event(COMPOSER_DONE));
   if (p.stay) p.stay(run.run_id);
   else nav(`/run/${run.run_id}/${p.matter.matter_id}`);
   return run.run_id;
@@ -113,7 +126,7 @@ export async function prepareStart(matter: Matter, value: ComposerValue, o: { sk
   return { matter, value, estimate: estimate as PendingStart["estimate"], ...(o.skill ? { skill: o.skill } : {}), ...(o.label ? { label: o.label } : {}), ...(o.skillArgs ? { skillArgs: o.skillArgs } : {}), ...(o.reviewRules !== undefined ? { reviewRules: o.reviewRules } : {}), ...(o.primaryOutput ? { primaryOutput: o.primaryOutput } : {}), ...(o.docNames ? { docNames: o.docNames } : {}), ...(o.model ? { model: o.model } : {}), ...(o.fast ? { fast: true } : {}), ...(o.learned ? { learned: o.learned } : {}), ...(o.methodId ? { methodId: o.methodId } : {}), ...startExtras(o) };
 }
 
-export function RunSheet({ pending, onClose }: { pending: PendingStart; onClose: () => void }) {
+export function RunSheet({ pending, onClose, names }: { pending: PendingStart; onClose: () => void; /** 从“去核对”进来的 */ names?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   /** 发起时被拒（并发发起，409 带进行中任务编号；复核 B4-B13）：错误提示旁给出入口。 */
@@ -245,6 +258,7 @@ export function RunSheet({ pending, onClose }: { pending: PendingStart; onClose:
   };
   const doStart = async (p: PendingStart) => {
     await launchRun(p);
+    markSendSeen(p.matter.matter_id, p.estimate.data_where);
     onClose();
   };
   return (
@@ -302,14 +316,15 @@ export function RunSheet({ pending, onClose }: { pending: PendingStart; onClose:
       </dl>
       {agent && <LengthPick value={cur.length ?? null} keep={!!cur.followOf} onChange={(length) => setCur((c) => ({ ...c, length }))} />}
       {agent && <NeedsLine matterId={matter.matter_id} skill={cur.skill} />}
-      {agent && <LearnedForRun matterId={matter.matter_id} skill={cur.skill ?? null} output={cur.primaryOutput ?? null} goal={value.goal} value={cur.learned ?? NO_CHOICE} onChange={(learned) => setCur((c) => ({ ...c, learned }))} />}
+      {agent && <LearnedForRun matterId={matter.matter_id} docs={value.documentIds} skill={cur.skill ?? null} output={cur.primaryOutput ?? null} goal={value.goal} value={cur.learned ?? NO_CHOICE} onChange={(learned) => setCur((c) => ({ ...c, learned }))} />}
+      {agent && <KbForRun matterId={matter.matter_id} skill={cur.skill ?? null} goal={value.goal} value={cur.knowledge ?? NO_KNOWLEDGE} onChange={(knowledge) => setCur((c) => ({ ...c, knowledge }))} />}
       {/* 发送说明（v9.4 认知减负）：默认只列三四句要点，完整口径收进“完整说明”；与开始面板共用（第 27 批，评审 U3-01） */}
       {/* 授权待记录时，这一块只剩一句“不会发送：四项依据待确认”，与下面的记录表单重复（第 51 批走查）：先只显示记录表单，
           表单里“授权要覆盖 / 系统另外做到”已说明发什么、发给谁；记录后重新估价时这一块照常出现 */}
       {!consentBlocked && (
-        <SendPoints dataWhere={estimate.data_where}>
+        <SendPoints dataWhere={estimate.data_where} seen={!suspectsBlocked && sendSeen(matter.matter_id, estimate.data_where)}>
           {estimate.data_where?.send_summary && (
-            <SendSummary matterId={matter.matter_id} summary={estimate.data_where.send_summary} documentIds={value.documentIds} goal={value.goal} mustReview={suspectsBlocked} onReviewed={() => void reestimate()} />
+            <SendSummary matterId={matter.matter_id} summary={estimate.data_where.send_summary} documentIds={value.documentIds} goal={value.goal} mustReview={suspectsBlocked} open={!!names} onReviewed={() => void reestimate()} />
           )}
         </SendPoints>
       )}
@@ -445,7 +460,8 @@ export function RunSheet({ pending, onClose }: { pending: PendingStart; onClose:
             </BusyLabel>
           </button>
         ) : (
-          <button className="btn-primary" disabled={busy} aria-busy={busy} onClick={() => void start()}>
+          // 打开就落在“开始”上：看一眼、回车就走；要改篇幅再 Tab（V56 第六轮界面评审）
+          <button className="btn-primary" autoFocus disabled={busy} aria-busy={busy} onClick={() => void start()}>
             <BusyLabel busy={busy} busyText="正在开始…">
               开始
             </BusyLabel>

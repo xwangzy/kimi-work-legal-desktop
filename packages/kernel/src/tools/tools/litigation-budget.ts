@@ -21,6 +21,7 @@ import { DomainError } from "@zr-legal/domain";
 import type { SheetSpec } from "@zr-legal/docx-engine";
 import type { InvokeCtx } from "../registry.ts";
 import { calcCourtFee, roundHalfUpCents } from "./court-fee.ts";
+import { NO_FILE_NOTE, sheetTitle } from "./ledger-table.ts";
 import { finishTable } from "./review.ts";
 
 export type BudgetSide = "plaintiff" | "defendant";
@@ -458,7 +459,8 @@ export function calcLitigationBudgetTool(ctx: InvokeCtx, p: LitigationBudgetPara
       "文书与答复里用到的金额逐字照抄这里的数，不要自己再加减；情景是“如果法院支持这些”的并列测算，不是胜诉概率：写成“如全部支持……如只支持本金……”，不写“大概率”“期望值”。" +
       "回收比例、律师费、担保费是律师给的假设或报价，原样写明来源；warnings 里缺的数（律师费、担保费、仲裁费）在答复里请律师补上后重算。",
   };
-  const title = typeof title0 === "string" ? title0.trim() : "";
+  const title = sheetTitle(ctx, title0);
+  if (!title && title0) out.no_file = NO_FILE_NOTE;
   if (title) {
     out.workbook = finishTable(ctx, title, litigationBudgetWorkbook(params, r), "calc.litigation_budget", { computed: true });
     out.workbook_note = "测算表已生成并登记为本任务成果：情景测算、请求与支持比例、费用明细、和解持平点（有拟比较的和解金额时另有方案比较）、口径与假设各表的数字由系统写入，主表派生列带公式。要改数就改参数、用同一个 title 重新调用本工具；不要另用 xlsx.render_table 重抄这些数。这是给律师与客户决策用的内部测算，不作为起诉状或申请书的附件。";

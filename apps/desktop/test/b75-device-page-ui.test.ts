@@ -8,7 +8,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
 import { otherSessions, type AccountDevice, type AccountSession } from "../src/lib/account.ts";
 
@@ -57,7 +57,7 @@ test("样式：账号页身份类小标签与 .pill-gray 同一组令牌；不�
   const css = src("styles-settings.css");
   const rule = css.match(/\.ws-section \.ws-kind, \.ws-section \.ws-role \{[^}]*\}/)?.[0] ?? "";
   assert.ok(rule, "有统一规则");
-  for (const t of ["--border-subtle", "--bg-surface", "--status-neutral-text", "--fs-xs", "--r-xs"]) assert.match(rule, new RegExp(`var\\(${t}\\)`));
+  for (const t of ["--border-subtle", "--bg-surface", "--status-neutral-text", "--fs-xs", "--r-full"]) assert.match(rule, new RegExp(`var\\(${t}\\)`));
   assert.doesNotMatch(rule, /#[0-9a-f]{3,8}\b|rgb\(|hsl\(/i);
   const pill = src("styles.css").match(/\.pill-gray \{[^}]*\}/)?.[0] ?? "";
   for (const t of ["--status-neutral-text", "--bg-surface", "--border-subtle"]) assert.match(pill, new RegExp(`var\\(${t}\\)`), `.pill-gray 也用 ${t}`);

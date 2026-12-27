@@ -11,18 +11,31 @@
  *
  * 只给线索，不替律师下结论：各项都写明“材料支持才写”。纯函数；宁可漏报不误报。
  */
-import { checkInternalExhibits, checkLawyerBans, readBans } from "./lawyer-ban-check.ts";
+import type { Lawdb } from "@zr-legal/lawdb";
+import { checkInsiderFacts } from "./insider-facts-check.ts";
+import { checkInsideSource, checkToLawyer } from "./inside-talk.ts";
+import { checkInternalExhibits, checkLawyerBans } from "./lawyer-ban-check.ts";
+import { readBans } from "./lawyer-orders.ts";
 import type { AmountDoc } from "./amount-check.ts";
 import type { CrossIssue } from "./cross-deliverable-check.ts";
 import type { KernelDb } from "../db.ts";
 import type { BlobStore } from "../blobs.ts";
+import type { MatterTokenStore } from "../egress/matter-tokens.ts";
+import { heldBack, matterTexts, pickedIds } from "./run-materials.ts";
+import { confirmedWords } from "./outline-basis-check.ts";
 import { latestAmountDocs } from "../executor/amount-reconcile.ts";
 import { checkReviewOpinion } from "./review-opinion-check.ts";
-import { checkOwnRecord } from "./own-record-check.ts";
+import { checkOwnRecord, LETTER } from "./own-record-check.ts";
 import { checkAfterItself, checkFilingForm, checkInternalCited, checkOwnWords, checkJurisdictionSide } from "./filing-form-check.ts";
 import { checkAnswerGaps } from "./answer-gap-check.ts";
+import { checkPleadingGaps } from "./pleading-gap-check.ts";
 import { checkUnseenClaims } from "./unseen-claim-check.ts";
+import { checkDisclosure } from "./disclosure-check.ts";
+import { checkLetters } from "./letter-check.ts";
+import { checkContractHistory } from "./contract-history-check.ts";
+import { checkPolicyDiff } from "./policy-diff-check.ts";
 import { CHECKLIST, typedMaterial, typedName } from "./doc-type.ts";
+import { isToCounterparty } from "./outbound.ts";
 
 const GROUP = /^证据\s*(?:[一二三四五六七八九十]{1,3}|\d{1,3})(?=[\s《（(：:、.．]|[^\d一二三四五六七八九十])/;
 const QUALITY = /减价|减少价款|质量不符|质量问题|不符合(?:合同)?约定|质量标准/;
@@ -489,7 +502,7 @@ export function checkLaborAnswer(docs: readonly AmountDoc[], theirClaims: readon
     }
     // 主张“没有批准、构成旷工”，却没写请假要经谁批的依据
     const unapproved = hit(/(?:未获|未经|没有获得|没有批准|未批准|不同意)[^。；]{0,30}(?:批准|审批|休假|申请|出勤)/);
-    if (unapproved && ABSENT.test(all) && !ps.some((p) => p.text.split(/(?<=[。；])/).some((t) => /(?:请假|休假)/.test(t) && /审批|批准|同意|流程|程序/.test(t) && /第\s*[\d.一二三四五六七八九十百]+\s*条/.test(t) && /手册|制度|办法|规定|合同/.test(t) && !/职工带薪年休假|劳动合同法|劳动法》/.test(t))))
+    if (unapproved && /休假|年假|病假|事假|请假/.test(unapproved.text) && ABSENT.test(all) && !ps.some((p) => p.text.split(/(?<=[。；])/).some((t) => /(?:请假|休假)/.test(t) && /审批|批准|同意|流程|程序/.test(t) && /第\s*[\d.一二三四五六七八九十百]+\s*条/.test(t) && /手册|制度|办法|规定|合同/.test(t) && !/职工带薪年休假|劳动合同法|劳动法》/.test(t))))
       push(
         "labor-leave-rule",
         unapproved,
@@ -788,53 +801,29 @@ export function admittedTexts(db: KernelDb, matterId: string): string[] {
 /** 律师写的范围与理由里，“不就……作认可”“不认可……”“即使……”说的是没认的那一半：留着比，正文真认了这件事反而会放行。 */
 export const admitPart = (t: string): string => t.split(/[；。，\n]|但/).filter((x) => !/不就|不对|不认可|不承认|不作|不予|未认可|^\s*(?:即使|即便|也不)/.test(x)).join("\n");
 
-export function runCrossExamIssues(deps: { db: KernelDb; blobs: BlobStore }, runId: string, matterId: string): CrossIssue[] {
+export function runCrossExamIssues(deps: { db: KernelDb; blobs: BlobStore; tokens?: MatterTokenStore | null | undefined; lawdb?: Lawdb | null | undefined }, runId: string, matterId: string): CrossIssue[] {
   const docs = latestAmountDocs(deps, runId, matterId);
+  if (docs.length === 0) return [];
   const theirs = deps.db.all<{ p: string }>(`SELECT payload AS p FROM work_records WHERE matter_id = ? AND kind = 'issue.set'`, [matterId]).flatMap((r) => {
     const b = (JSON.parse(r.p) as { body: { type?: string; text?: string } }).body;
     return b.type === "opponent" && b.text ? [b.text] : [];
   });
+  // 只读这次勾选的（一份都没勾 = 全部）：下面的核对会把材料原句写进意见，意见要交给 AI（D-655）
+  const picked = pickedIds(deps.db, runId);
+  const held = heldBack(deps.db, deps.tokens, matterId, runId);
+  const all = matterTexts(deps.db, matterId).filter((m) => !held.has(m.id));
+  const texts = picked ? all.filter((m) => picked.has(m.id)) : all;
   // 对方的证据清单与摘录：只在出了质证意见、答辩状、代理词时才读
-  const theirEvidence = docs.some((d) => /质证意见/.test(typedName(d)) || PLEADING.test(typedName(d)))
-    ? theirsOnly(deps.db
-        .all<{ filename: string; content: string }>(
-          `SELECT d.filename, pt.content FROM document_versions d JOIN parse_versions pv ON pv.document_version_id = d.document_version_id JOIN parse_texts pt ON pt.parse_version_id = pv.parse_version_id
-            WHERE d.matter_id = ? AND d.quarantined_at IS NULL AND d.filename LIKE '%证据%'
-              AND pv.created_at = (SELECT MAX(x.created_at) FROM parse_versions x WHERE x.document_version_id = d.document_version_id)`,
-          [matterId],
-        ), docs)
-        .map((r) => r.content)
-    : [];
-  const notices = docs.some((d) => /仲裁答辩/.test(typedName(d)))
-    ? deps.db
-        .all<{ content: string }>(
-          `SELECT pt.content FROM document_versions d JOIN parse_versions pv ON pv.document_version_id = d.document_version_id JOIN parse_texts pt ON pt.parse_version_id = pv.parse_version_id
-            WHERE d.matter_id = ? AND d.quarantined_at IS NULL AND d.filename LIKE '%解除%' AND d.filename LIKE '%通知%'
-              AND pv.created_at = (SELECT MAX(x.created_at) FROM parse_versions x WHERE x.document_version_id = d.document_version_id)`,
-          [matterId],
-        )
-        .map((r) => r.content)
-    : [];
-  const read = docs.some((d) => /质证意见|代理词|起诉状|仲裁申请书|审查意见|答辩|上诉状/.test(typedName(d)))
-    ? deps.db.all<{ id: string; filename: string; content: string }>(
-        `SELECT d.document_version_id AS id, d.filename, pt.content FROM document_versions d JOIN parse_versions pv ON pv.document_version_id = d.document_version_id JOIN parse_texts pt ON pt.parse_version_id = pv.parse_version_id
-          WHERE d.matter_id = ? AND d.quarantined_at IS NULL AND pv.created_at = (SELECT MAX(x.created_at) FROM parse_versions x WHERE x.document_version_id = d.document_version_id)`,
-        [matterId],
-      ).map(typedMaterial)
-    : [];
-  const repealing = deps.db.all<{ filename: string; content: string }>(
-    `SELECT d.filename, pt.content FROM document_versions d JOIN parse_versions pv ON pv.document_version_id = d.document_version_id JOIN parse_texts pt ON pt.parse_version_id = pv.parse_version_id
-      WHERE d.matter_id = ? AND d.quarantined_at IS NULL AND pt.content LIKE '%废止%' AND pv.created_at = (SELECT MAX(x.created_at) FROM parse_versions x WHERE x.document_version_id = d.document_version_id)`,
-    [matterId],
-  );
+  const theirEvidence = docs.some((d) => /质证意见/.test(typedName(d)) || PLEADING.test(typedName(d))) ? theirsOnly(texts.filter((m) => m.filename.includes("证据")), docs).map((r) => r.content) : [];
+  const notices = docs.some((d) => /仲裁答辩/.test(typedName(d))) ? texts.filter(({ filename: name }) => /解除/.test(name) && /通知/.test(name)).map((r) => r.content) : [];
+  const reads = docs.some((d) => /质证意见|代理词|起诉状|仲裁申请书|审查意见|答辩|上诉状|证据(?:目录|清单)/.test(typedName(d)) || LETTER.test(typedName(d)) || isToCounterparty(typedName(d)));
+  const read = reads ? texts.map(typedMaterial) : [];
+  const repealing = texts.filter((m) => m.content.includes("废止"));
   const own = docs.some((d) => /质证意见|代理词|起诉状|仲裁申请书|审查意见/.test(typedName(d))) ? read : [];
-  // 这次任务勾了哪些材料；一份都没勾 = 全部可读
-  const snap = deps.db.get<{ s: string | null }>(`SELECT input_snapshot AS s FROM runs WHERE run_id = ?`, [runId])?.s;
-  const ids = snap ? (JSON.parse(snap) as { document_version_ids?: unknown }).document_version_ids : null;
-  const picked = Array.isArray(ids) && ids.length > 0 ? new Set(ids.map(String)) : null;
   const excerpts = own.filter((m) => /摘录/.test(typedName(m)) || /摘录/.test(m.content.slice(0, 80))).map((m) => m.filename).filter((f) => !/证据|起诉|答辩|对方|原告|被告/.test(f));
   // 对方写过、交过的全部文字：我方正文里的不利数字、“没修好”在里面有的，是在回应，不是主动递出去
-  const theirWords = [...theirs, ...theirEvidence, ...read.filter((m) => /起诉|仲裁申请|应诉/.test(typedName(m))).map((m) => m.content)].join("\n");
+  const theirWords = [...theirs, ...theirEvidence, ...read.filter((m) => /起诉|仲裁申请|应诉|异议函|投诉|来函/.test(typedName(m))).map((m) => m.content)].join("\n");
+  const snap = deps.db.get<{ s: string | null }>(`SELECT input_snapshot AS s FROM runs WHERE run_id = ?`, [runId])?.s;
   // 律师在争点页自己写明要承认的数、范围：照写，不拦
   const decided = deps.db.all<{ p: string }>(`SELECT payload AS p FROM work_records WHERE matter_id = ? AND kind = 'issue.decide'`, [matterId]).map((r) => {
     const b = (JSON.parse(r.p) as { body: { scope?: string | null; reason?: string | null } }).body;
@@ -842,5 +831,7 @@ export function runCrossExamIssues(deps: { db: KernelDb; blobs: BlobStore }, run
   });
   // 律师定了承认（或部分承认）的那几项：对方原话、承认的范围、确认过的论点与事实，供核对正文有没有多认
   const admitted = admittedTexts(deps.db, matterId);
-  return [...checkOwnRecord(docs, [theirWords, ...decided].join("\n"), read), ...checkInternalCited(docs, read), ...checkJurisdictionSide(docs), ...checkCrossExam(docs, theirEvidence, excerpts), ...checkPrincipal(docs, own.map((m) => m.content)), ...checkOwnBelow(docs, own), ...checkLateNotice(docs, theirs), ...checkSelfLimit(docs, theirEvidence), ...checkLaborAnswer(docs, theirs, notices), ...checkWhoseClaim(docs), ...checkClaimedEvidence(docs), ...checkMixedNames(docs), ...checkTwiceTold(docs), ...checkReviewOpinion(docs, own.map((m) => m.content)), ...checkFilingForm(docs), ...checkOwnWords(docs, repealing), ...checkAfterItself(docs), ...checkAnswerGaps(docs, theirs, notices, read, decided, admitted), ...checkLawyerBans(docs, readBans(deps.db, matterId), theirWords), ...checkInternalExhibits(docs, read), ...checkUnseenClaims(docs, own.map((m) => ({ ...m, selected: !picked || picked.has(m.id) })))];
+  const side = deps.db.get<{ stance: string | null; counterparty: string | null }>(`SELECT stance, counterparty FROM matters WHERE matter_id = ?`, [matterId]) ?? {};
+  const roles = new Map(deps.db.all<{ id: string; role: string }>(`SELECT document_version_id AS id, role FROM document_roles WHERE matter_id = ?`, [matterId]).map((r) => [r.id, r.role]));
+  return [...checkInsideSource(docs, texts.map((m) => m.content).join("\n")), ...checkToLawyer(docs), ...checkInsiderFacts(docs, read.map((m) => ({ filename: m.filename, content: m.content, role: roles.get(m.id) ?? null })), [theirWords, ...decided, ...confirmedWords(deps.db, matterId, runId), snap ?? ""].join("\n"), side), ...checkOwnRecord(docs, [theirWords, ...decided].join("\n"), read), ...checkInternalCited(docs, reads ? all : []), ...checkJurisdictionSide(docs), ...checkCrossExam(docs, theirEvidence, excerpts), ...checkPrincipal(docs, own.map((m) => m.content)), ...checkOwnBelow(docs, own), ...checkLateNotice(docs, theirs), ...checkSelfLimit(docs, theirEvidence), ...checkLaborAnswer(docs, theirs, notices), ...checkWhoseClaim(docs), ...checkClaimedEvidence(docs), ...checkMixedNames(docs), ...checkTwiceTold(docs), ...checkReviewOpinion(docs, own.map((m) => m.content)), ...checkFilingForm(docs), ...checkDisclosure(docs, texts), ...checkLetters(docs, texts), ...checkContractHistory(docs, texts), ...checkPolicyDiff(docs, texts, deps.lawdb), ...checkOwnWords(docs, repealing), ...checkAfterItself(docs), ...checkAnswerGaps(docs, theirs, notices, read, decided, admitted), ...checkPleadingGaps(docs, read), ...checkLawyerBans(docs, readBans(deps.db, matterId, runId), theirWords), ...checkInternalExhibits(docs, read), ...checkUnseenClaims(docs, own.length > 0 ? all.map((m) => ({ ...typedMaterial(m), selected: !picked || picked.has(m.id) })) : [])];
 }

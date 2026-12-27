@@ -10,8 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { AmountDoc, AmountRow } from "../src/services/amount-check.ts";
 import { blocksOfSections } from "../src/services/amount-check.ts";
-import { checkDeadlines, deadlineFindings, runDeadlineIssues, scanPeriods, statuteRefs } from "../src/services/deadline-check.ts";
-import { MACHINE_BASIS } from "../src/executor/amount-reconcile.ts";
+import { checkDeadlines, runDeadlineIssues, scanPeriods, statuteRefs } from "../src/services/deadline-check.ts";
 
 const sheet = (filename: string, name: string, columns: string[], rows: string[][]): AmountDoc => ({
   filename,
@@ -119,12 +118,17 @@ test("放假安排尚未公布的年份：只受周末影响的仍必须改；�
   assert.equal(a[0]!.must, true);
   assert.match(a[0]!.problem, /复算是 2028-12-04（名义末日 2028-12-03 是法定休假日（周日）/);
 
-  // 2027 年国庆：名义末日 10-02 落在法定节日，复算只按法定节日与周末顺延到 10-04，实际放假安排可能更长——写 10-08 只列提示
-  const r = sheet("判项与期限核对表.xlsx", "期限", RULING_COLS, [["我方上诉期", "2027-09-17 判决书送达", "2027-10-08", APPEAL_BASIS, "", ""]]);
+  // 2028 年国庆：名义末日 10-02 落在法定节日，复算只按法定节日与周末顺延到 10-04，实际放假安排可能更长——写 10-08 只列提示
+  const r = sheet("判项与期限核对表.xlsx", "期限", RULING_COLS, [["我方上诉期", "2028-09-17 判决书送达", "2028-10-08", APPEAL_BASIS, "", ""]]);
   const b = checkDeadlines([r]);
   assert.equal(b.length, 1, JSON.stringify(b, null, 1));
   assert.equal(b[0]!.must, false);
   assert.match(b[0]!.problem, /放假安排尚未公布/);
+
+  // 2027 年的放假通知已经录入（国办发明电〔2026〕10号，国庆 10-01 至 10-07）：写 10-08 对，写 10-04 是错的
+  const on = (due: string) => checkDeadlines([sheet("判项与期限核对表.xlsx", "期限", RULING_COLS, [["我方上诉期", "2027-09-17 判决书送达", due, APPEAL_BASIS, "", ""]])]);
+  assert.deepEqual(on("2027-10-08"), []);
+  assert.equal(on("2027-10-04")[0]?.must, true);
 });
 
 test("分段计算表（起算日（含）/ 截止日（含）/ 日数）不是期限表", () => {
@@ -140,16 +144,7 @@ test("条号与期间的识别：民诉法解释不当成民诉法；日期、�
   assert.equal(scanPeriods("届满七日前申请续行").unsupported, true);
 });
 
-test("复核意见：依据一栏为系统复算、带 machine_key；读库出错时返回空", () => {
-  const wrong = sheet("判项与期限核对表.xlsx", "期限", RULING_COLS, [["我方上诉期", "2026-09-18 判决书送达", "2026-10-07", APPEAL_BASIS, "", ""]]);
-  const issues = checkDeadlines([wrong]);
-  const f = deadlineFindings(issues, 4);
-  assert.equal(f.length, 1);
-  assert.equal(f[0]!.no, 4);
-  assert.equal(f[0]!.basis, MACHINE_BASIS);
-  assert.equal(f[0]!.machine_key, issues[0]!.key);
-  assert.equal(f[0]!.level, "must");
-  assert.match(f[0]!.where, /^《判项与期限核对表\.xlsx》期限 第 2 行/);
+test("runDeadlineIssues 读库出错时返回空", () => {
   const broken = { db: { all: () => { throw new Error("db closed"); } }, blobs: {} } as unknown as Parameters<typeof runDeadlineIssues>[0];
   assert.deepEqual(runDeadlineIssues(broken, "run_x", "mat_x"), []);
 });

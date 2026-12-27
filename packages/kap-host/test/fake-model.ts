@@ -15,7 +15,7 @@ export type FakeStep = (
   | { text: string; finish?: "stop" | "length" | "content_filter" | null }
   | { toolCalls: FakeToolCall[] }
   | { status: number; body?: unknown }
-) & { /** 延迟响应（模拟慢模型或仍在运行的后台子 Agent）。 */ delayMs?: number };
+) & { /** 延迟响应（模拟慢模型）。 */ delayMs?: number };
 
 export interface FakeRequest {
   path: string;

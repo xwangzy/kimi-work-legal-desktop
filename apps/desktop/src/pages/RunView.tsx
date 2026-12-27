@@ -1,64 +1,87 @@
 /**
- * 任务执行态（第 03 篇 §4.3 三栏：左 材料与覆盖；中 计划、进度、澄清、确认卡、子任务；右 成果预览与文件历史；§8.3 执行域徽标；§8.4 数据去向卡）。
+ * 任务执行态（第 03 篇 §4.3 三栏：左 材料与覆盖；中 计划、进度、澄清、确认卡；右 成果预览与文件历史；§8.3 执行域徽标；§8.4 数据去向卡）。
  * 事件先落本机事项账本，本页按游标续读；离开本页不会取消任务。确认卡独立于聊天文本（模型文本里的“已批准”不触发权限）。
  */
 import { LearnedUsed } from "../components/LearnedUsed.tsx";
+import { RunFeedback } from "../components/RunFeedback.tsx";
 import { RunKeep } from "../components/RunKeep.tsx";
-import { docHref, isWord, signHref } from "../lib/doc-page.ts";
+import { KbUsed } from "../components/KbOfMatter.tsx";
+import { docHref, editHref, isWord, signHref } from "../lib/doc-page.ts";
 import { onDataChanged } from "../lib/events.ts";
-import { downloadPlan } from "../lib/download.ts";
-import { isSendEnter } from "../lib/send-key.ts";
 import { ConfirmButton } from "../components/ConfirmButton.tsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MaterialPicker } from "../components/MaterialPicker.tsx";
+import { AskInput } from "../components/AskInput.tsx";
+import { attachToMatter, pickForComposer, realFile } from "../lib/attach.ts";
 import { visibleMaterials } from "../lib/material-folder.ts";
-import { api, onKernelEvent, type MaterialImportResult, type ApprovalCard, type QuestionCard, type RunEvent, type RunMode, type RunProgress, type SendSummaryView, type UnresolvedOperation } from "../api.ts";
-import { SendSummary } from "../components/SendSummary.tsx";
+import { api, KERNEL_GONE, onKernelEvent, type MaterialImportResult, type ApprovalCard, type QuestionCard, type RunEvent, type RunMode, type RunProgress, type SendSummaryView, type UnresolvedOperation } from "../api.ts";
+import { markSendSeen, sendSeen } from "../components/SendPoints.tsx";
+import { SendSummary, SuspectReview } from "../components/SendSummary.tsx";
+import { bringsIn } from "../lib/question-answers.ts";
+import { leftNames } from "../lib/scenarios.ts";
 import { nav } from "../App.tsx";
 import { issuesPath } from "../lib/signoff-page.ts";
+import { setReturn } from "../lib/return-to.ts";
+import { asksIssuesPage } from "../lib/question-answers.ts";
 import { ApprovalCardView, QuestionCardView } from "../components/Cards.tsx";
 import { DataFlowCard, reasonLabel } from "../components/DataFlow.tsx";
 import { Icon } from "../components/Icons.tsx";
 import { Markdown, tokens as renderTokens } from "../components/Markdown.tsx";
-import { PreviewError, SafePreview } from "../components/SafePreview.tsx";
+import { OfficeView } from "../components/OfficeView.tsx";
+import { isOfficeFile } from "../lib/office-view.ts";
+import { PreviewError, TextPreview } from "../components/TextPreview.tsx";
 import { ReviewWorkbench } from "../components/ReviewWorkbench.tsx";
-import { ARTIFACT_STATUS_LABELS, CITE_STATE_LABELS, fileListName, EFFECTIVENESS_LABELS, fmtShortTime, fmtTime, jurisdictionLabel, MODE_LABELS, RUN_STATUS_LABELS, resumeTitle, runName, stanceLabel, stepTime, stripMarkdownInline, TERMINAL_STATUSES, TOKEN_CATEGORY_LABELS } from "../lib/labels.ts";
+import { ARTIFACT_STATUS_LABELS, fileListName, fmtShortTime, fmtTime, fmtWhen, jurisdictionLabel, MODE_LABELS, RUN_STATUS_LABELS, runName, stanceLabel, stripMarkdownInline, TERMINAL_STATUSES, TOKEN_CATEGORY_LABELS } from "../lib/labels.ts";
 import type { LengthTarget } from "../api-matter-ask.ts";
 import { lengthText, overText } from "../lib/length-target.ts";
+import { matterAsk, type MatterDraft } from "../api-matter-ask.ts";
+import { answerFirst, compareHref, followTarget, newerDrafts, targetLine, type FollowTarget } from "../lib/matter-ask.ts";
+import { docWords, keep, peek, runWords } from "../lib/carry-words.ts";
 import { LengthPick } from "../components/LengthPick.tsx";
-import { cutKeepingTokens, forgetRestored, restoredPlain, restoreTokens } from "../lib/tokens.ts";
-import { leadWithAmount, spaceDigitsCjk, summaryClip } from "../lib/summary-clip.ts";
-import { followUpMaterialsText, nextScenarios, scenarioOfRun, type BusinessLine } from "../lib/scenarios.ts";
+import { cutKeepingTokens, forgetRestored, restoredPlain, restoreTokens, hasTokens } from "../lib/tokens.ts";
+import { summaryClip } from "../lib/summary-clip.ts";
+import { useDismiss } from "../components/useDismiss.ts";
+import { RunAccountCard } from "../components/RunAccountCard.tsx";
+import { blankFields } from "../lib/run-account.ts";
+import { nextForStance } from "../lib/card-layout.ts";
+import { followUpMaterialsText, nextScenarios, SCENARIOS, scenarioOfRun, type BusinessLine } from "../lib/scenarios.ts";
 import { currentBadges } from "../lib/badges.ts";
-import { engineHeartbeatMs, hasProgress, mergeProgress, phaseLine, progressActivityKey, progressTexts, retryStoppable, silenceMs, stallThresholdMs, progressView, type ProgressViewModel } from "../lib/progress.ts";
-import { buildSteps, foldDoneSteps, groupSubtaskSteps, keyStepKeys, mergeRepeatSteps, problemSteps, processSummary, reusedArtifacts, sentByToolCall, toolLabel, type SentInfo, type Step } from "../lib/timeline.ts";
+import { invokeExpect } from "../api-home.ts";
+import type { Expect } from "../lib/quick-start.ts";
+import { engineHeartbeatMs, hasProgress, longStep, mergeProgress, overdueText, phaseLine, progressActivityKey, progressTexts, retryStoppable, silenceMs, stallThresholdMs, progressView } from "../lib/progress.ts";
+import { buildSteps, flowOf, keyStepKeys, mergeRepeatSteps, problemSteps, remainingOf, processSummary, reusedArtifacts, sentByToolCall, toolLabel, type SentInfo } from "../lib/timeline.ts";
+import { ISSUE_TITLE, resumeHint, resumeRun, retryRun, runWays, type Started } from "../lib/run-resume.ts";
 import { busyRunOfError } from "../lib/start-block.ts";
 import { methodLine, methodShort } from "../lib/run-method.ts";
 import { Select } from "../components/Select.tsx";
-import { artifactOptionOrder, currentFiles, queuedText, rightCollapsed, rightTabs, type RightTab } from "../lib/run-pane.ts";
+import { artifactOptionOrder, currentFiles, queuedText, rightCollapsed, rightTabs, type RightTab, reviewLeft, withoutCheckNote } from "../lib/run-pane.ts";
 import { PROCESS_KINDS, isEarlierRun, isPrimaryFile } from "../lib/deliverables.ts";
-import { FileTypeTag } from "../components/ArtifactRow.tsx";
+import { FileGlyph } from "../components/ArtifactRow.tsx";
 import { type FactMarkView } from "../lib/citation-review.ts";
-import { factMarksText, previewMarksOf, summaryFactsLine, withDecidedCitations, type ArtifactMarks } from "../lib/preview-marks.ts";
+import { factMarksText, previewMarksOf, pendingFacts, withDecidedCitations, type ArtifactMarks } from "../lib/preview-marks.ts";
 import { CitationClaims } from "../components/CitationClaims.tsx";
 import { DraftPartsPanel } from "../components/DraftPartsPanel.tsx";
 import { casework, type DraftPartsView } from "../api-casework.ts";
 import { mayHaveParts, partsText } from "../lib/draft-parts.ts";
+import { docApi } from "../api-doc.ts";
+import { lastRevised, beyondAsked, issueTally, revisionLine } from "../lib/run-conclusion.ts";
+import { PendingDeadlines } from "../components/PendingDeadlines.tsx";
 import { RunRecorded } from "../components/RunRecorded.tsx";
 import { Breadcrumb } from "../components/Breadcrumb.tsx";
-import { KimiPulse, useElapsed, WaitBlock } from "../components/Loading.tsx";
-import { KimiMark } from "../components/Brand.tsx";
-import { fmtWait } from "../lib/waiting.ts";
-// 滚动到新卡片：系统要求减少动效时直接跳到位（盘点：此前平滑滚动不受“减少动效”控制）
-import { scrollBehavior } from "../lib/ui-prefs.ts";
+import { Bubble, PriorTurns, ReplyText, TodoPill, useTail, UserTurn } from "../components/RunChat.tsx";
+import { KimiIcon } from "@zr-legal/kimi-ui/react";
+import { lawyerWords } from "../lib/lawyer-words.ts";
+import { Flow, useLiveThought, Working } from "../components/Activity.tsx";
+import { LoadError, WaitBlock } from "../components/Loading.tsx";
 import "../styles-run.css";
-import { goalPreview, goalRows } from "../lib/goal-brief.ts";
 import { OutlineConfirm } from "../components/OutlineConfirm.tsx";
 import { refundLine } from "../lib/firm-usage.ts";
 import { countOpponent, mostlyUndecided, undecidedLine } from "../lib/issues-page.ts";
 import { confirmAndAnswer, outlineAnswer, outlineQuestion, type OutlineView } from "../lib/outline.ts";
-import { pendingReviewSuggestions, REVIEW_APPLY_HEAD, REVIEW_LEVEL_LABEL, reviewApplyText } from "../lib/review-suggestions.ts";
+import { unmetAsk, unmetChoices, unmetHead, unmetLine } from "../lib/kept-choices.ts";
+import { pendingReviewSuggestions, isHeldBack, levelLabel, problemText, REVIEW_APPLY_HEAD, reviewApplyText } from "../lib/review-suggestions.ts";
 import { scopedKey } from "../lib/profile-scope.ts";
+import { ArtifactActions, Citations, StepRow, ProgressPanel, TimelineSkeleton, downloadLabel } from "./RunParts.tsx";
 
 /** 页面标题：场景卡名；律师自己描述的任务用描述前 30 字，悬停看全文（Z3 #21、V-g；第 26 批 runName）。 */
 function runTitle(run: any): string {
@@ -79,19 +102,6 @@ function openToolsOf(events: RunEvent[]): { openTools: string[]; execOpen: boole
 }
 
 
-/** 正文前三行（去掉 Markdown 标题、列表、表格与行内记号），用于中栏摘要（UIUX 增量评审 D-1；v9.4 走查：摘要里露出“**须核验**”）。 */
-function summaryLines(text: string): string[] {
-  const all = text
-    .split(/\r?\n/)
-    .filter((l) => !/^\s*\|/.test(l) && !/^\s*[-:| ]{3,}\s*$/.test(l))
-    .map((l) => stripMarkdownInline(l.replace(/^\s*(#+\s*|[-*+]\s+|>\s*)/, "")).trim())
-    // “最新成果：”这类只起引导作用的短行，后面跟的清单不在摘要里，单独留着像没写完
-    .filter((l) => l.length > 0 && !(l.length <= 16 && /[：:]$/.test(l)));
-  // 第 71 批第二轮（区域 8）：摘要是模型答复的前几行——展示时把答复里第一个含金额的句子提到第一行（不改答复本身），数字与汉字间加空格；
-  // 第 71 批：截到句末，不在“净...”这种关键数字前硬截
-  return leadWithAmount(all).map((l) => summaryClip(spaceDigitsCjk(l)));
-}
-
 /** 律师在首页选的业务线（只读本机偏好；读不到返回 null）。 */
 function homeLine(): BusinessLine | null {
   try {
@@ -102,15 +112,11 @@ function homeLine(): BusinessLine | null {
   }
 }
 
-/** 下载按钮按文件类型说清下载的是什么（D-2）；Markdown 成果下载成 Word（B-4）。 */
-function downloadLabel(filename: string): string {
-  return downloadPlan(filename).label;
-}
 
-/** “接着做”这一轮任务的说明（第 78 批；内核另在前面加固定的续跑指示）。 */
-const RESUME_GOAL = "接着上一轮没做完的部分继续做，做完照原任务交出文书";
+/** 任务停下之后才确认论点：接着起草那一轮说的话。 */
+const OUTLINE_GO = "论点提纲我已经确认，按确认的论点接着起草，把原来要交的文书写完。";
 
-export function RunView({ runId, matterId }: { runId: string; matterId: string }) {
+export function RunView({ runId, matterId, file }: { runId: string; matterId: string; file?: string }) {
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [status, setStatus] = useState("queued");
   // 第一次取到任务状态之前不显示状态（第 51 批：原先初值“排队中”，打开任何任务——包括早已完成的——都先闪一下“排队中”再整页跳）
@@ -121,6 +127,10 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   const [artifacts, setArtifacts] = useState<any[]>([]);
   const [docs, setDocs] = useState<any[]>([]);
   const [unresolved, setUnresolved] = useState<UnresolvedOperation[]>([]);
+  /** 收到日期更正后，答复里还写着的旧日期 */
+  const [staleDue, setStaleDue] = useState<string[]>([]);
+  const [reviewSettled, setReviewSettled] = useState<readonly number[]>([]);
+  const [reviewOpen, setReviewOpen] = useState(0);
   const [approvals, setApprovals] = useState<ApprovalCard[]>([]);
   const [questions, setQuestions] = useState<QuestionCard[]>([]);
   // 起草前的论点与依据（C-04）：本任务待确认的提纲
@@ -131,14 +141,16 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   const [egressInflight, setEgressInflight] = useState<{ model: number; search: number; fetch: number } | null>(null);
   const [matter, setMatter] = useState<any>(null);
   const [tab, setTab] = useState<RightTab>("artifact");
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(file ?? null);
+  /** 点了表格的“看改了什么”：右栏打开后跳到第一处改动 */
+  const [diffAsk, setDiffAsk] = useState<{ id: string; n: number } | null>(null);
   // 预览记下属于哪个成果版本（第 62 批）：切换成果时先显示“正在载入”，不再把上一份的预览留在新选项下；失败给原因与重试
-  const [preview, setPreview] = useState<{ id: string; filename: string; text: string; office?: boolean } | null>(null);
+  const [preview, setPreview] = useState<{ id: string; filename: string; text: string } | null>(null);
   const [previewErr, setPreviewErr] = useState<{ id: string; message: string } | null>(null);
   const [previewNonce, setPreviewNonce] = useState(0);
   const [previewSince, setPreviewSince] = useState<number | null>(null);
   // 本任务提交的风险卡（按合同分组）；打开审查工作台时整页切换
-  const [risk, setRisk] = useState<{ total: number; highOpen: number; decided: number; docs: string[]; unlinked: number; bySeverity: { high: number; mid: number; low: number }; top: { severity: string; issue: string }[] } | null>(null);
+  const [risk, setRisk] = useState<{ total: number; highOpen: number; decided: number; docs: string[]; unlinked: number; inRevision: boolean; unwritten: number; bySeverity: { high: number; mid: number; low: number }; top: { severity: string; issue: string }[] } | null>(null);
   // 中栏“审查意见”入口带主按钮时，同屏其余动作都降为次按钮（每屏最多一个主按钮，Y4 V-5）
   const hasRiskEntry = !!risk && risk.docs.length > 0;
   // 本任务最新的 Word 修订稿（审查意见全部处理完后，首屏主按钮下载它；Z3 评审 #3）
@@ -151,6 +163,8 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   const [paneOpened, setPaneOpened] = useState(false);
   // 窄屏材料弹出层（N-1）
   const [matsOpen, setMatsOpen] = useState(false);
+  // 材料浮层点外面、按 Esc 收起（P2-11）
+  const matsRef = useDismiss<HTMLSpanElement>(matsOpen, () => setMatsOpen(false));
   /** 打开的审查工作台：doc 为 null 表示“未关联合同的意见”。 */
   const [workbench, setWorkbench] = useState<{ doc: string | null } | null>(null);
   // 正在生成的回复（流式；运行中每秒随待决卡片一起取）
@@ -158,7 +172,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   // 起草按节交付（V55 B2b）：已经写好、还没合成文书的几节
   const [drafts, setDrafts] = useState<DraftPartsView[]>([]);
   const seenEvents = useRef<RunEvent[]>([]);
-  // 过程快照（K7-P：工作清单、子任务、后台任务、上下文整理、模型重试）
+  // 过程快照（K7-P：工作清单、后台任务、上下文整理、模型重试）
   const [progress, setProgress] = useState<RunProgress | null>(null);
   // 引擎心跳单独保存（复核 S6B-01：过程快照内容不变时保留旧对象，心跳不能跟着被丢掉）
   const [heartbeat, setHeartbeat] = useState(0);
@@ -176,7 +190,8 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       })
       .catch(() => {});
   }, []);
-  const [followText, setFollowText] = useState("");
+  const [followText, setFollowText] = useState(() => peek<string>(runWords(runId)) ?? "");
+  useEffect(() => keep(runWords(runId), null), [runId]);
   /** 追问前的一行确认（复核 B3-B10）：沿用的档位、估价与内容去向；问答档要写入草稿须明确勾选（复核 B3-B09）。 */
   const [followLength, setFollowLength] = useState<LengthTarget | null>(null);
   const [followConfirm, setFollowConfirm] = useState<{ estimate_id: string; points_display: string; preview: string; warning: string | null; blocked: boolean; busyRunId: string | null; sendSummary?: SendSummaryView; mustReview: boolean } | null>(null);
@@ -213,6 +228,22 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       return {};
     }
   })();
+  // 提问时说“都还没定”，去争点页定完回来，这里写现在定到哪了（V56 第六轮界面评审 Q12）
+  const [issuesNote, setIssuesNote] = useState<string | null>(null);
+  const asksIssues = questions.some((c) => c.questions.some(asksIssuesPage));
+  useEffect(() => {
+    if (!asksIssues) return;
+    let live = true;
+    casework.issues(matterId).then(
+      (v) => {
+        const opp = v.issues.filter((i) => i.type === "opponent");
+        const done = opp.filter((i) => i.choice !== "undecided").length;
+        if (live && done > 0) setIssuesNote(done === opp.length ? `对方的 ${done} 项主张你都定完了，助手会按你定的写。` : `对方 ${opp.length} 项主张，你已定 ${done} 项。`);
+      },
+      () => {},
+    );
+    return () => { live = false; };
+  }, [asksIssues, matterId]);
   const withRun = (a: any) => ({ ...a, run_title: a.run_title ?? runSnap.title ?? null, run_goal: a.run_goal ?? runSnap.goal ?? run?.goal ?? null });
   // 成果名（V18 A2 统一命名：答复摘要、修订稿按文件名）；代号在界面还原
   const nameOf = (a: any) => fileListName(withRun(a), (t) => restoredPlain(t, tokenMap));
@@ -226,7 +257,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
     return `${nameOf(o.row)}${v}${o.old ? oldTag : ""}`;
   };
   // 本次的主交付物（方法或场景卡定义的文件名）：结果区与右栏都把它排第一
-  const primaryName: string | null = typeof runSnap.skill_primary_output === "string" ? runSnap.skill_primary_output : (scenarioOfRun(run, homeLine())?.primary ?? null);
+  const primaryName: string | null = typeof runSnap.skill_primary_output === "string" ? runSnap.skill_primary_output : (run?.primary_file ?? scenarioOfRun(run, homeLine())?.primary ?? null);
   const downloadOne = (a: any) =>
     void api
       .downloadArtifact(a.artifact_version_id, restoredPlain(String(a.filename ?? ""), tokenMap))
@@ -239,6 +270,8 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
     inflight.current = true;
     try {
       const r = await api.runEvents(runId, cursor.current);
+      // 连上了：断网那一条自己走，不等他发一句话（V57 第四轮界面评审该改 1）
+      setErr((e) => (e === KERNEL_GONE ? "" : e));
       if (r.events.length > 0) {
         cursor.current = r.next_cursor;
         seenEvents.current = [...seenEvents.current, ...r.events];
@@ -255,6 +288,9 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       setArtifactsLoaded(true);
       setEgressInflight(g.inflight ?? null);
       setUnresolved(g.unresolved_operations ?? []);
+      setStaleDue(g.stale_dates ?? []);
+      setReviewSettled(g.review_settled ?? []);
+      setReviewOpen(g.review_open ?? 0);
       setWaitingAhead(Number(g.waiting_ahead ?? 0));
       if (mayHaveParts(seenEvents.current)) setDrafts(await casework.draftParts(matterId, runId).catch(() => []));
       const rc = await api.riskCards(matterId, { run_id: runId }).catch(() => null);
@@ -263,8 +299,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
         const rank: Record<string, number> = { high: 0, mid: 1, low: 2 };
         const top = [...rc.cards].sort((a, b) => (rank[a.severity] ?? 3) - (rank[b.severity] ?? 3) || a.seq - b.seq).slice(0, 3).map((c) => ({ severity: c.severity, issue: c.issue }));
         const count = (sev: string) => rc.cards.filter((c) => c.severity === sev).length;
-        setRisk({ total: rc.progress.total, highOpen: rc.progress.high_open, decided: rc.progress.decided, docs: docsOf, unlinked: rc.cards.filter((c) => !c.document_version_id).length, bySeverity: { high: count("high"), mid: count("mid"), low: count("low") }, top });
-        if (!tabTouched.current) setTab("review");
+        setRisk({ total: rc.progress.total, highOpen: rc.progress.high_open, decided: rc.progress.decided, docs: docsOf, unlinked: rc.cards.filter((c) => !c.document_version_id).length, inRevision: (rc.linked?.length ?? 0) > 0, unwritten: rc.cards.filter((c) => c.in_revision?.unwritten).length, bySeverity: { high: count("high"), mid: count("mid"), low: count("low") }, top });
       } else setRisk(null);
       if (!TERMINAL_STATUSES.includes(r.run_status)) {
         const i = await api.interactions(runId).catch(() => ({ approvals: [], questions: [], state_version: null, live_text: null, progress: null }));
@@ -283,7 +318,9 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       } else {
         setApprovals([]);
         setQuestions([]);
-        setOutline(null);
+        // 论点还没确认任务就停下来了（提问被跳过）：提纲照样留着，确认后接着起草（V56 第五轮界面评审 P20）
+        const left = ["succeeded", "partial"].includes(r.run_status) ? await api.outlines(matterId, runId).catch(() => null) : null;
+        setOutline(left?.outlines?.find((o) => o.status === "proposed") ?? null);
         setOutlineConfirmed(false);
         setLiveText("");
         setProgress(null);
@@ -324,21 +361,75 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   const [factText, setFactText] = useState("");
   // 结果区的一句话结论（V18 A1）：取最新一份答复摘要的正文，不再依赖右栏选中的是哪一份
   const [replyText, setReplyText] = useState("");
+  // 结论补“认了多少”（P2-11）：按争点页律师定的数
+  const [tally, setTally] = useState<string | null>(null);
+  // 改稿的那一轮：和律师上次看的那版比，改了哪几段、请求动没动（D-619）
+  const changedDocs = useMemo(() => (terminal ? lastRevised(artifacts).slice(0, 4) : []), [terminal, artifacts]);
+  const changedKey = changedDocs.map((a: any) => a.artifact_version_id).join("|");
+  const [revisedLines, setRevisedLines] = useState<string[]>([]);
+  useEffect(() => {
+    setRevisedLines([]);
+    if (changedDocs.length === 0) return;
+    let on = true;
+    void Promise.all(changedDocs.map((a: any) => docApi.diff(a.artifact_version_id, a.since.artifact_version_id).then((d) => revisionLine(d, String(a.filename).replace(/\.(docx|xlsx)$/i, "")), () => null))).then((l) => on && setRevisedLines(l.filter((x): x is string => !!x)));
+    return () => void (on = false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [changedKey]);
+  const beyond = useMemo(() => (revisedLines.length > 0 ? beyondAsked(replyText) : null), [revisedLines, replyText]);
   // 未自动处理的复核意见（D-223）：只有建议时的全部建议，或没落实、没改完的必须改
-  const pendingReview = useMemo(() => pendingReviewSuggestions(events), [events]);
+  // 在文书页、签发页处置过的不再列：三处看到的是同一份（V57 界面评审）
+  const pendingReview = useMemo(() => {
+    const all = pendingReviewSuggestions(events);
+    const items = all?.items.filter((x) => !reviewSettled.includes(x.no)) ?? [];
+    return all && items.length > 0 ? { ...all, items } : null;
+  }, [events, reviewSettled]);
+  // 刚标了“不用改”的那一条：留一行能撤回，离开这一页就不再列
+  const [declined, setDeclined] = useState<number | null>(null);
+  const declineItem = async (no: number, undo = false): Promise<void> => {
+    if (!runId) return;
+    try {
+      const r = await api.declineReviewItem(runId, no, undo);
+      setReviewSettled(r.review_settled);
+      setReviewPick((ns) => ns.filter((n) => n !== no));
+      setDeclined(undo ? null : no);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  const unmet = useMemo(() => unmetChoices(events), [events]);
   const texts = useMemo(
-    () => [preview?.text ?? "", replyText, factText, liveText, ...partsText(drafts), ...(pendingReview?.items.flatMap((x) => [x.where, x.problem, x.fix]) ?? []), ...progressTexts(progress), ...approvals.flatMap((a) => [a.title, a.preview.plan ?? "", a.preview.detail ?? ""]), ...questions.flatMap((q) => q.questions.flatMap((x) => [x.question, ...x.options.map((o) => o.label)])), ...events.map((e) => String(e.payload?.description ?? (e.type === "argument_brief.ready" ? e.payload?.text : "") ?? "")), ...artifacts.map((a) => `${a.title ?? ""}\n${a.filename ?? ""}`), ...(risk?.top.map((t) => t.issue) ?? []), ...(outline?.items.flatMap((x) => [x.claim, x.counter ?? "", ...x.basis.flatMap((b) => [b.note ?? "", ...(b.elements ?? []).flatMap((e) => [e.element, ...e.facts.map((f) => f.statement)]), b.exceptions ?? ""]), ...x.facts.map((f) => f.statement)]) ?? [])].join("\n"),
-    [preview, replyText, factText, liveText, drafts, pendingReview, progress, approvals, questions, events, artifacts, risk, outline],
+    () => [preview?.text ?? "", replyText, factText, liveText, ...unmet.flatMap((x) => [x.want, x.chose, x.now, x.why]), ...partsText(drafts), ...(pendingReview?.items.flatMap((x) => [x.where, x.problem, x.fix]) ?? []), ...progressTexts(progress), ...approvals.flatMap((a) => [a.title, a.preview.plan ?? "", a.preview.detail ?? ""]), ...questions.flatMap((q) => q.questions.flatMap((x) => [x.question, ...x.options.flatMap((o) => [o.label, o.description ?? ""]), ...(x.notes?.untold ?? []).flatMap((u) => [u.file, u.quote, u.why]), ...(x.notes?.assumed ?? [])])), ...events.map((e) => [e.payload?.description, e.payload?.arg, ["argument_brief.ready", "agent.thought", "agent.said"].includes(e.type) ? e.payload?.text : ""].filter((x) => typeof x === "string").join("\n")), ...artifacts.map((a) => `${a.title ?? ""}\n${a.filename ?? ""}`), ...(risk?.top.map((t) => t.issue) ?? []), ...(outline?.loose_facts?.map((f) => f.statement) ?? []), ...(outline?.items.flatMap((x) => [x.claim, x.counter ?? "", ...x.basis.flatMap((b) => [b.note ?? "", ...(b.elements ?? []).flatMap((e) => [e.element, ...e.facts.map((f) => f.statement)]), b.exceptions ?? ""]), ...x.facts.map((f) => f.statement)]) ?? [])].join("\n"),
+    [preview, replyText, factText, liveText, unmet, drafts, pendingReview, progress, approvals, questions, events, artifacts, risk, outline],
   );
   useEffect(() => {
-    if (!texts.includes("〔")) return;
+    if (!hasTokens(texts)) return;
     restoreTokens(matterId, texts).then(setTokenMap).catch(() => {});
   }, [texts, matterId]);
 
   // 右栏“成果”的顺序（V18 A1 #4）：交付文件最新版 → 旧版 → 过程文件；默认选中主交付物的最新版。
   // 律师自己选过（下拉、结果区、审查工作台生成修订稿）之后不再自动换
   const options = useMemo(() => artifactOptionOrder(artifacts, { primary: primaryName }), [artifacts, primaryName]);
-  const selTouched = useRef(false);
+  const selTouched = useRef(!!file);
+  // 从“记录”里点了某一份进来的，打开就看它
+  useEffect(() => {
+    if (!file) return;
+    selTouched.current = tabTouched.current = true;
+    setSelected(file);
+    setTab("artifact");
+  }, [file]);
+  // 自己点了停止：按钮随即没了，光标放到“接着做”上，不落在页头的小标签上（V56 第七轮界面评审 Q11）
+  const stoppedHere = useRef(false);
+  useEffect(() => {
+    if (!stoppedHere.current || !terminal) return;
+    const t = setTimeout(() => {
+      const next = document.querySelector<HTMLElement>("main [data-next]");
+      if (!next) return;
+      stoppedHere.current = false;
+      next.setAttribute("data-landed", "");
+      next.focus({ preventScroll: true });
+    }, 160);
+    return () => clearTimeout(t);
+  });
   const pickArtifact = (id: string) => {
     selTouched.current = true;
     setSelected(id);
@@ -352,27 +443,10 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
     if (!selected) return;
     const a = artifacts.find((x) => x.artifact_version_id === selected);
     if (!a) return;
-    // 成果列表随任务事件刷新时也会重取（内容相同则预览框架不重挂，见 SafePreview）；过时的回复不覆盖新选项
+    // 成果列表随任务事件刷新时也会重取（内容相同则预览框架不重挂，见 TextPreview）；过时的回复不覆盖新选项
     let live = true;
     const id = selected;
     setPreviewSince((t) => (preview?.id === id && t != null ? t : Date.now()));
-    if (/\.(docx|xlsx)$/i.test(a.filename)) {
-      // Office 成果：内核渲染为白名单 HTML（修订显示为插入/删除），在隔离框架中预览
-      api
-        .artifactHtml(id)
-        .then((r) => {
-          if (!live) return;
-          setPreviewErr(null);
-          setPreview({ id, filename: a.filename, text: r.html, office: true });
-        })
-        .catch((e) => {
-          if (!live) return;
-          setPreviewErr({ id, message: String(e?.message ?? "") });
-        });
-      return () => {
-        live = false;
-      };
-    }
     if (!/\.(md|txt|markdown|html?|json)$/i.test(a.filename)) {
       setPreview({ id, filename: a.filename, text: "" });
       return;
@@ -437,12 +511,12 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   }, [networkDone, runId]);
   // 第 74 批 FX9（设计评分第二轮 P20）：同事电脑上，要确认 / 回答的是发起人
   const stepWho = foreign ? (run?.on_my_other_device ? "你在另一台电脑上" : typeof run?.by_name === "string" && run.by_name ? run.by_name : "同事") : "你";
-  const allSteps = useMemo(() => mergeRepeatSteps(buildSteps(events, skillTitles, sent, stepWho), risk?.total), [events, skillTitles, sent, risk?.total, stepWho]);
+  const allSteps = useMemo(() => mergeRepeatSteps(buildSteps(events, skillTitles, sent, stepWho)), [events, skillTitles, sent, stepWho]);
   // 律师层只在关键步骤显示时刻（Y4 R-12，复核 S7B-06）
   const keySteps = useMemo(() => keyStepKeys(allSteps), [allSteps]);
-  const pv = useMemo(() => progressView(progress), [progress]);
+  const pv = useMemo(() => progressView(progress, { planPending: approvals.length > 0, files: artifacts.length }), [progress, approvals.length, artifacts.length]);
   // 进展通知在任务结束后仍可回看（复核 S5B-02）：只保留在本页内存，内核终态后不再返回过程快照
-  const [lastNotes, setLastNotes] = useState<{ text: string; source: string }[]>([]);
+  const [lastNotes, setLastNotes] = useState<{ text: string }[]>([]);
   useEffect(() => {
     if (pv.notes.length > 0) setLastNotes(pv.notes);
   }, [pv.notes]);
@@ -457,6 +531,14 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
     const t = setInterval(() => setNow(Date.now()), terminal ? 30_000 : 5000);
     return () => clearInterval(t);
   }, [terminal]);
+  // 开始前说过要多久；超过了说一声还差什么（V57 产品负责人评审：跑到上限以后页面一直只写“进行中”）
+  const [expect, setExpect] = useState<Expect | null>(null);
+  const runSkill = typeof run?.input_snapshot?.skill === "string" ? run.input_snapshot.skill : null;
+  const firstRound = !!run && !run.input_snapshot?.followup_of && !foreign && !terminal;
+  useEffect(() => {
+    if (firstRound) invokeExpect(runSkill, false).then(setExpect, () => undefined);
+  }, [firstRound, runSkill]);
+  const overdue = firstRound ? overdueText(events, now, expect) : null;
   // 引擎心跳（宿主转来）也算“还活着”：长时间思考或执行工具时不误报“没有新进展”
   const silentFor = !terminal && approvals.length === 0 && questions.length === 0 ? silenceMs(now, lastActivity, heartbeat) : 0;
   // 提纲卡在时，Agent 为它提的那道确认题并进提纲卡（不让律师答两遍）
@@ -468,19 +550,14 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   );
   const [showAllCards, setShowAllCards] = useState(false);
   // V16 A3：确认卡、提问卡、提纲卡在时间线之后的正常文档流里（此前粘在中栏底部，卡片高于一屏时从页顶盖住标题与任务说明）；
-  // 新卡出现时把卡片顶部滚到眼前（同一张卡刷新不再滚动）
+  // 新卡出现时把卡片顶部停在窗口上部，见 useTail
   const cardsRef = useRef<HTMLDivElement | null>(null);
   const outlineRef = useRef<HTMLDivElement | null>(null);
   const firstCardKey = pendingCards[0] ? (pendingCards[0].kind === "approval" ? pendingCards[0].card.approval_id : pendingCards[0].card.question_id) : null;
-  useEffect(() => {
-    if (firstCardKey) cardsRef.current?.scrollIntoView?.({ block: "start", behavior: scrollBehavior() });
-  }, [firstCardKey]);
   const outlineKey = outline && !terminal ? outline.outline_id : null;
-  useEffect(() => {
-    if (outlineKey) outlineRef.current?.scrollIntoView?.({ block: "start", behavior: scrollBehavior() });
-  }, [outlineKey]);
   const [showAllFiles, setShowAllFiles] = useState(false);
   const doneFiles = useMemo(() => currentFiles(artifacts, { primary: primaryName }), [artifacts, primaryName]);
+  const selRow = artifacts.find((a) => a.artifact_version_id === selected);
   const reply = doneFiles.process.find((a) => String(a.kind).startsWith("a1_agent_draft")) ?? null;
   const replyId = reply && /\.(md|txt|markdown)$/i.test(String(reply.filename)) ? String(reply.artifact_version_id) : null;
   useEffect(() => {
@@ -494,6 +571,18 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       live = false;
     };
   }, [terminal, replyId]);
+  // 认了多少（P2-11）：结束时按争点页取一次；没有对方主张的事项不写
+  useEffect(() => {
+    if (!terminal || !replyId || !matterId) return;
+    let live = true;
+    casework
+      .issues(matterId)
+      .then((v) => live && setTally(issueTally(v.issues)))
+      .catch(() => live && setTally(null));
+    return () => {
+      live = false;
+    };
+  }, [terminal, replyId, matterId]);
   // 第 75 批（评审 §4 第 22 条）：摘要不带角标——取答复摘要全文与本次主文书里写到的事项事实（与预览角标同一来源：确认记录），
   // 摘要下写一句已确认 / 未确认几处、逐段状态见右侧预览。主文书：按方法的主交付物名认，认不出取第一份交付文件
   const primaryDoc = doneFiles.current.find((a) => isPrimaryFile(String(a.filename ?? ""), primaryName)) ?? doneFiles.current[0] ?? null;
@@ -509,13 +598,8 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       live = false;
     };
   }, [terminal, replyId, primaryId, factsNonce]);
-  const replyFactsLine =
-    summaryFacts && summaryFacts.key === summaryKey
-      ? summaryFactsLine([
-          { name: "答复摘要全文", marks: summaryFacts.reply },
-          ...(primaryDoc ? [{ name: `《${nameOf(primaryDoc)}》`, marks: summaryFacts.primary }] : []),
-        ])
-      : null;
+  // 按主文书数：签发看的是它
+  const factsOpen = summaryFacts && summaryFacts.key === summaryKey ? pendingFacts([{ name: "", marks: summaryFacts.primary.length > 0 ? summaryFacts.primary : summaryFacts.reply }]) : { proposed: 0, unlisted: 0, said: "" };
   /** 结束后的排法（V18 A1）：结果在上、过程收起；对账中仍要律师逐项核实，沿用运行中的排法。 */
   const doneLayout = terminal && status !== "reconciling";
   const [processOpen, setProcessOpen] = useState(false);
@@ -523,6 +607,9 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   const unreviewed = doneFiles.current.filter((a) => a.status === "draft" || a.status === "pending_review").length;
   const [showDetail, setShowDetail] = useState(false);
   const steps = showDetail ? allSteps : allSteps.filter((x) => x.level === "lawyer");
+  // 已经记成“过程中写的话”的那一段不再当成正在说的
+  const talking = !terminal && liveText.trim() !== "" && !allSteps.some((x) => x.said?.endsWith(liveText.trim().slice(-400)));
+  const live = useLiveThought(progress?.thought, allSteps, !terminal && !foreign);
   const hiddenSteps = allSteps.length - allSteps.filter((x) => x.level === "lawyer").length;
   const toolFacts = useMemo(() => openToolsOf(events), [events]);
   const badges = currentBadges({
@@ -560,7 +647,22 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
     };
   }, [runId, privacyTick, terminal]);
   const citationEvent = useMemo(() => [...events].reverse().find((e) => e.type === "citations.verified"), [events]);
-  const paneCollapsed = rightCollapsed({ artifactsLoaded, artifactCount: artifacts.length, hasRisk: !!risk, hasCitations: !!citationEvent, userExpanded: paneOpened });
+  /** 律师自己收起了右栏 */
+  const [paneShut, setPaneShut] = useState(false);
+  /** “以前的几个版本”：打开右栏的版本下拉，停在旧版那一组 */
+  const [reveal, setReveal] = useState<{ n: number; at?: string | undefined }>({ n: 0 });
+  const openPane = (t?: RightTab): void => {
+    if (t) {
+      tabTouched.current = true;
+      setTab(t);
+    }
+    setPaneShut(false);
+    setPaneOpened(true);
+  };
+  const tail = useTail(!terminal, { key: outlineKey ?? firstCardKey, at: () => (outlineKey ? outlineRef.current : cardsRef.current) });
+  const turnRef = useRef<HTMLDivElement>(null);
+  const [copied, setCopied] = useState(false);
+  const paneCollapsed = paneShut || rightCollapsed({ artifactsLoaded, artifactCount: artifacts.filter((a) => a.kind !== "a1_agent_draft").length, hasRisk: !!risk, hasCitations: !!citationEvent, userExpanded: paneOpened });
   const inputDocs = useMemo(() => {
     let ids: string[] = [];
     try {
@@ -607,49 +709,19 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
 
   /** 重新运行被拒：同一事项另有进行中的任务（复核 B4-B12：409 带那个任务的编号）。 */
   const [retryBusyRun, setRetryBusyRun] = useState<string | null>(null);
-  const retry = async () => {
+  const again = async (f: () => Promise<Started>, done: (r: { run_id: string }) => void | Promise<void>) => {
     setBusy(true);
     setErr("");
     setRetryBusyRun(null);
-    try {
-      const cur = await api.getRun(runId);
-      await api.retryRun(runId, cur.run.status_version);
-      await refresh();
-    } catch (e) {
-      setErr((e as Error).message);
-      setRetryBusyRun(busyRunOfError(e));
-    } finally {
-      setBusy(false);
-    }
+    const r = await f();
+    if ("error" in r) {
+      setErr(r.error);
+      setRetryBusyRun(r.busyRun);
+    } else await done(r);
+    setBusy(false);
   };
-
-  /**
-   * 第 78 批“接着做”（断点续跑）：卡住、超时或中途失败的 Agent 任务，在原会话上从停下的地方继续（已读的材料、工作清单、已交出的文件都在），
-   * 不从头重跑。材料范围与方法沿用原任务（内核同样强制），数据去向与原任务相同，所以一键发起，不再弹确认。
-   */
-  const resume = async (redirect?: string) => {
-    setBusy(true);
-    setErr("");
-    setRetryBusyRun(null);
-    const goal = redirect?.trim() || RESUME_GOAL;
-    try {
-      const docs: string[] = Array.isArray(run?.input_snapshot?.document_version_ids) ? run.input_snapshot.document_version_ids : [];
-      const est = await api.estimate(matterId, { scenario: "a1.agent_task", document_version_ids: docs, goal });
-      const dw = est.data_where ?? { start_blocked: false };
-      if (dw.start_blocked) {
-        setErr(String(dw.warning ?? "现在不能接着做"));
-        if (dw.block_kind === "busy" && typeof dw.busy_run_id === "string") setRetryBusyRun(dw.busy_run_id);
-        return;
-      }
-      const r = await api.startRun(matterId, { estimate_id: est.estimate_id, idempotency_key: `${runId}-resume-${Date.now()}`, goal, title: redirect ? `${runTitle(run).slice(0, 34)}（改方向重写）` : resumeTitle(runTitle(run)), plan_first: false, followup_of: runId, resume: true });
-      nav(`/run/${r.run_id}/${matterId}`);
-    } catch (e) {
-      setErr((e as Error).message);
-      setRetryBusyRun(busyRunOfError(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const retry = () => again(() => retryRun(runId), (r) => (r.run_id === runId ? refresh() : nav(`/run/${r.run_id}/${matterId}`)));
+  const resume = (redirect?: string) => again(() => resumeRun(matterId, runId, run, redirect), (r) => nav(`/run/${r.run_id}/${matterId}`));
 
   /** 按节交付时停下改方向（V55 B2b）：还在写的先停，再接着原来的对话按律师的话重写。 */
   const redirect = async (words: string) => {
@@ -670,6 +742,9 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       const dw = est.data_where ?? { preview: "", warning: null, start_blocked: false };
       // 事项里另有进行中的任务（复核 B4-B13）：与开始面板同样给出“查看进行中的任务”
       const busyRunId = dw.block_kind === "busy" && typeof dw.busy_run_id === "string" ? dw.busy_run_id : null;
+      // 问一句、写明不用改文件的：没有要他先看的提示就直接答，不弹确认（V57 界面评审）
+      const ok = !dw.start_blocked && !dw.warning && dw.block_kind !== "suspects";
+      if (ok && !reviewApply && answerFirst(text) && (await api.getMatter(matterId).then((m) => m.run_policy?.allowed_modes.includes("chat"), () => false))) return await sendFollowUp(est.estimate_id, text, { mode: "chat" });
       setFollowConfirm({ estimate_id: est.estimate_id, points_display: est.points_display, preview: String(dw.preview ?? ""), warning: dw.warning ?? null, blocked: !!dw.start_blocked, busyRunId, ...(dw.send_summary ? { sendSummary: dw.send_summary } : {}), mustReview: dw.block_kind === "suspects" });
       setFollowRaise(false);
     } catch (e) {
@@ -678,22 +753,75 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       setBusy(false);
     }
   };
-  const followUp = async () => {
-    const text = followText.trim();
-    if (!text || !followConfirm) return;
+  const ownDrafts = useMemo(
+    () =>
+      doneFiles.current
+        .filter((a) => /\.(?:docx|xlsx)$/i.test(String(a.filename ?? "")))
+        .map((a) => ({ title: restoredPlain(String(a.filename).replace(/\.(?:docx|xlsx)$/i, ""), tokenMap), version: Number(a.version) || 1, artifact_version_id: String(a.artifact_version_id), table: /\.xlsx$/i.test(String(a.filename)) }))
+        .sort((a, b) => Number(a.table) - Number(b.table)),
+    [doneFiles, tokenMap],
+  );
+  // 后面的任务可能又改出了新版：做完以后问一次本事项各份稿子的最新版
+  const [latestDrafts, setLatestDrafts] = useState<MatterDraft[]>([]);
+  useEffect(() => {
+    if (!terminal || ownDrafts.length === 0) return;
+    let off = false;
+    void matterAsk.context(matterId, null).then((c) => !off && setLatestDrafts(c.drafts ?? []), () => {});
+    return () => {
+      off = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [terminal, matterId, runId, doneFiles]);
+  const newer = useMemo(() => newerDrafts(ownDrafts, latestDrafts), [ownDrafts, latestDrafts]);
+  // 这句追问要改的是这件事写的哪一份：点了名的认名字，要改又没点名的认主文书；只是问一句的不写。改的总是最新那一版
+  const editing = useMemo(() => followTarget(followText, ownDrafts, latestDrafts, runId), [followText, ownDrafts, latestDrafts, runId]);
+  /** 说的是别的那件事写的：带着这句话去那一件；那一件接不上的，到文书页改。 */
+  const goThere = (d: MatterDraft): void => {
+    const to = d.follow ? { key: runWords(d.follow.run_id), href: `/run/${d.follow.run_id}/${matterId}` } : { key: docWords(String(d.artifact_version_id)), href: `/doc/${d.artifact_version_id}` };
+    keep(to.key, followText);
+    nav(to.href);
+  };
+  /** 几份都像：他点了哪一份，就把名字写进他那句话里，发出去的和他看到的是同一句。 */
+  const nameTarget = (title: string): void => {
+    setFollowText((t) => `《${title}》：${t}`);
+    if (followConfirm) {
+      setFollowConfirm(null);
+      setFollowAsk(true);
+    }
+  };
+  // 补充材料刚并进来：等范围算好再出确认卡
+  const [followAsk, setFollowAsk] = useState(false);
+  useEffect(() => {
+    if (!followAsk) return;
+    setFollowAsk(false);
+    void prepareFollowUp();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [followAsk, followDocIds]);
+  /** 追问里附的文件：存进本事项，并勾成这一轮的补充材料 */
+  const followUpload = async (blob: Blob, name: string) => {
+    const r = await attachToMatter(matterId, realFile(blob as File));
+    if (r.fails.length > 0) setErr(r.fails.join("\n"));
+    if (r.go) nav(r.go);
+    if (r.documentIds.length === 0) throw new Error(r.fails[0] ?? "这份文件没有加进材料");
+    setDocs((await api.getMatter(matterId)).documents);
+    setFollowAdd((ids) => [...new Set([...ids, ...r.documentIds])]);
+    setFollowConfirm(null);
+    return { fileId: r.documentIds[0]!, name, mediaType: "" };
+  };
+  const sendFollowUp = async (estimateId: string, text: string, how: { mode?: RunMode }) => {
     setBusy(true);
     setErr("");
     try {
-      // 档位沿用上一轮（内核同样强制）；问答档只有勾选“本轮允许写入草稿”才改为默认档，并留痕
+      // 档位沿用上一轮（内核同样强制）；问答档只有勾选“这次要改文件”才改为默认档，并留痕
       const raise = prevMode === "chat" && followRaise;
       const r = await api.startRun(matterId, {
-        estimate_id: followConfirm.estimate_id,
+        estimate_id: estimateId,
         idempotency_key: `${runId}-followup-${Date.now()}`,
         goal: text,
         plan_first: false,
         followup_of: runId,
         ...(followLength ? { length_target: followLength } : {}),
-        ...(raise ? { mode: "default" as RunMode, mode_raise_confirmed: true } : {}),
+        ...(raise ? { mode: "default" as RunMode, mode_raise_confirmed: true } : how),
         // 按勾选的复核意见修改（D-223）：这一轮内核不再独立复核、不再自动修改；律师把那段指示整个改掉了就按普通追问
         ...(reviewApply && text.startsWith(REVIEW_APPLY_HEAD) ? { review_apply: true } : {}),
       });
@@ -714,6 +842,12 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       setBusy(false);
     }
   };
+  const followUp = async () => {
+    const text = followText.trim();
+    // 同名的有几份、先当成这一页的：把是哪一份写进话里，助手看到的和他看到的一样
+    const which = editing?.others?.length && !editing.other ? `\n${targetLine(editing.picks[0]!)}` : "";
+    if (text && followConfirm) await sendFollowUp(followConfirm.estimate_id, `${text}${which}`, {});
+  };
 
   const decide = async (card: ApprovalCard, d: { decision: "approve" | "reject"; scope?: "once" | "task"; variant?: "original" | "generalized"; feedback?: string }) => {
     setBusy(true);
@@ -727,10 +861,44 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       setBusy(false);
     }
   };
+  // 任务进行中带上没勾的材料（V57 产品负责人评审）。敏感事项里有没核对的姓名时先核对，核对完接着带
+  const [bringCheck, setBringCheck] = useState<{ ids: string[]; skip: boolean } | null>(null);
+  const bringNow = async (ids: string[], namesSeen = false): Promise<void> => {
+    try {
+      await api.bring(runId, ids, namesSeen);
+    } catch (e) {
+      const kind = (e as { detail?: { block_kind?: string } }).detail?.block_kind;
+      if (kind === "suspects" || kind === "suspects_ask") setBringCheck({ ids, skip: kind === "suspects_ask" });
+      throw e;
+    }
+    setFollowAdd((x) => x.filter((id) => !ids.includes(id)));
+    setFollowAddOpen(false);
+    await refresh();
+  };
+  const bringPicked = async (ids: string[], namesSeen = false): Promise<void> => {
+    setBusy(true);
+    setErr("");
+    try {
+      await bringNow(ids, namesSeen);
+      tail.toEnd();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
   const answer = async (q: QuestionCard, answers: Parameters<typeof api.answer>[2]) => {
     setBusy(true);
     setErr("");
     try {
+      // 选了“带上《某份》再继续”的，先真的带上，再把答案交给助手
+      const { ids, unsure } = bringsIn(q.questions, answers, extraDocs, (t) => restoredPlain(t, tokenMap));
+      if (unsure.length > 0) {
+        setFollowAdd(ids);
+        setFollowAddOpen(true);
+        return setErr(`你选的这一项，事项里有 ${unsure.length} 份材料都对得上：在输入框上面勾好要带的，点“带上”，再提交这一题。`);
+      }
+      if (ids.length > 0) await bringNow(ids);
       await api.answer(runId, q.question_id, answers, stateVersion);
       await refresh();
     } catch (e) {
@@ -744,6 +912,10 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   // V55 §4.2：论点确认时，对方主张还有没定回应的先说清楚——没定的在稿里一律留空（真实任务：律师以为确认论点就够了，拿到的是满篇占位）
   const [openIssues, setOpenIssues] = useState<{ line: string; most: boolean } | null>(null);
   const outlineId = outline?.outline_id ?? null;
+  const stanceRef = useRef<string | null>(null);
+  stanceRef.current = matter?.stance ?? null;
+  const taskRef = useRef<{ skill?: string | null; goal?: string | null }>({});
+  taskRef.current = { skill: run?.input_snapshot?.skill ?? null, goal: run?.goal ?? run?.input_snapshot?.goal ?? null };
   useEffect(() => {
     if (!outlineId) return setOpenIssues(null);
     let live = true;
@@ -752,7 +924,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
         (v) => {
           const c = countOpponent(v.issues);
           const line = undecidedLine(c);
-          if (live) setOpenIssues(line ? { line, most: mostlyUndecided(c) } : null);
+          if (live) setOpenIssues(line ? { line, most: mostlyUndecided(c, stanceRef.current, taskRef.current) } : null);
         },
         () => live && setOpenIssues(null),
       );
@@ -764,21 +936,28 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       window.removeEventListener("focus", read);
     };
   }, [outlineId, matterId]);
-  const confirmOutline = async (decisions: Parameters<typeof api.decideOutline>[2], note: string, confirmFacts: boolean) => {
+  const canFollow = run?.scenario === "a1.agent_task" && !!run?.is_mine && !foreign && (matter?.lifecycle ?? "active") === "active" && (status === "succeeded" || status === "partial");
+  const confirmOutline = async (decisions: Parameters<typeof api.decideOutline>[2], note: string, confirmFacts: boolean, also: string[]) => {
     if (!outline) return;
     setBusy(true);
     setErr("");
     try {
       await confirmAndAnswer({
-        decide: () => api.decideOutline(matterId, outline.outline_id, decisions, note, confirmFacts),
+        decide: () => api.decideOutline(matterId, outline.outline_id, decisions, note, confirmFacts, also),
         answer: outlineQ && outlineQ.others === 0 ? () => api.answer(runId, outlineQ.question_id, outlineAnswer(outlineQ, true), stateVersion) : null,
       });
       await refresh();
     } catch (e) {
       setErr((e as Error).message);
-    } finally {
       setBusy(false);
+      return;
     }
+    setBusy(false);
+    if (!terminal) return;
+    // 任务已经停下：确认完接着起草，走追问那一套（先给他看一眼发什么）
+    setFollowText(OUTLINE_GO);
+    void prepareFollowUp(OUTLINE_GO);
+    followWrapRef.current?.scrollIntoView({ block: "center" });
   };
   const stopOutline = async () => {
     if (!outlineQ) return;
@@ -800,6 +979,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
         matterId={matterId}
         documentVersionId={workbench.doc}
         runId={runId}
+        stage={status}
         agreement={{ stance: matter?.stance ? stanceLabel(matter.stance) : null, method: methodShort(run, skillTitles, skillVersions), jurisdiction: matter?.jurisdiction ? jurisdictionLabel(matter.jurisdiction) : null }}
         readOnly={(matter?.lifecycle ?? "active") !== "active"}
         onClose={() => {
@@ -817,46 +997,27 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   // ——— 页面各块（V18 A1：运行中与结束后两种排法共用）———
   // 等你确认（第 51 批）：时间线最后一步就是那张待确认的卡（“需要你定一下”）时，把它画成橙色“轮到你”节点，不再另加一行重复
   const pendingCount = terminal ? 0 : approvals.length + questions.length;
+  // 提问按题数说，确认按件数说（V57 第六轮界面评审小项：两道题写成“下面有 1 项”）
+  const askedN = questions.reduce((n, q) => n + q.questions.length, 0);
+  const pendingWhat = [approvals.length > 0 ? `${approvals.length} 件要确认` : "", askedN > 0 ? `${askedN} 个问题` : ""].filter(Boolean).join("、");
   const lastStep = steps.at(-1);
   const youKey = pendingCount > 0 && lastStep?.icon === "wait" ? lastStep.key : null;
   const timelineEl = !runLoaded ? (
     <TimelineSkeleton />
   ) : (
     <div className="timeline">
-      {foldDoneSteps(groupSubtaskSteps(steps)).map((it) =>
-        it.kind === "fold" ? (
-          // 第 55 批：一长串做完的步骤折成一行（展开看逐步），把“现在在做什么 / 等你定什么”留在一屏之内
-          <details key={it.key} className="step step-ok step-group step-fold">
-            <summary>
-              <span className="step-dot" aria-hidden="true" />
-              <span className="step-body">
-                <span className="step-title">
-                  已完成 {it.items.length} 步<span className="step-fold-more"> · 展开</span>
-                </span>
-              </span>
-            </summary>
-            {it.items.map((x) => (x.kind === "step" ? <StepRow key={x.step.key} s={x.step} now={now} tokenMap={tokenMap} label={x.label} showTime={x.step.level === "detail" || keySteps.has(x.step.key)} /> : null))}
-          </details>
-        ) : it.kind === "step" ? (
-          <StepRow key={it.step.key} s={it.step} now={now} tokenMap={tokenMap} label={it.label} showTime={it.step.level === "detail" || keySteps.has(it.step.key)} you={it.step.key === youKey ? pendingCount : 0} />
-        ) : (
-          // 子任务折叠（Y4 #33，复核 S7B-05）：同一子任务的步骤只显示一行，展开看逐步
-          <details key={it.key} className={`step step-${it.failed ? "fail" : it.done ? "ok" : "wait"} step-sub step-group`}>
-            <summary>
-              <span className="step-dot">{it.failed ? <Icon.x /> : it.done ? <Icon.check /> : null}</span>
-              <span className="step-body">
-                <span className="step-title">
-                  <span className="tag tag-sub">{it.label}</span>
-                  {it.failed ? "有一步没有完成" : it.done ? "已完成" : `进行中：${it.steps.at(-1)!.title}`}
-                  <span className="muted"> · 共 {it.steps.length} 步 · 展开</span>
-                </span>
-              </span>
-            </summary>
-            {it.steps.map((s) => (
-              <StepRow key={s.key} s={s} now={now} tokenMap={tokenMap} showTime={s.level === "detail" || keySteps.has(s.key)} />
-            ))}
-          </details>
-        ),
+      <Flow
+        items={flowOf(steps)}
+        names={tokenMap}
+        running={!terminal && pendingCount === 0 && !foreign}
+        live={live}
+        row={(s) => <StepRow key={s.key} s={s} now={now} tokenMap={tokenMap} showTime={s.level === "detail" || keySteps.has(s.key)} you={s.key === youKey ? `下面有 ${pendingWhat}` : ""} />}
+      />
+      {/* 正在说的话：和原厂一样直接接在过程后面逐字出现（交给律师的文书另在“正在写”里） */}
+      {talking && (
+        <div className="flow-said" aria-live="polite" aria-busy="true">
+          <Markdown text={lawyerWords(liveText)} tokenMap={tokenMap} />
+        </div>
       )}
       {/* 等你确认（第 51 批）：时间线末尾一个橙色节点，和“AI 在做”的蓝点分开——一眼看出现在轮到谁 */}
       {!terminal && pendingCount > 0 && !youKey && (
@@ -864,7 +1025,7 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
           <span className="step-dot" aria-hidden="true" />
           <div className="step-body">
             <div className="step-line">
-              <span className="step-title">等你确认：下面有 {approvals.length + questions.length} 项</span>
+              <span className="step-title">{approvals.length === 0 ? "等你定一下" : "等你确认"}：下面有 {pendingWhat}</span>
             </div>
           </div>
         </div>
@@ -880,20 +1041,18 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
           </div>
         </div>
       )}
-      {!terminal && !(foreign && status.startsWith("waiting")) && approvals.length === 0 && questions.length === 0 && !liveText && (
-        <div className={`step ${status === "queued" ? "step-queued" : "step-active"}${pv.retry ? " step-retry" : ""}`}>
-          <span className="step-dot" aria-hidden="true">{status === "queued" ? null : <KimiPulse />}</span>
-          <div className="step-body" role="status" aria-live="polite">
-            <div className="step-line">
-              <span className="step-title">
-                {/* 排队中不是“没进展”（第 29 批：本机同时处理的任务有上限，排在后面的曾被提示“可以取消后重新运行”） */}
-                {status === "queued"
-                  ? queuedText(waitingAhead)
-                  : (pv.retry ?? (silentFor > stallThresholdMs(progress) ? "已经有一阵子没有新进展了。任务仍在运行；如果长时间没有变化，可以取消后重新运行。" : phaseLine(progress, now, toolLabel) ?? "正在处理…"))}
-              </span>
-              {/* 整个任务的已用时间（第 51 批：真实计时，不画进度；律师最长、最频繁的等待在这里） */}
-              {status !== "queued" && run?.created_at && !foreign && <RunElapsed since={run.created_at} />}
-            </div>
+      {!terminal && !(foreign && status.startsWith("waiting")) && approvals.length === 0 && questions.length === 0 && (
+        <div className="flow-now" aria-live="polite">
+          {/* 排队中不是“没进展”（第 29 批：本机同时处理的任务有上限，排在后面的曾被提示“可以取消后重新运行”） */}
+          {status === "queued" ? (
+            <span className="flow-queued" role="status">{queuedText(waitingAhead)}</span>
+          ) : (
+            <Working
+              label={pv.retry ?? longStep(events, now) ?? (silentFor > stallThresholdMs(progress) ? (artifacts.length > 0 ? "有一阵子没有新动静了，任务还在运行。已写好的都在“成果”里，可以先看；要停的话已写好的不会丢。" : "有一阵子没有新动静了，任务还在运行。一直没有变化的话，可以停掉重新运行。") : (live ? "进行中" : (phaseLine(progress, now, toolLabel) ?? "正在处理").replace(/（已 [^）]*）$/, "")))}
+              since={run?.created_at && !foreign ? Date.parse(run.created_at) : null}
+              hint={overdue}
+            />
+          )}
             {retryStoppable(pv) && run && !foreign && (
               <div className="banner-actions">
                 <ConfirmButton
@@ -913,10 +1072,9 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
                 />
               </div>
             )}
-          </div>
         </div>
       )}
-      {hiddenSteps > 0 && (
+      {terminal && hiddenSteps > 0 && (
         <button className="btn-link step-toggle" onClick={() => setShowDetail((v) => !v)}>
           {showDetail ? "收起处理细节" : `处理细节（${hiddenSteps} 条）`}
         </button>
@@ -928,14 +1086,13 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       <summary className="muted">助手在过程中的进展说明（{lastNotes.length} 条）</summary>
       {lastNotes.map((n, i) => (
         <div key={i} className="progress-note">
-          <div className="muted">{n.source}</div>
           <Markdown text={n.text} tokenMap={tokenMap} />
         </div>
       ))}
     </details>
   );
   const reconcileEl = (status === "reconciling" || (status === "failed" && unresolved.length > 0)) && (
-    <div className="card reconcile-card">
+    <div className="turn-alert is-warn">
       <div className="title">有 {unresolved.length} 个操作无法确认是否已完成</div>
       <p className="muted">
         任务中断时（例如应用意外退出）这些操作正在进行。为避免重复执行（如重复生成或覆盖文件），请您到对应位置看一眼，再逐项告诉我们结果；全部确认后即可重新运行，已完成的操作不会再做一遍。
@@ -956,18 +1113,41 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   );
   // 哪里出了问题 / 还剩什么没做（V18 A1 #3）：部分完成、失败、取消、超时时放在结果区上方；没完成的那一步与说明露在外面，过程照样收起
   const issues = doneLayout && status !== "succeeded" ? problemSteps(allSteps) : [];
-  const issueTitle: Record<string, string> = { partial: "部分完成：还有没做完的地方", failed: "任务未完成", cancelled: "任务已取消", timed_out: "任务超过时限，没有做完", expired: "任务已过期，没有做完" };
   // 12-09 走查：能“接着做”时，内核失败说明里的“点‘重新运行’”改说“接着做”（主按钮是接着做，不再让律师从头来）
-  const canResume = (status === "failed" || status === "timed_out" || status === "expired") && run?.scenario === "a1.agent_task" && unresolved.length === 0 && !foreign;
-  const hint = (t: string) => (canResume ? t.replace(/点“重新运行”/g, "点“接着做”从停下的地方继续（不行再“重新运行”）") : t);
-  const issueEl = doneLayout && status !== "succeeded" && issueTitle[status] && !(status === "failed" && unresolved.length > 0) && (
-    <div className={`card done-issue${status === "partial" ? " done-issue-partial" : " retry-card"}`} role="status">
-      <div className="title">{issueTitle[status]}</div>
+  const ways = runWays({ status, scenario: run?.scenario, unresolved: unresolved.length, foreign, followup: !!run?.input_snapshot?.followup_of });
+  const hint = (t: string) => resumeHint(t, ways.resume);
+  // 提示里写着“见《独立复核意见》”的，点名字就在右边打开（V56 第六轮界面评审 Q17）
+  const reviewNoteRow = [...artifacts].reverse().find((a) => a.kind === "a1_review_note");
+  const noteText = (t: string) => {
+    const at = reviewNoteRow ? t.indexOf("《独立复核意见》") : -1;
+    if (at < 0) return renderTokens(t, tokenMap);
+    return (
+      <>
+        {renderTokens(t.slice(0, at), tokenMap)}
+        <button type="button" className="btn-link" onClick={() => { tabTouched.current = true; setTab("artifact"); pickArtifact(reviewNoteRow!.artifact_version_id); }}>《独立复核意见》</button>
+        {renderTokens(t.slice(at + 8), tokenMap)}
+      </>
+    );
+  };
+  // 做完了但有要律师核对的事（内核 run.succeeded 的 remaining）：原先完成后这里什么都不显示
+  const checkList = status === "succeeded" ? remainingOf(allSteps) : [];
+  const issueEl = checkList.length > 0 ? (
+    <div className="turn-alert is-warn" role="status">
+      <div className="title">做完了，还有要你核对的</div>
+      <ul className="turn-alert-list">
+        {checkList.map((t) => (
+          <li key={t}>{noteText(t)}</li>
+        ))}
+      </ul>
+    </div>
+  ) : doneLayout && status !== "succeeded" && ISSUE_TITLE[status] && !(status === "failed" && unresolved.length > 0) && (
+    <div className={`turn-alert${status === "partial" ? " is-warn" : status === "cancelled" ? "" : " is-bad"}`} role="status">
+      <div className="title">{ISSUE_TITLE[status]}</div>
       {issues.length > 0 && (
-        <ul className="done-issue-list">
+        <ul className="turn-alert-list">
           {issues.map((s) => (
             <li key={s.key}>
-              <span>{hint(s.title)}</span>
+              <span>{noteText(hint(s.title))}</span>
               {s.detail && !(foreign && /重新运行|导出诊断/.test(s.detail)) && <div className="muted">{renderTokens(hint(s.detail), tokenMap)}</div>}
             </li>
           ))}
@@ -977,16 +1157,16 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
       {foreign && status === "failed" && <p className="muted">{`这个任务是在${foreignWhere}上发起的：要重新运行或导出诊断信息，请在${foreignWhere}上操作。`}</p>}
       {run?.terminal_reason && !foreign && !issues.some((s) => s.title === String(run.terminal_reason) || s.detail === String(run.terminal_reason)) && <p className="muted">{hint(String(run.terminal_reason))}</p>}
       {!foreign && refundLine(run?.refund) && <p className="muted">{refundLine(run?.refund)}</p>}
-      {(status === "failed" || status === "timed_out" || status === "expired") && run && !foreign && (
+      {(ways.resume || ways.retry) && run && !foreign && (
         <div className="card-actions">
-          {run.scenario === "a1.agent_task" && unresolved.length === 0 && (
-            <button className="btn-primary" disabled={busy} onClick={() => void resume()} title="在原来的对话上从停下的地方继续：已读的材料、已交出的文件都保留，不从头重做">
+          {ways.resume && (
+            <button className="btn-primary" data-next disabled={busy} onClick={() => void resume()} title="在原来的对话上从停下的地方继续：已读的材料、已交出的文件都保留，不从头重做">
               接着做
             </button>
           )}
-          {status === "failed" && (
-            <button className={run.scenario === "a1.agent_task" && unresolved.length === 0 ? "btn-ghost" : "btn-primary"} disabled={busy} onClick={() => void retry()}>
-              重新运行
+          {ways.retry && (
+            <button className={ways.resume ? "btn-ghost" : "btn-primary"} disabled={busy} title={status === "cancelled" ? "照原来的说明、材料和参数从头做一次；写到一半的文件不带过去" : undefined} onClick={() => void retry()}>
+              {status === "cancelled" ? "从头再来" : "重新运行"}
             </button>
           )}
           {retryBusyRun && (
@@ -1001,72 +1181,143 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   const partsEl = !foreign && drafts.map((d) => (
     <DraftPartsPanel key={d.title} draft={d} matterId={matterId} runId={runId} live={!terminal} mine={!!run?.is_mine && (matter?.lifecycle ?? "active") === "active"} canRedirect={status !== "succeeded" && status !== "partial"} tokenMap={tokenMap} onRedirect={redirect} onSaved={(id) => nav(`/doc/${id}`)} />
   ));
+  const riskDone = !!risk && risk.decided >= risk.total;
+  // 助手审查时一并出了修订稿：意见和修订稿是一件事，哪边定都算（V57 产品负责人评审）
+  const inRevision = !!revision && !!risk?.inRevision;
+  const toRevision = !!revision && (riskDone || inRevision);
   const riskEl = risk && (risk.docs.length > 0 || risk.unlinked > 0) && (
-    <div className="card risk-entry">
-      <div className="title">
-        本任务提出了 {risk.total} 项审查意见{risk.highOpen > 0 ? `，其中 ${risk.highOpen} 项重大风险待你处理` : ""}
+    <div className="turn-card">
+      <div className="turn-card-head">
+        <KimiIcon name="check-list" size="sm" />
+        {risk.total} 项审查意见
+        <span className="turn-card-side">
+          重大 {risk.bySeverity.high} · 一般 {risk.bySeverity.mid} · 提示 {risk.bySeverity.low}
+          {risk.decided > 0 ? ` · 已处理 ${risk.decided}/${risk.total}` : ""}
+        </span>
       </div>
-      <p className="muted">
-        {risk.decided >= risk.total
-          ? revision
-            ? `${risk.total} 项意见都已处理，修订稿已生成：打开后逐处核对，改好再送签发。`
-            : `${risk.total} 项意见都已处理：在审查工作台生成带修订痕迹的 Word 修订稿（原件不改动）。`
-          : `逐项接受、修改或不采纳后，可一键生成带修订痕迹和批注的 Word 修订稿（原件不改动）。已处理 ${risk.decided}/${risk.total}。`}
-      </p>
-      {/* 全部处理完且已有修订稿：首屏主按钮换成“下载修订稿（Word）”，次按钮“提交复核”（Z3 评审 #3） */}
-      {risk.decided >= risk.total && revision && (
+      <div className="turn-card-body">
+        {!riskDone && risk.top.length > 0 && (
+          <ol>
+            {risk.top.map((t, i) => (
+              <li key={i}>{renderTokens(cutKeepingTokens(t.issue, 60), tokenMap)}</li>
+            ))}
+          </ol>
+        )}
+        <p className="muted">
+          {riskDone
+            ? revision
+              ? risk.unwritten > 0
+                ? `意见都定了，其中 ${risk.unwritten} 条你接受了、修订稿里还没有：到审查工作台写进去，或者撤回。`
+                : "意见都已处理，修订稿已经出了：打开看一遍，改好再送签发。"
+              : "意见都已处理：在审查工作台生成带修订痕迹的 Word 修订稿，原件不改。"
+            : inRevision
+              ? `修订稿已经出了，还有 ${risk.total - risk.decided} 条没定。在修订稿里逐处定，或者在审查工作台对着理由和底线定，两边是同一份。`
+              : "逐项接受、修改或拒绝后，生成带修订痕迹和批注的 Word 修订稿，原件不改。"}
+        </p>
         <div className="card-actions">
-          {/* V55：修订稿打开就是成果页——逐处取舍、改字、送签发都在那里 */}
-          <button className="btn-primary" onClick={() => nav(docHref(revision.artifact_version_id, revision.filename))}>打开修订稿</button>
-          <button className="btn-ghost" onClick={() => downloadOne(revision)}>下载修订稿（Word）</button>
-          {revision.status === "pending_review" && (
-            <button className="btn-ghost" onClick={() => nav(signHref(revision.artifact_version_id, revision.filename))}>去复核 / 签发</button>
+          {/* 全部处理完且已有修订稿：主按钮换成打开它（Z3 评审 #3）；V55：逐处取舍、改字、送签发都在成果页 */}
+          {toRevision && (
+            <>
+              <button className="btn-primary" onClick={() => nav(docHref(revision.artifact_version_id, revision.filename))}>打开修订稿</button>
+              <button className="btn-ghost" onClick={() => downloadOne(revision)}>下载修订稿（Word）</button>
+              {riskDone && revision.status === "pending_review" && (
+                <button className="btn-ghost" onClick={() => nav(signHref(revision.artifact_version_id, revision.filename))}>去签发</button>
+              )}
+            </>
+          )}
+          {risk.docs.map((d, i) => (
+            // 每屏最多一个黑色主按钮（Y4 V-5）：多份文书时只有第一份用主按钮
+            <button key={d} className={i === 0 && !toRevision ? "btn-primary" : "btn-ghost"} onClick={() => setWorkbench({ doc: d })}>
+              打开审查工作台{risk.docs.length > 1 ? `：${docs.find((x) => x.document_version_id === d)?.filename ?? ""}` : ""}
+            </button>
+          ))}
+          {risk.unlinked > 0 && (
+            <button className="btn-ghost" onClick={() => setWorkbench({ doc: null })}>
+              未关联合同的意见（{risk.unlinked}）
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+  const canFollowUp = run?.scenario === "a1.agent_task" && !!run?.is_mine && !foreign && (matter?.lifecycle ?? "active") === "active" && (status === "succeeded" || status === "partial");
+  const summaryEl = terminal && replyText.trim() && reply && (
+    <div className="turn-reply">
+      {/* 你点过的决定没有照写：放在最前面，不靠助手自己说（第十一轮界面评审 V2） */}
+      {unmet.length > 0 && (
+        <div className="turn-note is-warn" role="note">
+          {unmetHead(unmet)}
+          <ul>
+            {unmet.map((x, i) => (
+              <li key={i}>{renderTokens(unmetLine(x), tokenMap)}</li>
+            ))}
+          </ul>
+          {canFollowUp && (
+            <button
+              className="btn-link"
+              disabled={busy}
+              onClick={() => {
+                const text = unmetAsk(unmet.map((x) => ({ ...x, want: restoredPlain(x.want, tokenMap), chose: restoredPlain(x.chose, tokenMap) })));
+                setFollowText(text);
+                void prepareFollowUp(text);
+              }}
+            >
+              改回我选的写法
+            </button>
           )}
         </div>
       )}
-      <div className="card-actions">
-        {risk.docs.map((d, i) => (
-          // 每屏最多一个黑色主按钮（Y4 V-5）：多份文书时只有第一份用主按钮
-          <button key={d} className={i === 0 && !(risk.decided >= risk.total && revision) ? "btn-primary" : "btn-ghost"} onClick={() => setWorkbench({ doc: d })}>
-            打开审查工作台{risk.docs.length > 1 ? `：${docs.find((x) => x.document_version_id === d)?.filename ?? ""}` : ""}
-          </button>
-        ))}
-        {risk.unlinked > 0 && (
-          <button className="btn-ghost" onClick={() => setWorkbench({ doc: null })}>
-            未关联合同的意见（{risk.unlinked}）
-          </button>
-        )}
-      </div>
-    </div>
-  );
-  // ①一句话结论：最新一份答复摘要的前三行（UIUX 增量评审 D-1：全文在右栏，同一份内容不读两遍）
-  const summaryEl = terminal && replyText.trim() && reply && (
-    <div className="answer answer-summary done-summary">
-      <div className="pane-title">结论 · 答复摘要（草稿）</div>
-      {summaryLines(replyText).map((l, i) => (
-        <p key={i}>{renderTokens(l, tokenMap)}</p>
-      ))}
-      {replyFactsLine && (
-        <p className={`done-summary-facts${replyFactsLine.warn ? " is-warn" : ""}`} role="note">
-          {replyFactsLine.text}
+      {revisedLines.length === 1 && <p>{renderTokens(revisedLines[0]!, tokenMap)}</p>}
+      {revisedLines.length > 1 && <ul>{revisedLines.map((x, i) => <li key={i}>{renderTokens(x, tokenMap)}</li>)}</ul>}
+      {beyond && <p>你没有要求、顺带改了的：{renderTokens(summaryClip(beyond), tokenMap)}</p>}
+      <ReplyText now text={reviewLeft(issues.length > 0 ? withoutCheckNote(replyText) : replyText, reviewOpen)} names={tokenMap} />
+      {staleDue.length > 0 && (
+        <p className="turn-note is-warn" role="note">
+          收到日期后来更正过，这份答复没跟着改：{staleDue.join("；")}
         </p>
       )}
+      {tally && doneFiles.current.length > 0 && <p className="turn-note">{tally}</p>}
+    </div>
+  );
+  const wrote = doneFiles.current.length > 0; // 没有出文件的，说的是答复，也不提签发
+  const where = wrote ? "文书" : "答复";
+  // 写着这些事实的那一份已经签发了，就不再催着核对（V57 第五轮界面评审该改 8）
+  const primaryNow = doneFiles.current.find((x) => x.artifact_version_id === primaryId);
+  const primaryOpen = primaryNow ? primaryNow.status === "draft" || primaryNow.status === "pending_review" : unreviewed > 0;
+  const factsEl = terminal && (primaryOpen || !wrote) && (factsOpen.proposed > 0 || factsOpen.unlisted > 0) && (
+    <p className={factsOpen.proposed > 0 ? "turn-note is-warn" : "turn-note"} role="note">
+      {factsOpen.proposed > 0 && (
+        <>
+          {where}里有 {factsOpen.proposed} 条案件事实还没确认{wrote && primaryOpen ? "，签发前核对一遍" : ""}。
+          <button type="button" className="btn-link" onClick={() => nav(`/matter/${matterId}/facts`)}>去核对</button>
+        </>
+      )}
+      {factsOpen.unlisted > 0 && <span className="muted">{`${where}里有 ${factsOpen.said}`}</span>}
+    </p>
+  );
+  const replyActs = summaryEl && (
+    <div className="turn-acts">
       <button
-        className="btn-link"
-        onClick={() => {
-          tabTouched.current = true;
-          pickArtifact(String(reply.artifact_version_id));
-          setTab("artifact");
-        }}
+        type="button"
+        className="run-top-btn"
+        title={copied ? "已复制" : "复制答复"}
+        aria-label={copied ? "已复制" : "复制答复"}
+        onClick={() =>
+          void navigator.clipboard.writeText(restoredPlain(replyText, tokenMap)).then(
+            () => (setCopied(true), setTimeout(() => setCopied(false), 1600)),
+            () => setErr("没有复制成功，请选中文字后按 ⌘C 或 Ctrl+C"),
+          )
+        }
       >
-        在右侧查看全文 →
+        <KimiIcon name={copied ? "check" : "copy"} size="sm" /> {copied ? "已复制" : "复制"}
       </button>
+      {run?.finished_at && <time dateTime={run.finished_at}>{fmtWhen(run.finished_at, now)}</time>}
     </div>
   );
   const reusedEl = terminal && (status === "succeeded" || status === "partial") && reused.length > 0 && (
-    <div className="card done-files">
+    <div className="turn-alert">
       <div className="title">这次的结果与之前一次任务完全相同，沿用了那次的{reused.length > 1 ? ` ${reused.length} 份` : ""}文件</div>
-      <p className="muted">内容一字不差时不另存一份新版本，复核与签发都在原来那份上进行。</p>
+      <p className="muted">内容一字不差时不另存一份新版本，送签发和签发都在原来那份上进行。</p>
       <div className="banner-actions">
         <button className="btn-ghost btn-sm" onClick={() => nav(`/review/${reused[0]!.artifact_version_id}`)}>
           打开那份文件
@@ -1085,75 +1336,106 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
     pickArtifact(a.artifact_version_id);
     setTab("artifact");
   };
-  const fileItem = (a: any, opts: { primary?: boolean } = {}) => (
-    <li key={a.artifact_version_id} className={selected === a.artifact_version_id ? "on" : undefined}>
-      <FileTypeTag filename={String(a.filename ?? "")} />
-      <button className="btn-link done-file-name" title={restoredPlain(String(a.filename ?? ""), tokenMap)} onClick={() => openInPane(a)}>
-        {nameOf(a)}
-      </button>
-      {opts.primary && isPrimaryFile(String(a.filename ?? ""), primaryName) && <span className="tag tag-gray">主文书</span>}
-      {Number(a.version) > 1 && <span className="muted done-file-ver">第 {a.version} 版</span>}
-      {lengthText(a.length, { short: true }) && <span className="muted done-file-ver">{lengthText(a.length, { short: true })}</span>}
-      {overText(a.length) && <span className="length-over">{overText(a.length)}</span>}
-      <span className="spacer" />
-      <button className="btn-ghost btn-sm" onClick={() => openInPane(a)}>
-        预览
-      </button>
-      <button className="btn-ghost btn-sm" onClick={() => downloadOne(a)}>
-        {downloadLabel(String(a.filename ?? ""))}
-      </button>
-    </li>
-  );
+  const fileItem = (a: any, opts: { primary?: boolean } = {}) => {
+    const word = isWord(a.filename);
+    const size = lengthText(a.length, { short: true, since: a.since?.version });
+    return (
+      <li key={a.artifact_version_id} className={!paneCollapsed && tab === "artifact" && selected === a.artifact_version_id ? "on" : undefined}>
+        <FileGlyph filename={String(a.filename ?? "")} />
+        <button type="button" className="turn-file-name" title={`预览 ${restoredPlain(String(a.filename ?? ""), tokenMap)}`} onClick={() => openInPane(a)}>
+          {nameOf(a)}
+        </button>
+        <span className="turn-file-meta">
+          {[opts.primary && doneFiles.current.length > 1 && isPrimaryFile(String(a.filename ?? ""), primaryName) ? "主文书" : "", Number(a.version) > 1 ? `第 ${a.version} 版` : "", size].filter(Boolean).join(" · ")}
+        </span>
+        {overText(a.length) && <span className="length-over">{overText(a.length)}</span>}
+        {/* 改出来的新一版：先看改了什么，缺省和律师上次看的那一版比（D-616） */}
+        {opts.primary && a.since && word ? (
+          <button type="button" className="btn-link" title={`和第 ${a.since.version} 版逐段对照`} onClick={() => nav(compareHref(a.artifact_version_id, a.since.artifact_version_id))}>
+            看改了什么
+          </button>
+        ) : opts.primary && a.since && /\.xlsx$/i.test(String(a.filename ?? "")) ? (
+          <button type="button" className="btn-link" title={`和第 ${a.since.version} 版逐格对照`} onClick={() => (setDiffAsk((x) => ({ id: a.artifact_version_id, n: (x?.n ?? 0) + 1 })), openInPane(a))}>
+            看改了什么
+          </button>
+        ) : (
+          opts.primary && (word || /\.(xlsx|pptx)$/i.test(String(a.filename ?? ""))) && a.status === "draft" && <button type="button" className="btn-link" onClick={() => nav(editHref(a.artifact_version_id, a.filename))}>打开修改</button>
+        )}
+        {(a.status === "approved" || a.status === "issued") && (
+          <>
+            <span className="pill pill-green">已签发</span>
+            <button type="button" className="btn-link" onClick={() => nav(docHref(a.artifact_version_id, a.filename))}>打开看</button>
+          </>
+        )}
+        <button type="button" className="run-top-btn" title={downloadLabel(String(a.filename ?? ""))} aria-label={`${downloadLabel(String(a.filename ?? ""))}：${nameOf(a)}`} onClick={() => downloadOne(a)}>
+          <KimiIcon name="download" size="sm" />
+        </button>
+      </li>
+    );
+  };
   const filesEl = terminal && (doneFiles.current.length > 0 || doneFiles.earlier.length > 0) && (
-    <div className="done-files">
+    <div className="turn-card">
       {doneFiles.current.length > 0 && (
         <>
-          <div className="pane-title">本次交付的文件（草稿，{doneFiles.current.length} 份）</div>
-          <ul className="done-file-list">
+          <div className="turn-card-head">
+            <KimiIcon name="file-text" size="sm" />
+            {doneFiles.current.length} 份草稿
+            {/* 同一份文件只列最新一版（第 31 批）：旧版在右栏“成果”里 */}
+            {doneFiles.older > 0 && <button type="button" className="turn-card-side" onClick={() => {
+              openPane("artifact");
+              setReveal((r) => ({ n: r.n + 1, at: options.find((o) => o.group === "older")?.row.artifact_version_id }));
+            }}>以前的 {doneFiles.older} 个版本</button>}
+          </div>
+          <ul className="turn-file-list">
             {/* 多于 6 份时先列 6 份，其余点“全部”展开（v9.4 U1 #8） */}
             {(showAllFiles ? doneFiles.current : doneFiles.current.slice(0, 6)).map((a) => fileItem(a, { primary: true }))}
           </ul>
           {doneFiles.current.length > 6 && !showAllFiles && (
-            <button className="btn-link" onClick={() => setShowAllFiles(true)}>
-              全部 {doneFiles.current.length} 份 →
+            <button type="button" className="turn-more" onClick={() => setShowAllFiles(true)}>
+              全部 {doneFiles.current.length} 份
             </button>
           )}
-          {/* 同一份文件只列最新一版（第 31 批）：旧版在右栏“成果”里 */}
-          {doneFiles.older > 0 && <div className="muted done-files-note">以前的 {doneFiles.older} 个版本在右侧“成果”里。</div>}
         </>
       )}
       {/* 重新运行前那一次留下的文件（第 44 批真实验收：两张期限不同的核对表并列，律师分不清用哪张）：不算本次成果、没有交给复核，收起，只给预览与下载 */}
       {doneFiles.earlier.length > 0 && (
-        <details className="done-earlier">
+        <details className="turn-earlier">
           <summary>上一次运行的文件（{doneFiles.earlier.length} 份，已被这次重新运行取代）</summary>
-          <div className="muted done-files-note">重新运行是按你这一次的回答和计划重新做的。下面是上一次运行留下的文件，不算这次的成果，也没有交给复核；需要对照时可以预览或下载。</div>
-          <ul className="done-file-list">{doneFiles.earlier.map((a) => fileItem(a))}</ul>
+          <p>重新运行是按你这一次的回答和计划重新做的。下面是上一次运行留下的文件，不算这次的成果，也没有送签发；需要对照时可以打开看。</p>
+          <ul className="turn-file-list">{doneFiles.earlier.map((a) => fileItem(a))}</ul>
         </details>
       )}
     </div>
   );
   // ③下一步：接着做（D-4）：同一事项下打开下一场景的开始面板
-  const nextCards = (status === "succeeded" || status === "partial") && (matter?.lifecycle ?? "active") === "active" ? nextScenarios(scenarioOfRun(run, homeLine())) : [];
+  const nextCards = (status === "succeeded" || status === "partial") && (matter?.lifecycle ?? "active") === "active" ? nextForStance(nextScenarios(scenarioOfRun(run, homeLine())).map((c) => c.id), matter?.stance).flatMap((id) => SCENARIOS.filter((c) => c.id === id)) : [];
   const nextEl = nextCards.length > 0 && (
     <div className="next-steps">
-      <span className="muted">下一步可做：</span>
+      <span>下一步可做：</span>
       {nextCards.map((c) => (
-        <button key={c.id} className="pill pill-link" onClick={() => nav(`/start/${c.id}/${matterId}`)}>
-          {c.title} →
+        <button key={c.id} className="btn-link" onClick={() => nav(`/start/${c.id}/${matterId}`)}>
+          {c.title}
         </button>
       ))}
     </div>
   );
   // 复核建议（D-223）：只有建议时没有自动修改；必须改没落实或没改完的同样列出。逐条勾选后复用追问链路发出修改指示
   // （带 review_apply：这一轮不再另做复核与自动修改）。只有能追问的人（本人、事项未归档）看得到
-  const canFollowUp = run?.scenario === "a1.agent_task" && !!run?.is_mine && !foreign && (matter?.lifecycle ?? "active") === "active" && (status === "succeeded" || status === "partial");
   const recordedEl = (status === "succeeded" || status === "partial") && matterId && <RunRecorded key={runId} matterId={matterId} runId={runId} canWrite={canFollowUp} />;
   const reviewHead = pendingReview
     ? pendingReview.mode === "suggestions"
       ? `复核建议 ${pendingReview.items.length} 条（未自动修改）`
       : pendingReview.mode === "open"
-        ? `必须改的复核意见 ${pendingReview.items.length} 条没有落实`
-        : `复核意见 ${pendingReview.items.length} 条没有改完`
+        ? pendingReview.items.every((x) => x.level === "must")
+          ? `必须改的复核意见 ${pendingReview.items.length} 条没有落实`
+          : `复核意见还有 ${pendingReview.items.length} 条没有落实，或者没有替你改`
+        : pendingReview.mode === "held"
+          ? pendingReview.items.some((x) => x.problem.startsWith("（"))
+            ? `还有 ${pendingReview.items.length} 条没有替你改，等你定`
+            : `复核人不同意你定的 ${pendingReview.items.length} 处（没有改文件）`
+          : pendingReview.mode === "left"
+            ? `上一轮的复核意见还有 ${pendingReview.items.length} 条没处理`
+          : `复核意见 ${pendingReview.items.length} 条没有改完`
     : "";
   const applyReview = () => {
     if (!pendingReview) return;
@@ -1164,7 +1446,14 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
     setReviewApply(true);
     void prepareFollowUp(text);
   };
-  const reviewEl = doneLayout && canFollowUp && pendingReview && (
+  const undoEl = declined !== null && (
+    <p className="review-sugg-undone" role="status">
+      已标“不用改”。
+      {/* 点了的那一行没了：焦点放到“撤回”上，不掉回页面开头 */}
+      <button key={declined} type="button" className="btn-link" autoFocus onClick={() => void declineItem(declined, true)}>撤回</button>
+    </p>
+  );
+  const reviewEl = doneLayout && canFollowUp && (pendingReview ? (
     <section className="review-sugg" aria-label="复核建议">
       <div className="review-sugg-head">
         <span className="review-sugg-title">{reviewHead}</span>
@@ -1179,69 +1468,61 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
                 <input type="checkbox" aria-label={`采纳第 ${x.no} 条复核意见`} checked={on} disabled={busy} onChange={() => setReviewPick((ns) => (on ? ns.filter((n) => n !== x.no) : [...ns, x.no]))} />
                 <span className="review-sugg-body">
                   <span className="review-sugg-line">
-                    <span className={`phase review-sugg-level review-sugg-${x.level}`}>{REVIEW_LEVEL_LABEL[x.level]}</span>
+                    <span className={`phase review-sugg-level review-sugg-${isHeldBack(x) ? "held" : x.level}`}>{levelLabel(x)}</span>
                     {x.where && <span className="review-sugg-where">{renderTokens(x.where, tokenMap)}</span>}
                   </span>
-                  <span className="review-sugg-problem">{renderTokens(x.problem, tokenMap)}</span>
+                  <span className="review-sugg-problem">{renderTokens(problemText(x), tokenMap)}</span>
+                  {x.why && <span className="review-sugg-fix">为什么：{renderTokens(x.why, tokenMap)}</span>}
                   {x.fix && <span className="review-sugg-fix">改法：{renderTokens(x.fix, tokenMap)}</span>}
                 </span>
               </label>
+              <button type="button" className="btn-link review-sugg-no" disabled={busy} aria-label={`第 ${x.no} 条复核意见不用改`} onClick={() => void declineItem(x.no)}>不用改</button>
             </li>
           );
         })}
       </ul>
+      {undoEl}
       <div className="review-sugg-actions">
         <button className="btn-ghost btn-sm" disabled={busy || reviewPick.length === 0} onClick={applyReview}>
           按勾选的意见修改{reviewPick.length > 0 ? `（${reviewPick.length} 条）` : ""}
         </button>
+        {primaryDoc && /\.docx$/i.test(String(primaryDoc.filename ?? "")) && (
+          <button className="btn-link" onClick={() => nav(`/doc/${primaryDoc.artifact_version_id}`)}>
+            去稿子里逐条处理
+          </button>
+        )}
       </div>
     </section>
-  );
+  ) : undoEl);
 
-  return (
-    // 第 27 批（评审 U3-11）：执行页也有 <main> 地标（读屏“跳到正文”；原来是唯一没有的主页面）
-    <main className={`exec${paneCollapsed ? " exec-pane-collapsed" : ""}`}>
-      {/* 两栏（v9.4 第 20 批，U1 §3.2 页面模板“工作台”）：过程在左、成果在右；材料收成标题下的“材料 n 份 ▾” */}
+  // 任务打不开：给出路，不留一片灰条（V56 第六轮界面评审 Q18）
+  if (!run && err)
+    return (
+      <main className="main">
+        <div className="main-narrow">
+          <LoadError page what="这个任务" message={err} onRetry={() => { setErr(""); void refresh(); }} to={{ label: "看全部任务", href: "#/tasks" }} />
+        </div>
+      </main>
+    );
 
-      <section className="exec-mid">
-        <Breadcrumb items={[{ label: "事项", href: "/matters" }, { label: matter?.title ?? "事项", href: `/matter/${matterId}` }, { label: "任务" }]} />
-        <div className="exec-head">
-          <div>
-            <h1 className="page-title" title={run?.goal ?? run?.input_snapshot?.goal ?? undefined}>{runTitle(run)}</h1>
-            <div className={`exec-sub${runLoaded ? "" : " exec-sub-loading"}`} aria-busy={!runLoaded}>
-              {runLoaded && (
-              <>
-              {/* 完成但草稿还没复核时，胶囊写下一步（v9.4 U1 §1.4：原来一律“已完成”，下面却是 6 份待复核） */}
-              {status === "succeeded" && unreviewed > 0 ? (
-                <span className="pill pill-orange" title="任务已完成；成果都是草稿，等你复核">{unreviewed} 份草稿待看</span>
-              ) : (
-                // 运行中“执行中”与“AI 处理中”意思重复（V18 A1 #5）：有说明当前在做什么的徽标时只留徽标
-                (terminal || status.startsWith("waiting") || badges.length === 0) && <span className={`pill ${terminal ? (status === "succeeded" ? "pill-green" : "pill-gray") : status.startsWith("waiting") ? "pill-orange" : "pill-blue"}`}>{foreign && status.startsWith("waiting") ? `等${run?.on_my_other_device ? "你在另一台电脑上" : (typeof run?.by_name === "string" && run.by_name ? run.by_name : "同事")}确认` : RUN_STATUS_LABELS[status] ?? status}</span>
-              )}
-              {!status.startsWith("waiting") && badges.map((b) => <span key={b.label} className={`pill pill-${b.tone}`} title={b.title}>{b.label}</span>)}
-              {privacy && privacy.requests > 0 && (
-                <button
-                  type="button"
-                  className="pill pill-gray pill-privacy"
-                  title={`发给 AI 的 ${privacy.requests} 次请求里，${privacy.cats.length > 0 ? privacy.cats.join("、") : "姓名、证件号、账号、联系方式"}在发出前换成了代号（共 ${privacy.tokens.toLocaleString()} 处，同一个名字每次发送都计一次）；真名只在这台电脑上还原。${privacy.blocked > 0 ? `另有 ${privacy.blocked} 次在发出前被拦下。` : ""}点开看逐条记录。`}
-                  onClick={() => {
-                    tabTouched.current = true;
-                    setTab("egress");
-                    setPaneOpened(true);
-                  }}
-                >
-                  <Icon.lock /> {privacy.tokens > 0 ? `发给 AI 前已换代号：${privacy.cats.slice(0, 3).join("、")}${privacy.cats.length > 3 ? "等" : ""}` : "发给 AI 的内容未含当事人信息"}
-                </button>
-              )}
-              {/* 原左栏“在哪里处理”每个任务都一样，收成一枚胶囊（Z3 #29） */}
-              <span className="pill pill-gray" title="原件不会被修改；结果都是草稿，须律师复核">原件不改 · 结果是草稿</span>
-              {/* 材料入口（UIUX 增量评审 N-1；第 20 批起各种宽度都用两栏，不再有左栏） */}
-              <span className="mats-chip-wrap">
-                <button className="pill pill-gray" aria-expanded={matsOpen} onClick={() => setMatsOpen((v) => !v)}>
-                  {/* 没指定材料时助手按需读取本事项的材料（第 31 批：原先显示“材料 0 份”，像是没给材料） */}
-                  {/* 第 71 批：与开始面板、确认框、复核页同一口径——一份不勾也是“全部”（D-183） */}
-                  {inputDocs.length > 0 ? `材料 ${inputDocs.length} 份 ▾` : "材料：全部 ▾"}
-                </button>
+  const goalText = String(run?.goal ?? run?.input_snapshot?.goal ?? "");
+  const followOf = typeof run?.input_snapshot?.followup_of === "string" ? run.input_snapshot.followup_of : null;
+  // 顶栏只写要你留意的状态：在做、做完都看得到，不再各挂一枚胶囊
+  const flag = !runLoaded
+    ? null
+    : status.startsWith("waiting")
+      ? { tone: "orange", text: foreign ? `等${stepWho}确认` : status === "waiting_input" ? "等你定一下" : "等你确认" }
+      : terminal && status !== "succeeded"
+        ? { tone: status === "failed" || status === "timed_out" ? "red" : status === "partial" || status === "reconciling" ? "orange" : "gray", text: RUN_STATUS_LABELS[status] ?? status }
+        : (badges.find((b) => b.tone === "orange") && { tone: "orange", text: badges.find((b) => b.tone === "orange")!.label }) || null;
+  const turnFoot = runLoaded && run && (
+    <>
+      <time dateTime={run.created_at} title={fmtTime(run.created_at)}>{fmtWhen(run.created_at, now)}</time>
+      <span className="mats-chip-wrap" ref={matsRef}>
+        <button type="button" className="turn-meta" aria-expanded={matsOpen} onClick={() => setMatsOpen((v) => !v)}>
+          {/* 没指定材料时助手按需读取本事项的材料（第 31 批）；一份不勾也是“全部”（D-183），与开始面板、确认框、复核页同一口径 */}
+          <Icon.file /> {inputDocs.length > 0 ? `材料 ${inputDocs.length} 份` : "材料：全部"}
+        </button>
                 {matsOpen && (
                   <div className="mats-pop" role="dialog" aria-label="本次用到的材料">
                     {inputDocs.length === 0 && <div className="muted">没有勾选材料：本事项的材料都可读，助手按需读取；实际读了几份，复核页“系统已核对”里写明。</div>}
@@ -1257,98 +1538,167 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
                     <div className="muted">{foreign ? `在${foreignWhere}上处理` : "在这台电脑上处理"} · 原件不会被修改 · 结果都是草稿</div>
                   </div>
                 )}
-              </span>
-              </>
-              )}
-            </div>
-          </div>
-          {!terminal && run && !foreign && (
-            // 误点可撤回（UIUX 增量评审 R-10）；危险操作红字描边、原位二次确认（Y4 V-5，复核 S7B-04）
-            <ConfirmButton
-              label="取消任务"
-              question="停止这个任务？停止后可以重新运行。"
-              confirmLabel="停止任务"
-              keepLabel="继续运行"
-              onConfirm={async () => {
-                try {
-                  const cur = await api.getRun(runId);
-                  await api.cancelRun(runId, cur.run.status_version);
-                  await refresh();
-                } catch (e) {
-                  setErr((e as Error).message);
-                }
-              }}
-            />
-          )}
+      </span>
+      {privacy && privacy.requests > 0 && (
+        <button
+          type="button"
+          className="turn-meta"
+          title={`发给 AI 的 ${privacy.requests} 次请求里，${privacy.cats.length > 0 ? privacy.cats.join("、") : "姓名、证件号、账号、联系方式"}在发出前换成了代号（共 ${privacy.tokens.toLocaleString()} 处，同一个名字每次发送都算一次）；普通客户的公司名按原文发出${privacy.blocked > 0 ? `；另有 ${privacy.blocked} 次因含敏感内容被拦下、没有发出` : ""}。点开看逐条记录`}
+          onClick={() => openPane("egress")}
+        >
+          <Icon.lock /> {privacy.tokens > 0 ? `已换代号：${privacy.cats.slice(0, 2).join("、")}${privacy.cats.length > 2 ? "等" : ""}` : "没有要换代号的内容"}
+        </button>
+      )}
+    </>
+  );
+  const processEl = (
+    <div className={`turn-process${processOpen ? " is-open" : ""}`}>
+      <button type="button" className="turn-process-head" aria-expanded={processOpen} onClick={() => setProcessOpen((v) => !v)}>
+        <span>{processSummary(allSteps, run?.created_at)}</span>
+        <KimiIcon name="chevron-right" size="sm" />
+      </button>
+      {processOpen && (
+        <div className="turn-process-body">
+          {timelineEl}
+          {notesEl}
         </div>
-        {run?.input_snapshot?.followup_of && (
-          <button className="btn-link followup-of" onClick={() => nav(`/run/${run.input_snapshot.followup_of}/${matterId}`)}>
-            ← 接着上一轮
-          </button>
-        )}
-        {/* 标题已是律师原话时不再用气泡重复一遍（v9.4 U1 §1.4）；原话超过 30 字被截断时才显示全文 */}
-        {/* 场景卡发起的任务（第 26 批）：标题是卡名，拼好的任务说明收进“任务说明”，要看再点开 */}
-        {(run?.goal ?? run?.input_snapshot?.goal) &&
-          (run?.input_snapshot?.title ? (
-            <GoalBrief goal={String(run.goal ?? run.input_snapshot.goal)} tokenMap={tokenMap} />
-          ) : (
-            String(run.goal ?? run.input_snapshot.goal).replace(/\s+/g, " ").trim().length > 30 && <div className="goal-bubble">{renderTokens(String(run.goal ?? run.input_snapshot.goal), tokenMap)}</div>
-          ))}
-        {foreign && (
-          <div className="banner banner-gray run-foreign-note" role="note">
-            {run?.on_my_other_device ? "这是你在另一台电脑上发起的任务" : `这是${typeof run?.by_name === "string" && run.by_name ? run.by_name : "同事"}在自己的电脑上发起的任务`}：这里只显示进度与结果，随同步更新。
-            {!terminal && (status.startsWith("waiting") ? `正在等${run?.on_my_other_device ? "你在那台电脑上" : `${run?.by_name || "同事"}在自己的电脑上`}确认或回答。` : "")}
-            取消、回答、重新运行都在{foreignWhere}上操作。
-          </div>
-        )}
-        {doneLayout ? (
-          <>
-            {/* V18 A1：结束后“结果在上、过程收起”。①哪里出了问题（部分完成、失败、取消时）②结论 ③交付文件 ④下一步；过程收成一行 */}
-            {issueEl}
-            {partsEl}
-            {reconcileEl}
-            {(summaryEl || filesEl || reusedEl || riskEl || nextEl) && (
-              <section className="done-result" aria-label="结果">
+      )}
+      {/* 律师中途说的话是他说的，不跟着过程一起收起来 */}
+      {!processOpen && allSteps.filter((s) => s.asked).map((s) => (
+        <Bubble key={s.key} foot={<time dateTime={s.at}>{fmtWhen(s.at)}</time>}><p>{restoredPlain(s.asked!, tokenMap)}</p></Bubble>
+      ))}
+    </div>
+  );
+  const mine = !!run?.is_mine && !foreign && (matter?.lifecycle ?? "active") === "active" && run?.scenario === "a1.agent_task";
+  // 底部输入框在做什么：在做时插话，做完后追问，停下、失败后说一句再接着做（同一个框，写到一半的话不丢）
+  const dock: "say" | "follow" | "resume" | null = !run || !mine ? null : canFollow ? "follow" : !terminal && status !== "reconciling" ? "say" : ways.resume ? "resume" : null;
+  const dockHint = { say: pendingCount > 0 ? "先答上面的问题；还有别的要求，也可以写在这里" : "补一句要求，助手做完手上这一步就看到", follow: "追问或补充要求，例如：把第 7 条的违约金按三种情形再算一遍", resume: "说一句怎么接着做；不用改方向就直接点“接着做”" };
+  const dockSend = async (s: { text: string; mentionedDocumentIds: string[] }): Promise<void> => {
+    if (busy) return;
+    const text = followText.trim();
+    if (dock === "resume") return void (text && (await resume(text)));
+    if (dock === "say") {
+      const ids = [...new Set([...followAdd, ...s.mentionedDocumentIds])].filter((id) => extraDocs.some((d) => d.document_version_id === id));
+      if (!text && ids.length === 0) return;
+      setBusy(true);
+      setErr("");
+      try {
+        if (ids.length > 0) await bringNow(ids);
+        if (text) await api.say(runId, text);
+        setFollowText("");
+        tail.toEnd();
+        await refresh();
+      } catch (e) {
+        setErr((e as Error).message);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    // @ 到的材料并进“补充材料”，确认卡按这个范围核对；上一轮本来就读全部材料时不用加
+    const more = inputDocs.length === 0 ? [] : s.mentionedDocumentIds.filter((id) => extraDocs.some((d) => d.document_version_id === id) && !followAdd.includes(id));
+    if (more.length > 0) {
+      setFollowAdd((ids) => [...ids, ...more]);
+      setFollowConfirm(null);
+      setFollowAsk(true);
+    } else if (!followConfirm) void prepareFollowUp();
+    else if (!followConfirm.blocked && editing?.sure !== false) void followUp();
+  };
+  const stopRun = async (): Promise<void> => {
+    try {
+      const cur = await api.getRun(runId);
+      await api.cancelRun(runId, cur.run.status_version);
+      stoppedHere.current = true;
+      await refresh();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+
+  return (
+    // 第 27 批（评审 U3-11）：执行页也有 <main> 地标（读屏“跳到正文”；原来是唯一没有的主页面）
+    <main className="exec">
+      {/* 对话窗口（V57）：顶栏一行，过程与答复是一段往下走的对话，输入框固定在底部；文件、引用、数据去向在右栏 */}
+      <section className="run-main">
+        <header className="run-top">
+          <Breadcrumb heading items={[{ label: matter?.title ?? "事项", href: `/matter/${matterId}` }, { label: `${runTitle(run)}${typeof run?.about === "string" && run.about ? ` · ${run.about}` : ""}` }]} />
+          {flag && <span className={`pill pill-${flag.tone}`}>{flag.text}</span>}
+          <span className="spacer" />
+          {!terminal && run && !foreign && !mine && (
+            <ConfirmButton label="取消任务" question="停止这个任务？之后可以接着做，也可以从头再来。" confirmLabel="停止任务" keepLabel="继续运行" onConfirm={stopRun} />
+          )}
+          {paneCollapsed && (
+            <button type="button" className="run-top-btn" title="打开右栏：成果、引用与数据去向" aria-label="打开右栏" onClick={() => openPane()}>
+              <KimiIcon name="panel-expand-right" />
+            </button>
+          )}
+        </header>
+        <div className="run-scroll" ref={tail.box}>
+          <div className="run-flow" ref={tail.flow}>
+            {followOf && <PriorTurns from={followOf} matterId={matterId} onReady={() => (terminal ? turnRef.current?.scrollIntoView({ block: "start" }) : tail.toEnd())} />}
+            <div ref={turnRef} className="turn-anchor" />
+            {goalText && <UserTurn goal={goalText} card={!!run?.input_snapshot?.title && !followOf} tpl={String(run?.input_snapshot?.goal_card ?? "")} names={tokenMap} docs={docs} foot={turnFoot} />}
+            {doneLayout ? (
+              <>
+                {processEl}
+                {issueEl}
+            {newer.length > 0 && (
+              <div className="banner banner-gray" role="note">
+                后面的任务里有更新的版本：
+                {newer.map((d, i) => (
+                  <span key={d.title}>
+                    {i > 0 && "、"}
+                    {d.artifact_version_id ? (
+                      <button type="button" className="btn-link" onClick={() => nav(`/doc/${encodeURIComponent(d.artifact_version_id!)}`)}>《{d.title}》第 {d.version} 版</button>
+                    ) : (
+                      `《${d.title}》第 ${d.version} 版`
+                    )}
+                  </span>
+                ))}
+                。这一页是当时的稿子；在这里说要改，改的是最新那一版。
+              </div>
+            )}
+                {partsEl}
+                {reconcileEl}
                 {summaryEl}
+                {replyActs}
                 {filesEl}
                 {reusedEl}
-                {(riskEl || nextEl) && (
-                  <div className="done-next">
-                    {riskEl}
-                    {recordedEl}
-                    {nextEl}
-                  </div>
-                )}
-              </section>
+                {factsEl}
+                {riskEl}
+                {matterId && canFollowUp && <PendingDeadlines matterId={matterId} />}
+            {outline && terminal && canFollow && (
+              <OutlineConfirm
+                key={outline.outline_id}
+                outline={outline}
+                plain={(t) => (t ? restoredPlain(t, tokenMap) : "")}
+                busy={busy}
+                canStop={false}
+                onConfirm={(d, n, f, also) => void confirmOutline(d, n, f, also)}
+                onStop={() => {}}
+                open={openIssues ? { ...openIssues, onGo: () => { setReturn({ matterId, path: `/run/${runId}/${matterId}`, label: "回到任务" }); nav(`/matter/${matterId}/issues`); } } : null}
+              />
             )}
-            {run?.scenario === "a1.agent_task" && <LearnedUsed runId={runId} what="这次" />}
-            {canFollowUp && matter && <RunKeep runId={runId} matter={matter} skill={typeof run.input_snapshot?.skill === "string" ? run.input_snapshot.skill : null} />}
-            {reviewEl}
-            {err && <div className="banner banner-red">{err}</div>}
-            <div className="done-process">
-              <button className="done-process-toggle" aria-expanded={processOpen} onClick={() => setProcessOpen((v) => !v)}>
-                <span>{processSummary(allSteps, run?.created_at)}</span>
-                <span className="done-process-chev" aria-hidden="true">›</span>
-              </button>
-              {processOpen && (
-                <>
-                  {timelineEl}
-                  {notesEl}
-                </>
-              )}
-            </div>
-          </>
-        ) : (
-          <>
-            {timelineEl}
-            {!terminal && hasProgress(pv) && <ProgressPanel vm={pv} tokenMap={tokenMap} />}
-            {notesEl}
-            {partsEl}
-            {!terminal && liveText.trim() && <LiveDraft text={liveText} tokenMap={tokenMap} />}
-            {err && <div className="banner banner-red">{err}</div>}
-            {reconcileEl}
-            {issueEl}
-            {riskEl}
+                {reviewEl}
+                <div className="turn-tail">
+                  {run?.scenario === "a1.agent_task" && !foreign && <RunAccountCard runId={runId} blanks={blankFields(scenarioOfRun(run, homeLine()), run.input_snapshot?.skill_args ?? null)} />}
+                  {recordedEl}
+                  {run?.scenario === "a1.agent_task" && <LearnedUsed runId={runId} what="这次" />}
+                  {!foreign && <KbUsed k={run?.input_snapshot?.knowledge} />}
+                  {run?.scenario === "a1.agent_task" && canFollowUp && <RunFeedback runId={runId} />}
+                  {canFollowUp && matter && <RunKeep runId={runId} {...(replyText.trim() ? { answer: restoredPlain(lawyerWords(replyText), tokenMap) } : {})} matter={matter} skill={typeof run.input_snapshot?.skill === "string" ? run.input_snapshot.skill : null} method={run.input_snapshot?.learned?.method_id ?? null} repeat={run.input_snapshot?.followup_of ? null : runName(run, 24)} />}
+                  {nextEl}
+                </div>
+              </>
+            ) : (
+              <>
+                {timelineEl}
+                {!terminal && hasProgress({ ...pv, todo: null }) && <ProgressPanel vm={pv} tokenMap={tokenMap} />}
+                {notesEl}
+                {partsEl}
+                {reconcileEl}
+                {issueEl}
+                {riskEl}
             <div ref={outlineRef} className="card-anchor" />
             {outline && !terminal && (
               <OutlineConfirm
@@ -1357,9 +1707,10 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
                 plain={(t) => (t ? restoredPlain(t, tokenMap) : "")}
                 busy={busy}
                 canStop={!!outlineQ && outlineQ.others === 0}
-                onConfirm={(d, n, f) => void confirmOutline(d, n, f)}
+                more={outlineQ?.others ?? 0}
+                onConfirm={(d, n, f, also) => void confirmOutline(d, n, f, also)}
                 onStop={() => void stopOutline()}
-                open={openIssues ? { ...openIssues, onGo: () => nav(`/matter/${matterId}/issues`) } : null}
+                open={openIssues ? { ...openIssues, onGo: () => { setReturn({ matterId, path: `/run/${runId}/${matterId}`, label: "回到任务" }); nav(`/matter/${matterId}/issues`); } } : null}
               />
             )}
             <div className="interactions" ref={cardsRef}>
@@ -1374,7 +1725,19 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
                     tokenMap={tokenMap}
                     busy={busy}
                     onAnswer={(ans) => void answer(c.card, ans)}
+                    {...(mine && extraDocs.length > 0
+                      ? {
+                          aside: (
+                            <p className="q-left">
+                              事项里还有 {extraDocs.length} 份没带给助手：{leftNames(extraDocs)}。
+                              <button type="button" className="btn-link" disabled={busy} onClick={() => (extraDocs.length === 1 ? void bringPicked([extraDocs[0]!.document_version_id]) : setFollowAddOpen(true))}>{extraDocs.length === 1 ? "带上" : "选要带的"}</button>
+                            </p>
+                          ),
+                        }
+                      : {})}
                     issuesHref={issuesPath(matterId)}
+                    issuesNote={issuesNote}
+                    onIssues={() => setReturn({ matterId, path: `/run/${runId}/${matterId}`, label: "回到任务" })}
                     {...(outlineQ && outlineQ.others > 0 && c.card.question_id === outlineQ.question_id ? { outlineLock: { qid: outlineQ.qid, confirm: outlineQ.confirm, confirmed: !outline && outlineConfirmed } } : {})}
                   />
                 ),
@@ -1385,80 +1748,58 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
                 </button>
               )}
             </div>
-            {summaryEl}
-            {reusedEl}
-            {filesEl}
-            {recordedEl}
-                    {nextEl}
-          </>
-        )}
-        {run?.scenario === "a1.agent_task" && run?.is_mine && !foreign && (matter?.lifecycle ?? "active") === "active" && (status === "succeeded" || status === "partial") && (
-          <div className="followup-wrap" ref={followWrapRef}>
-            <div className="followup">
-              <textarea
-                rows={2}
-                value={followText}
-                placeholder="追问或补充要求，例如：把第 7 条的违约金按三种情形再算一遍"
-                aria-label="追问或补充要求"
-                onChange={(e) => {
-                  setFollowText(e.target.value);
-                  setFollowConfirm(null);
-                }}
-                onKeyDown={(e) => {
-                  // 快捷键与按钮同一口径（复核 C-B13）：依据不齐等被禁用时不能用回车绕过
-                  // 第 72 批（拍板第 23 项）：与首页、问答统一“回车发送、Shift + 回车换行”，输入法组字时回车不发送；追问先出确认卡，误发可撤
-                  if (isSendEnter(e) && !busy) {
-                    e.preventDefault();
-                    if (!followConfirm) void prepareFollowUp();
-                    else if (!followConfirm.blocked) void followUp();
-                  }
-                }}
-              />
-              {!followConfirm && (
-                // 每屏最多一个主按钮（Y4 V-5，复核 S7B-01）：有待处理的审查意见时主按钮是“打开审查工作台”，追问降为次按钮
-                <button className={hasRiskEntry ? "btn-ghost" : "btn-primary"} disabled={busy || !followText.trim()} onClick={() => void prepareFollowUp()}>
-                  追问
-                </button>
-              )}
-            </div>
-            {inputDocs.length > 0 && (
-              <div className="followup-mats">
-                <button className="btn-link" aria-expanded={followAddOpen} onClick={() => setFollowAddOpen((v) => !v)}>
-                  {followAdded > 0 ? `补充材料：已勾 ${followAdded} 份` : "补充材料"} {followAddOpen ? "▴" : "▾"}
-                </button>
-                {followAddOpen && (
-                  <MaterialPicker
-                    compact
-                    matterTitle={matter?.title ?? "本事项"}
-                    matterId={matterId}
-                    documents={extraDocs}
-                    selected={followAdd}
-                    disabled={busy}
-                    onToggle={(id, on) => {
-                      setFollowAdd((ids) => (on ? (ids.includes(id) ? ids : [...ids, id]) : ids.filter((x) => x !== id)));
-                      setFollowConfirm(null);
-                    }}
-                    onImport={(f) => api.importMaterial(matterId, f) as Promise<MaterialImportResult>}
-                    onImported={() => {
-                      void api
-                        .getMatter(matterId)
-                        .then((r) => setDocs(r.documents))
-                        .catch(() => {});
-                    }}
-                    hint={extraDocs.length > 0 ? <div className="ss-scope muted">{followUpMaterialsText(inputDocs.length, followAdded, extraDocs.length)}</div> : null}
-                  />
-                )}
-              </div>
+                {summaryEl}
+                {reusedEl}
+                {filesEl}
+              </>
             )}
+          </div>
+        </div>
+        <footer className="run-dock">
+          {tail.away && pendingCount === 0 && (
+            <button type="button" className="run-tail" aria-label="回到最新" title="回到最新" onClick={tail.toEnd}>
+              <KimiIcon name="arrow-down" />
+            </button>
+          )}
+          {err && <div className="banner banner-red" role="alert">{err}</div>}
+          {bringCheck && (
+            <SuspectReview
+              matterId={matterId}
+              documentIds={bringCheck.ids}
+              onClose={() => setBringCheck(null)}
+              {...(bringCheck.skip ? { skip: { label: "不逐个核对，直接带上", run: () => { const { ids } = bringCheck; setBringCheck(null); void bringPicked(ids, true); } } } : {})}
+              onDone={() => {
+                const { ids } = bringCheck;
+                setBringCheck(null);
+                void bringPicked(ids);
+              }}
+            />
+          )}
+          {foreign && (
+            <p className="run-foreign-note" role="note">
+              {run?.on_my_other_device ? "这是你在另一台电脑上发起的任务" : `这是${typeof run?.by_name === "string" && run.by_name ? run.by_name : "同事"}在自己的电脑上发起的任务`}，进度与结果随同步更新；{terminal ? "追问、重新运行" : "回答、补充要求、停止"}都在{foreignWhere}上操作。
+            </p>
+          )}
+          {!terminal && pv.todo && <TodoPill todo={longStep(events, now) ? { ...pv.todo, stale: true } : pv.todo} names={tokenMap} />}
+          {dock && (
+            <div className="followup-wrap" ref={followWrapRef}>
             {followConfirm && (
               <div className="followup-confirm" role="group" aria-label="追问前确认">
-                <div>
-                  沿用上一轮：<b>{MODE_LABELS[prevMode]}</b> · 再次使用 {inputDocs.length} 份材料{followAdded > 0 ? `，补充 ${followAdded} 份` : ""} · {followConfirm.points_display}
-                </div>
-                <div className="muted">{followConfirm.preview}</div>
-                {followConfirm.sendSummary && (
-                  <SendSummary matterId={matterId} summary={followConfirm.sendSummary} documentIds={followDocIds} goal={followText} mustReview={followConfirm.mustReview} onReviewed={() => void prepareFollowUp()} followup />
-                )}
+                {/* 和事项页一样收成一行，先写改的是哪份（V56 第八轮界面评审 S13）；发什么点开看。有要他先看的提示时照旧铺开 */}
+                {/* 说的是别的那件写的：只说这一句，给去那一件的路，别的先不铺开 */}
+                {editing?.other ? <div>《{editing.other.title}》第 {editing.other.version} 版是另一件事里写的，在这里改不到它。</div> : <div>
+                  {editing ? <EditTarget {...editing} onPick={nameTarget} onGo={goThere} /> : "接着这件事做。"}
+                  用{inputDocs.length > 0 ? ` ${inputDocs.length} 份` : docs.length > 0 ? `全部 ${visibleMaterials(docs).length} 份` : "全部"}材料{followAdded > 0 ? `，补充 ${followAdded} 份` : ""} · {followConfirm.points_display}
+                </div>}
+                <details className="sheet-detail" hidden={!!editing?.other && !followConfirm.mustReview && !followConfirm.blocked} open={followConfirm.mustReview || followConfirm.blocked || undefined}>
+                  <summary>发什么、发给谁{sendSeen(matterId, { bullets: [followConfirm.preview] }) ? "：和上一次追问一样" : ""}</summary>
+                  <div className="muted">
+                    沿用上一轮：{MODE_LABELS[prevMode]}。{followConfirm.preview}
+                  </div>
+                  {followConfirm.sendSummary && (
+                    <SendSummary matterId={matterId} summary={followConfirm.sendSummary} documentIds={followDocIds} goal={followText} mustReview={followConfirm.mustReview} onReviewed={() => void prepareFollowUp()} followup />
+                  )}
+                </details>
                 {followConfirm.warning && <div className="banner banner-orange">{followConfirm.warning}</div>}
                 {followConfirm.busyRunId && followConfirm.busyRunId !== runId && (
                   <div className="banner-actions">
@@ -1469,34 +1810,90 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
                 )}
                 {prevMode === "chat" && (
                   <label className="lifecycle-check">
-                    <input type="checkbox" aria-label="本轮允许写入草稿" checked={followRaise} onChange={(e) => setFollowRaise(e.target.checked)} />
-                    本轮允许写入草稿（风险卡、事实、文书草稿），改用“标准”档（留痕）
+                    <input type="checkbox" aria-label="这次要改文件，不只是回答" checked={followRaise} onChange={(e) => setFollowRaise(e.target.checked)} />
+                    这次要改文件，不只是回答
                   </label>
                 )}
-                <LengthPick keep={doneFiles.current.length > 0} value={followLength} onChange={setFollowLength} />
+                {!editing?.other && <LengthPick keep={doneFiles.current.length > 0} value={followLength} onChange={setFollowLength} />}
                 <div className="modal-actions">
                   <button className="btn-ghost" disabled={busy} onClick={() => setFollowConfirm(null)}>取消</button>
-                  <button className="btn-primary" disabled={busy || followConfirm.blocked} onClick={() => void followUp()}>确认追问</button>
+                  <button className={editing?.other ? "btn-ghost" : "btn-primary"} disabled={busy || followConfirm.blocked || editing?.sure === false} onClick={() => { markSendSeen(matterId, { bullets: [followConfirm.preview] }); void followUp(); }}>{editing?.other ? "仍在这里问" : "确认追问"}</button>
+                  {editing?.other && <button className="btn-primary" disabled={busy} onClick={() => goThere(editing.other!)}>{editing.other.follow ? "去那一件里改" : "打开这份文书改"}</button>}
                 </div>
               </div>
             )}
-          </div>
-        )}
+              {(dock === "follow" || dock === "say") && inputDocs.length > 0 && followAddOpen && (
+                <MaterialPicker
+                  compact
+                  matterTitle={matter?.title ?? "本事项"}
+                  matterId={matterId}
+                  documents={extraDocs}
+                  selected={followAdd}
+                  disabled={busy}
+                  onToggle={(id, on) => {
+                    setFollowAdd((ids) => (on ? (ids.includes(id) ? ids : [...ids, id]) : ids.filter((x) => x !== id)));
+                    setFollowConfirm(null);
+                  }}
+                  onImport={(f) => api.importMaterial(matterId, f) as Promise<MaterialImportResult>}
+                  onImported={() => {
+                    void api
+                      .getMatter(matterId)
+                      .then((r) => setDocs(r.documents))
+                      .catch(() => {});
+                  }}
+                  hint={extraDocs.length > 0 ? <div className="ss-scope muted">{dock === "say" ? "勾上要带给助手的，任务不会停；带上后助手马上读得到。" : followUpMaterialsText(inputDocs.length, followAdded, extraDocs.length)}</div> : null}
+                />
+              )}
+              {dock === "say" && followAdded > 0 && (
+                <p className="run-dock-note">
+                  <button type="button" className="btn-primary btn-sm" disabled={busy} aria-busy={busy} onClick={() => void bringPicked(followDocIds.filter((id) => extraDocs.some((d) => d.document_version_id === id)))}>带上这 {followAdded} 份</button>
+                </p>
+              )}
+              {dock === "follow" && followAdded > 0 && !followConfirm && !followAddOpen && (
+                <button type="button" className="run-dock-note btn-link" onClick={() => setFollowAddOpen(true)}>补充材料：已勾 {followAdded} 份</button>
+              )}
+              {dock === "follow" && editing && !followConfirm && <p className="run-dock-note"><EditTarget {...editing} onPick={nameTarget} onGo={goThere} /></p>}
+              <AskInput
+                scopeKey={`run:${runId}`}
+                autoFocus={dock === "follow"}
+                value={followText}
+                onChange={(t) => {
+                  setFollowText(t);
+                  setFollowConfirm(null);
+                }}
+                placeholder={dockHint[dock]}
+                submitDisabled={busy || !!followConfirm?.blocked}
+                sending={busy}
+                {...(dock === "say" ? { running: true, onStop: () => void stopRun() } : {})}
+                {...(dock === "follow" || dock === "say"
+                  ? {
+                      searchFiles: async (q: string) => [...inputDocs, ...extraDocs].filter((d) => d.filename.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 50).map((d) => ({ path: `kwl-doc:${d.document_version_id}`, name: d.filename, kind: "file" as const })),
+                      pickFiles: pickForComposer,
+                      upload: followUpload,
+                      // 上一轮勾了材料（有边界）才有“补充”；没勾的本来就都可读
+                      ...(inputDocs.length > 0 ? { addItems: [{ id: "mats", icon: "folder", label: dock === "say" ? "带上本事项的材料" : "补充本事项的材料", desc: dock === "say" ? "开始时没勾的，现在带给助手" : "上一轮没勾、这一轮要用的" }], onAddItem: () => setFollowAddOpen((v) => !v) } : {}),
+                    }
+                  : {})}
+                onNotify={(n) => n.severity === "error" && setErr([n.title, n.message].filter(Boolean).join("："))}
+                onSubmit={(s) => void dockSend(s)}
+              />
+            </div>
+          )}
+        </footer>
       </section>
 
-      {paneCollapsed ? (
-        <aside className="exec-right exec-right-collapsed">
-          <button className="pane-strip" onClick={() => setPaneOpened(true)} title="展开右栏：成果、引用与数据去向" aria-label="展开右栏（成果 0）">
-            <Icon.file />
-            <span>成果 0</span>
-          </button>
-        </aside>
-      ) : (
+      {!paneCollapsed && (
       <aside className="exec-right">
-        <div className="tabs">
-          {rightTabs({ hasRisk: !!risk, intercepted: Number(citationEvent?.payload?.intercepted ?? 0) }).map(([k, l]) => (
+        <div className="tabs run-top">
+          <div className="run-tabs" role="tablist" aria-label="右栏看什么">
+          {rightTabs({ intercepted: Number(citationEvent?.payload?.intercepted ?? 0) }).map(([k, l]) => (
             <button
               key={k}
+              type="button"
+              role="tab"
+              id={`run-tab-${k}`}
+              aria-selected={tab === k}
+              aria-controls="run-tab-body"
               className={`tab${tab === k ? " active" : ""}`}
               onClick={() => {
                 tabTouched.current = true;
@@ -1506,29 +1903,13 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
               {l}
             </button>
           ))}
+          </div>
+          <span className="spacer" />
+          <button type="button" className="run-top-btn" title="收起右栏" aria-label="收起右栏" onClick={() => setPaneShut(true)}>
+            <KimiIcon name="panel-collapse-right" />
+          </button>
         </div>
-        <div className="tab-body">
-          {tab === "review" && risk && (
-            <div className="review-summary">
-              <div className="sev-row">
-                <span className="pill pill-red">重大 {risk.bySeverity.high}</span>
-                <span className="pill pill-orange">一般 {risk.bySeverity.mid}</span>
-                <span className="pill pill-gray">提示 {risk.bySeverity.low}</span>
-                <span className="muted">已处理 {risk.decided}/{risk.total}</span>
-              </div>
-              <ol className="review-top">
-                {risk.top.map((t, i) => (
-                  <li key={i}>{renderTokens(cutKeepingTokens(t.issue, 60), tokenMap)}</li>
-                ))}
-              </ol>
-              {risk.docs.length > 0 && (
-                // 中栏已有同一动作的主按钮：右栏只放一条文字链接，不再是第二个同名按钮（复核 S7B-01；第 26 批评审 U2-32①）
-                <button className="btn-link review-summary-link" onClick={() => setWorkbench({ doc: risk.docs[0]! })}>
-                  全部 {risk.total} 条意见在审查工作台 →
-                </button>
-              )}
-            </div>
-          )}
+        <div id="run-tab-body" role="tabpanel" aria-labelledby={`run-tab-${tab}`} className={`tab-body${tab === "artifact" ? " is-preview" : ""}`}>
           {tab === "artifact" && (
             <>
               {!artifactsLoaded && (
@@ -1539,34 +1920,33 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
               )}
               {artifactsLoaded && artifacts.length === 0 && <p className="muted">{terminal ? (reused.length > 0 ? "结果与之前一次任务相同，沿用了那次的文件（见左侧）。" : "本任务没有生成文件；结论见左侧回复。") : "任务完成后，生成的文件会出现在这里。"}</p>}
               {artifacts.length > 0 && (
-                <Select
-                  className="artifact-select"
-                  value={selected ?? ""}
-                  onChange={pickArtifact}
-                  aria-label="选择成果"
-                  options={options.map((o) => ({ value: o.row.artifact_version_id, label: optionLabel(o) }))}
-                />
+                <div className="pane-bar">
+                  <Select
+                    className="artifact-select"
+                    value={selected ?? ""}
+                    onChange={pickArtifact}
+                    aria-label="选择成果"
+                    {...(reveal.n > 0 ? { reveal } : {})}
+                    options={options.map((o) => ({ value: o.row.artifact_version_id, label: optionLabel(o) }))}
+                  />
+                  {/* 旧版与过程文件只给下载，不给“提交复核”（V18 A2）；提交复核对着的仍是那一个版本 */}
+                  {selected && <ArtifactActions artifact={selRow} restore={(t) => restoredPlain(t, tokenMap)} onError={setErr} review={options.some((o) => o.row.artifact_version_id === selected && o.group === "file")} running={!terminal} />}
+                </div>
               )}
-              {selected && preview?.id === selected && <SafePreview filename={preview.filename} text={preview.text} tokenMap={tokenMap} office={preview.office} {...(previewMarks ? { cites: previewMarks } : {})} />}
+              {selRow && isWord(selRow.filename) && Number(selRow.changes) > 0 && (
+                <div className="pane-changes" role="note">
+                  {selRow.changes} 处修改还没处理
+                  {selRow.status === "draft" && doneFiles.current.some((a) => a.artifact_version_id === selRow.artifact_version_id) && (
+                    <button type="button" className="btn-link" onClick={() => nav(docHref(selRow.artifact_version_id, selRow.filename))}>
+                      去逐处看
+                    </button>
+                  )}
+                </div>
+              )}
+              {selected && preview?.id === selected && (isOfficeFile(preview.filename) ? <OfficeView source={{ artifact_version_id: selected }} title={restoredPlain(preview.filename, tokenMap)} marks={previewMarks} tokenMap={tokenMap} showDiff={diffAsk?.id === selected ? diffAsk.n : 0} /> : <TextPreview filename={preview.filename} text={preview.text} tokenMap={tokenMap} {...(previewMarks ? { cites: previewMarks } : {})} />)}
               {selected && preview?.id !== selected && previewErr?.id === selected && <PreviewError message={previewErr.message} onRetry={() => setPreviewNonce((n) => n + 1)} />}
               {selected && preview?.id !== selected && previewErr?.id !== selected && artifacts.some((a) => a.artifact_version_id === selected) && (
                 <WaitBlock variant="inline" title="正在生成预览…" since={previewSince} longHint="文件较大时排版要多等一会儿；也可以先下载后在 Word 里打开。" />
-              )}
-              {/* 旧版与过程文件只给下载，不给“提交复核”（V18 A2）；提交复核对着的仍是那一个版本 */}
-              {selected && <ArtifactActions artifact={artifacts.find((a) => a.artifact_version_id === selected)} restore={(t) => restoredPlain(t, tokenMap)} onError={setErr} primary={!hasRiskEntry} review={options.some((o) => o.row.artifact_version_id === selected && o.group === "file")} running={!terminal} />}
-              {artifacts.length > 1 && (
-                // 原“文件历史”标签并入这里（Z3 #11）
-                <details className="pane-fold">
-                  <summary>本任务的文件（{artifacts.length}）</summary>
-                  {options.map(({ row: a }) => (
-                    <div key={a.artifact_version_id} className="hist-row">
-                      <div>
-                        <b>{nameOf(a)}</b> <span className="tag tag-gray">第 {a.version} 版</span> <span className="tag tag-gray">{ARTIFACT_STATUS_LABELS[a.status] ?? "状态未知"}</span>
-                      </div>
-                      <div className="muted">{fmtTime(a.created_at)}</div>
-                    </div>
-                  ))}
-                </details>
               )}
             </>
           )}
@@ -1619,287 +1999,29 @@ export function RunView({ runId, matterId }: { runId: string; matterId: string }
   );
 }
 
-/** primary=false：同屏已有主按钮（待处理的审查意见），这里的动作降为次按钮（复核 S7B-01）。 */
-function ArtifactActions({ artifact, restore, onError, primary = true, review = true, running = false }: { artifact: any; restore: (t: string) => string; onError: (m: string) => void; primary?: boolean; review?: boolean; running?: boolean }) {
-  if (!artifact) return null;
-  const word = isWord(artifact.filename);
+/** 这句追问要改哪一份；几份都像的列出来让他点，不替他挑。 */
+function EditTarget({ picks, sure, other, others, onPick, onGo }: FollowTarget & { onPick: (title: string) => void; onGo: (d: MatterDraft) => void }) {
+  if (other)
+    return (
+      <span className="run-which">
+        《{other.title}》第 {other.version} 版是另一件事里写的，这里改的是这件事的稿子。
+        <button type="button" className="btn-ghost btn-sm" onClick={() => onGo(other)}>{other.follow ? "去那一件里改" : "打开这份文书改"}</button>
+      </span>
+    );
+  if (sure && others && others.length > 0)
+    return (
+      <span className="run-which">
+        {targetLine(picks[0]!, [])}
+        <Select value="" aria-label="换一份" placeholder="换一份…" options={others.map((d) => ({ value: d.title, label: `《${d.title}》第 ${d.version} 版` }))} onChange={onPick} />
+      </span>
+    );
+  if (sure) return <>{targetLine(picks[0]!, picks.slice(1))}</>;
   return (
-    <div className="artifact-actions">
-      <button
-        className="btn-ghost"
-        title="下载会记录在事项日志里"
-        onClick={() =>
-          void api
-            .downloadArtifact(artifact.artifact_version_id, restore(String(artifact.filename ?? "")))
-            .then((saved) => (saved ? api.deliver({ artifact_version_id: artifact.artifact_version_id, action: "download" }) : undefined))
-            .catch((e) => onError(e.message))
-        }
-      >
-        {downloadLabel(String(artifact.filename ?? ""))}
-      </button>
-      {/* 第 71 批第二轮（区域 8）：任务还在处理时先交出的文件（例如先出测算表、再写测算说明）不能提交复核——半成品送去复核会被后面的版本推翻 */}
-      {review && artifact.status === "draft" && running && (
-        <>
-          <button className={primary ? "btn-primary" : "btn-ghost"} disabled title={word ? "任务完成后再打开修改" : "任务完成后才能提交复核"}>
-            {word ? "打开修改" : "提交复核"}
-          </button>
-          <span className="muted art-submit-why">{word ? "完成后可打开" : "完成后可提交"}</span>
-        </>
-      )}
-      {review && word && artifact.status === "draft" && !running && (
-        <button className={primary ? "btn-primary" : "btn-ghost"} title="逐处看修改、改字、提意见，改好再送签发" onClick={() => nav(docHref(artifact.artifact_version_id, artifact.filename))}>
-          打开修改
-        </button>
-      )}
-      {review && !word && artifact.status === "draft" && !running && (
-        <button
-          className={primary ? "btn-primary" : "btn-ghost"}
-          onClick={async () => {
-            try {
-              await api.submitReview(artifact.artifact_version_id);
-              nav(`/review/${artifact.artifact_version_id}`);
-            } catch (e) {
-              onError((e as Error).message);
-            }
-          }}
-        >
-          提交复核
-        </button>
-      )}
-      {review && artifact.status === "pending_review" && <button className={primary ? "btn-primary" : "btn-ghost"} onClick={() => nav(signHref(artifact.artifact_version_id, artifact.filename))}>去复核 / 签发</button>}
-    </div>
-  );
-}
-
-function Citations({ ev }: { ev: RunEvent | undefined }) {
-  const verdicts: any[] = ev?.payload?.verdicts ?? [];
-  const intercepted: any[] = ev?.payload?.intercepted_items ?? [];
-  if (!ev) return <p className="muted">本任务没有引用核验结果。</p>;
-  return (
-    <>
-      {intercepted.length > 0 && <div className="banner banner-red">本次拦截 {intercepted.length} 条无法核实的引用（不静默删除，复核确认前不得作为依据）。</div>}
-      {verdicts.map((v, i) => (
-        <div className="verdict" key={i}>
-          <div>
-            <span className="raw">{v.raw}</span> <span className={`cite-state cite-${v.state}`}>{CITE_STATE_LABELS[v.state] ?? v.state}</span>
-          </div>
-          <div className="row">{v.matched_law_name ?? "未匹配法源"}{v.effectiveness ? `〔${EFFECTIVENESS_LABELS[v.effectiveness] ?? v.effectiveness}〕` : ""}</div>
-          {v.reasons?.map((r: string, j: number) => <div className="row" key={j}>{r}</div>)}
-          {v.suggestion && <div className="row suggestion">建议：{v.suggestion}</div>}
-        </div>
+    <span className="run-which" role="group" aria-label="要改哪一份">
+      要改哪一份？
+      {picks.map((d) => (
+        <button key={d.title} type="button" className="btn-ghost btn-sm" onClick={() => onPick(d.title)}>《{d.title}》</button>
       ))}
-    </>
-  );
-}
-
-/**
- * 任务说明（第 55 批）：折叠时一行——“任务说明”+ 第一句预览；展开是一张键值摘要（做什么、诉讼请求逐项、法院……），
- * 取代原来点开才看得到的一只灰色气泡。排版规则见 lib/goal-brief.ts，不改任务说明的一个字。
- */
-function GoalBrief({ goal, tokenMap }: { goal: string; tokenMap: Map<string, string | null> }) {
-  const rows = goalRows(goal);
-  return (
-    <details className="goal-brief">
-      <summary>
-        <span className="goal-brief-label">任务说明</span>
-        <span className="goal-brief-preview">{renderTokens(goalPreview(goal), tokenMap)}</span>
-      </summary>
-      <dl className="goal-brief-body">
-        {rows.map((r, i) =>
-          r.label ? (
-            <div key={i} className="goal-brief-row">
-              <dt>{r.label}</dt>
-              <dd>
-                {r.items ? (
-                  <ol>
-                    {r.items.map((x, j) => (
-                      <li key={j}>{renderTokens(x, tokenMap)}</li>
-                    ))}
-                  </ol>
-                ) : (
-                  renderTokens(r.text, tokenMap)
-                )}
-              </dd>
-            </div>
-          ) : (
-            <div key={i} className="goal-brief-row goal-brief-plain">
-              <dd>{renderTokens(r.text, tokenMap)}</dd>
-            </div>
-          ),
-        )}
-      </dl>
-    </details>
-  );
-}
-
-/** 时间线的一步：律师层显示相对时间、处理细节显示时分秒，悬停看完整时间（Y4 R-12）。 */
-function StepRow({ s, now, tokenMap, label, showTime, you = 0 }: { s: Step; now: number; tokenMap: Map<string, string | null>; label?: string; showTime: boolean; /** >0：这一步正等律师确认（画成橙色节点，写“下面有 n 项”）。 */ you?: number }) {
-  const t = showTime ? stepTime(s.at, s.level, now) : null;
-  return (
-    // 第 51 批：标题与时间同一行（时间是从属信息，靠右淡出），说明另起一行；节点按状态着色，见 styles-run.css
-    <div className={`step ${you > 0 ? "step-you" : `step-${s.icon}`}${s.agent ? " step-sub" : ""}${s.level === "detail" ? " step-detail-level" : ""}`}>
-      <span className="step-dot" aria-hidden="true">{s.icon === "ok" ? <Icon.check /> : s.icon === "fail" ? <Icon.x /> : null}</span>
-      <div className="step-body">
-        <div className="step-line">
-          <span className="step-title">
-            {label ? <span className="tag tag-sub">{label}</span> : null}
-            {s.title}
-          </span>
-          {(t || s.meta) && (
-            <span className="step-meta">
-              {t && <time dateTime={s.at} title={t.title}>{t.text}</time>}
-              {t && s.meta ? " · " : ""}
-              {s.meta}
-            </span>
-          )}
-          {you > 0 && <span className="step-you-hint">等你确认 · 下面有 {you} 项</span>}
-        </div>
-        {s.detail && <div className="step-detail">{renderTokens(s.detail, tokenMap)}</div>}
-        {s.fold && (
-          <details className="step-fold">
-            <summary>{s.fold.label}</summary>
-            <div className="step-detail">{renderTokens(s.fold.text, tokenMap)}</div>
-          </details>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/**
- * 执行态过程面板（K7-P）：工作清单、子任务、后台任务、进展通知、上下文整理。
- * 第 51 批：去掉左侧竖条与描边，改为一块浅底面板，块与块之间用留白分开；工作清单带真实计数与细进度条（完成数 / 总数，不估算）；
- * 正在做的一项用 Kimi 蓝点、做完的打勾、没做的空心圈；“助手的进展”前面是 Kimi 标识，读起来是助手在汇报。
- */
-function ProgressPanel({ vm, tokenMap }: { vm: ProgressViewModel; tokenMap: Map<string, string | null> }) {
-  return (
-    <div className="progress-panel run-panel" aria-live="polite">
-      {vm.todo && (
-        <div className="progress-block progress-todo">
-          <div className="progress-head">
-            <span className="progress-head-title">助手的工作清单</span>
-            <span className="progress-count" aria-label={`已完成 ${vm.todo.done} 项，共 ${vm.todo.total} 项`}>
-              {vm.todo.done}/{vm.todo.total}
-            </span>
-          </div>
-          <div className="progress-track" aria-hidden="true">
-            <span style={{ width: `${vm.todo.total > 0 ? Math.round((vm.todo.done / vm.todo.total) * 100) : 0}%` }} />
-          </div>
-          <ul className="todo-list">
-            {vm.todo.items.map((t, i) => (
-              <li key={i} className={`todo-${t.state}`}>
-                <span className="todo-mark" aria-hidden="true">
-                  {t.state === "done" ? <Icon.check /> : t.state === "doing" ? <KimiPulse /> : null}
-                </span>
-                <span className="sr-only">{t.state === "done" ? "已完成：" : t.state === "doing" ? "进行中：" : "待做："}</span>
-                <span className="todo-text">{renderTokens(t.text, tokenMap)}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {vm.subagents && (
-        <div className="progress-block">
-          <div className="progress-head">
-            <span className="progress-head-title">{vm.subagents.title}</span>
-          </div>
-          <ul className="sub-list">
-            {vm.subagents.items.map((x, i) => (
-              <li key={i} className={x.failed ? "sub-failed" : undefined}>
-                <span className="tag tag-sub">{x.state}</span> {renderTokens(x.text, tokenMap)}
-                {x.summary && (
-                  <details>
-                    <summary>子任务的结论摘要</summary>
-                    <div className="muted">{renderTokens(x.summary, tokenMap)}</div>
-                  </details>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {vm.tasks && (
-        <div className="progress-block muted">
-          {/* 后台任务描述是模型写的文字（令牌形态）：逐项还原代号（复核 B4-B03） */}
-          {vm.tasks.title}：
-          {vm.tasks.items.map((t, i) => (
-            <span key={i}>
-              {i > 0 ? "；" : ""}
-              {renderTokens(t, tokenMap)}
-            </span>
-          ))}
-        </div>
-      )}
-      {vm.notes.length > 0 && (
-        <div className="progress-block progress-notes">
-          {vm.notes.map((n, i) => (
-            <div key={i} className="progress-note">
-              <div className="progress-note-head">
-                <KimiMark className="progress-note-mark" />
-                {n.source}的进展
-              </div>
-              <Markdown text={n.text} tokenMap={tokenMap} />
-            </div>
-          ))}
-        </div>
-      )}
-      {vm.compaction && <div className="progress-block muted">{vm.compaction}</div>}
-    </div>
-  );
-}
-
-/** 读取任务之前的时间线占位（第 51 批）：三个节点 + 一行字的骨架，延迟出现。 */
-function TimelineSkeleton() {
-  return (
-    <div className="timeline timeline-skel kwl-skel" role="status" aria-label="正在载入任务">
-      {["42%", "58%", "36%"].map((w) => (
-        <div key={w} className="step">
-          <span className="step-dot" aria-hidden="true" />
-          <span className="kwl-skel-line" style={{ width: w }} />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** 整个任务已用多久（每秒刷新；不估算剩余时间）。 */
-function RunElapsed({ since }: { since: string }) {
-  const t = Date.parse(since);
-  const ms = useElapsed(Number.isFinite(t) ? t : null);
-  if (!Number.isFinite(t)) return null;
-  return <span className="step-elapsed">已用 {fmtWait(ms)}</span>;
-}
-
-
-/**
- * 正在起草（第 51 批）：标题行是 Kimi 蓝点 + “正在起草” + 已写字数（真实计数）；正文区限高、新字出现时自动跟到底部
- * （律师往上翻看时不抢滚动），底部淡出提示还在继续写。
- */
-function LiveDraft({ text, tokenMap }: { text: string; tokenMap: Map<string, string | null> }) {
-  const bodyRef = useRef<HTMLDivElement | null>(null);
-  const stick = useRef(true);
-  useEffect(() => {
-    const el = bodyRef.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [text]);
-  const chars = text.replace(/\s+/g, "").length;
-  return (
-    <div className="live-draft run-panel" aria-live="polite" aria-busy="true">
-      <div className="live-draft-head">
-        <KimiPulse />
-        <span className="live-draft-title">正在起草</span>
-        <span className="live-draft-n">{chars.toLocaleString("en-US")} 字</span>
-      </div>
-      <div
-        className="live-draft-body"
-        ref={bodyRef}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-        }}
-      >
-        <Markdown text={text} tokenMap={tokenMap} />
-      </div>
-    </div>
+    </span>
   );
 }

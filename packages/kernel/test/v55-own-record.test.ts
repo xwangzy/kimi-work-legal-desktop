@@ -39,3 +39,21 @@ test("同一天同一件事才算我方有记录", () => {
   assert.equal(ownRecordOf("2026年8月24日已删除网盘文件", [NOTE])?.filename, NOTE.filename);
   assert.equal(ownRecordOf("已删除网盘文件", [NOTE]), null, "没有日子的不判");
 });
+
+test("函件同样不写我方自己的不利数字；对方来函里的数、转述贵司说法的不报（V56 真实催款函）", () => {
+  assert.deepEqual(keys([doc("律师函.docx", "调整参数后恢复至17.5箱/分钟。")]), ["own-below"]);
+  assert.deepEqual(keys([doc("律师函.docx", "《质量异议函》所述12箱/分钟系贵司单方生产记录。")]), []);
+  assert.deepEqual(keys([doc("律师函.docx", "调整参数后恢复至17.5箱/分钟。")], "产能只有17.5箱/分钟"), []);
+});
+
+test("说对方在微信里确认过：没有这一天、只写“前后”、那天没提这个数的报；写对了的不报", () => {
+  const chat = { filename: "07-微信聊天摘录.txt", content: "2025-12-10 10:03 韩：验收款81万上周到期了。\n2025-12-10 10:30 周：先付30万，剩下的年后安排。\n2026-01-20 14:21 周：剩下51万年后分两次付。\n2026-06-23 08:55 周：链条响得厉害。" };
+  const hit = (t: string, name = "律师函.docx") => checkOwnRecord([doc(name, t)], "", [chat]).filter((x) => x.key.startsWith("chat-date"));
+  const bad = hit("贵司采购经理周某在2025年12月10日、2026年3月10日及2026年6月前后微信沟通中亦确认余款31万元未付的事实。");
+  assert.equal(bad.length, 1);
+  assert.match(bad[0]!.problem, /2025年12月10日说的是.*没有提到这句里的金额；记录里没有2026年3月10日的消息；“2026年6月前后”没写哪一天，记录里那个月是2026年6月23日“周：链条响得厉害。”/);
+  assert.equal(bad[0]!.judge, true, "算不算确认交复核人看原话");
+  assert.deepEqual(hit("贵司采购经理周某2026年1月20日在微信中称“剩下51万年后分两次付”，确认欠款510,000.00元。"), []);
+  assert.deepEqual(hit("委托人于2026年3月10日收到200,000.00元，贵司在微信中亦表示会走流程。"), [], "日子不在说微信的那个分句里");
+  assert.deepEqual(hit("被答辩人称答辩人于2026年6月在微信中承认质量问题，与事实不符。", "民事答辩状.docx"), [], "转述对方");
+});

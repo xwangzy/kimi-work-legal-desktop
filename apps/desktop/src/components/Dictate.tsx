@@ -21,7 +21,7 @@ const isAllowed = (fresh = false): Promise<boolean> => {
 
 const way = () => dictationWay(window.zrKernel?.platform, typeof window.zrKernel?.startDictation === "function");
 
-export function DictateButton({ target, disabled = false }: { target: RefObject<HTMLTextAreaElement | null>; disabled?: boolean }) {
+export function DictateButton({ target, disabled = false, offCloud = false }: { target: RefObject<{ focus(): void } | null>; disabled?: boolean; /** 客户要求不上云的事项：有的系统把语音发给系统厂商转文字，这里不给按钮 */ offCloud?: boolean }) {
   const [on, setOn] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -37,7 +37,7 @@ export function DictateButton({ target, disabled = false }: { target: RefObject<
       window.removeEventListener(DICTATION_CHANGED, check);
     };
   }, []);
-  if (!on || disabled) return null;
+  if (!on || disabled || offCloud) return null;
   const w = way();
   if (w.kind === "hint") return <span className="dictate-hint">{w.text}</span>;
   return (
@@ -73,26 +73,19 @@ export function DictationSetting() {
   }, []);
   if (allow === null) return null;
   return (
-    <SettingRow label="听写" hint={allow ? DICTATION_NOTE : "律所还没有允许使用系统听写。管理员可以在“团队策略”里打开。"}>
-      {allow && (
-        <div className="notify-switch">
-          <span className="notify-switch-text">
-            <b>在输入框旁显示听写</b>
-            <span>{dictationSetup(window.zrKernel?.platform)}</span>
-          </span>
-          <button
-            role="switch"
-            aria-checked={on}
-            aria-label="在输入框旁显示听写"
-            className="switch"
-            onClick={() => {
-              writeDictation(!on);
-              setOn(!on);
-              window.dispatchEvent(new Event(DICTATION_CHANGED));
-            }}
-          />
-        </div>
-      )}
+    <SettingRow side label="在输入框旁显示听写" hint={allow ? `${DICTATION_NOTE}${dictationSetup(window.zrKernel?.platform)}` : "律所还没有允许使用系统听写。管理员可以在“团队策略”里打开。"}>
+      <button
+        role="switch"
+        aria-checked={allow && on}
+        aria-label="在输入框旁显示听写"
+        className="switch"
+        disabled={!allow}
+        onClick={() => {
+          writeDictation(!on);
+          setOn(!on);
+          window.dispatchEvent(new Event(DICTATION_CHANGED));
+        }}
+      />
     </SettingRow>
   );
 }

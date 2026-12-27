@@ -17,6 +17,7 @@ const { createUrlPolicy } = require("./url-policy.cjs");
 // 第 78 批：专业数据库授权页（系统浏览器）——只放行北大法宝、威科先行的授权请求本身（auth-browser.cjs）
 const authBrowser = require("./auth-browser.cjs");
 const { APP_INDEX_URL, handleAppProtocol, registerAppScheme } = require("./app-protocol.cjs");
+const { OFFICE_SCHEME, handleOfficeProtocol } = require("./office-protocol.cjs");
 const { createEscrowTool, rendererEscrowBlocked } = require("./escrow-window.cjs");
 const { createUnsavedGuard } = require("./unsaved-guard.cjs");
 const { resolveBundledRuntime, verifyRuntimeDigests, gateClosure } = require("./runtime-paths.cjs");
@@ -26,6 +27,7 @@ const { planKeySlot, quarantineScope, validHandoffShape, keyFileOf, PENDING_WORK
 const { createDepartedSweeper, noteHint: noteDepartedHint } = require("./departed-purge.cjs");
 const { kernelChildEnv, loadReleaseConfig, applyEndpointProfile, OS_ENV_ALLOW } = require("./release-config.cjs");
 const trialMode = require("./trial-mode.cjs");
+const { forUi } = require("./kernel-events.cjs");
 const { reviewNoticeOf } = require("./review-notify.cjs");
 const { initUpdater } = require("./updater.cjs");
 const { parseSmokeArg, writeSmokeResult, SmokeFailure, sanitizeChildren, childrenFailure } = require("./smoke-io.cjs");
@@ -52,7 +54,7 @@ const DATA_DIR =
   LOCAL_ROOT ?? path.join(app.commandLine.hasSwitch("user-data-dir") ? app.getPath("userData") : app.getPath("appData"), "KimiWorkLegal");
 const isDev = !app.isPackaged && process.env.ZR_DESKTOP_PROD !== "1";
 // 应用协议 kwl://app/ 的特权须在 ready 之前登记（复核 B4-A03）
-registerAppScheme(protocol);
+registerAppScheme(protocol, [OFFICE_SCHEME]);
 
 let kernel = null;
 let rpcSeq = 0;
@@ -773,54 +775,17 @@ async function startKernel() {
     }
     // 其余都是内核广播（{type:"kernel.event",...} 与 run.updated、run.settled 等——广播自带的 type 会覆盖信封的 "kernel.event"，
     // 原先只认 type === "kernel.event" 时任务状态广播从未到达界面，2026-10-14 修正）。
-    // 只转发白名单内的类型（复核 B4-B14）：内核今后新增的带 type 消息（诊断、内部状态）不会自动到达渲染进程，
+    // 只转发 kernel-events.cjs 表里的类型与字段（复核 B4-B14）：内核今后新增的带 type 消息（诊断、内部状态）不会自动到达渲染进程，
     // 也不能冒充主进程自己合成的 update.status、focus.run、kernel.status
-    if (msg && (msg.type === "run.updated" || msg.type === "run.settled" || msg.type === "kernel.event")) {
-      for (const win of appWindows()) win.webContents.send("kwl:event", msg);
-      notifyWaiting(msg);
-      if (msg.type === "run.updated" || msg.type === "run.settled") keepAwakeForRuns();
-    }
-    // 第 78 批：专业数据库连接状态变了（只转发数据源，界面据此重读状态；原先不在白名单里，连上后卡片一直停在“等待授权”），
-    // 第 77 批检索任务状态变了（只转发事项、任务编号与状态；原先同样不在白名单里，检索任务列表不会自己刷新）
-    if (msg && msg.type === "prodb.changed" && (msg.source === "pkulaw" || msg.source === "wkinfo")) {
-      for (const win of appWindows()) win.webContents.send("kwl:event", { type: "prodb.changed", source: msg.source });
-    }
-    if (msg && msg.type === "research.changed" && typeof msg.matter_id === "string" && typeof msg.job_id === "string" && typeof msg.status === "string") {
-      for (const win of appWindows()) win.webContents.send("kwl:event", { type: "research.changed", matter_id: msg.matter_id, job_id: msg.job_id, status: msg.status });
-    }
-    // 第 78 批（D-379）：通用办公任务状态变了（只转发本机任务编号与状态）
-    if (msg && msg.type === "office.changed" && typeof msg.job_id === "string" && /^ofc_[0-9a-f]{32}$/.test(msg.job_id) && ["queued", "running", "ready", "failed", "closed"].includes(msg.status)) {
-      for (const win of appWindows()) win.webContents.send("kwl:event", { type: "office.changed", job_id: msg.job_id, status: msg.status });
-    }
-    // 问答回答生成中的部分内容：只转发流编号与文字（界面按发起时生成的流编号认领）
-    if (msg && msg.type === "chat.delta" && typeof msg.stream_id === "string" && typeof msg.text === "string") {
-      // 第 71 批第三轮：另带会话编号（格式受限），新问答在生成中就能在侧栏选中
-      const conv = typeof msg.conversation_id === "string" && /^[A-Za-z0-9_-]{4,80}$/.test(msg.conversation_id) ? { conversation_id: msg.conversation_id } : {};
-      for (const win of appWindows()) win.webContents.send("kwl:event", { type: "chat.delta", stream_id: msg.stream_id, text: msg.text, ...conv });
-    }
-    // 问答的回答进度（第 48 批）：只转发流编号、阶段（思考中 / 撰写中）与已收到的思考字数，界面据此显示等待状态；不转发思考内容
-    if (msg && msg.type === "chat.progress" && typeof msg.stream_id === "string" && (msg.phase === "thinking" || msg.phase === "writing") && Number.isSafeInteger(msg.thought_chars) && msg.thought_chars >= 0) {
-      const conv = typeof msg.conversation_id === "string" && /^[A-Za-z0-9_-]{4,80}$/.test(msg.conversation_id) ? { conversation_id: msg.conversation_id } : {};
-      for (const win of appWindows()) win.webContents.send("kwl:event", { type: "chat.progress", stream_id: msg.stream_id, phase: msg.phase, thought_chars: msg.thought_chars, ...conv });
-    }
-    // 登录已失效（第 44 批）：只转发原因代码（会话过期、账号停用等），界面据此出“请重新登录”
-    if (msg && msg.type === "account.login_required" && typeof msg.reason === "string" && /^[a-z_]{1,40}$/.test(msg.reason)) {
-      fileHandles.clear();
-      for (const win of appWindows()) win.webContents.send("kwl:event", { type: "account.login_required", reason: msg.reason });
-    }
-    // 第 74 批 FX9（M6）：同事交给你复核 / 退回你提交的成果——只转发核过格式的种类、份数、人名与成果编号，系统通知只写“某某请你复核 1 份成果”
-    if (msg && msg.type === "review.notice") {
-      const rn = reviewNoticeOf(msg);
-      if (rn) {
-        for (const win of appWindows()) win.webContents.send("kwl:event", { type: "review.notice", kind: rn.kind, count: rn.count, from_name: rn.from_name, artifact_version_id: rn.artifact_version_id });
-        notifyReview(rn);
-      }
-    }
-    // 期限提醒到时（第 10 批 S9）：只转发条数，系统通知只写“有 N 条期限提醒”
-    if (msg && msg.type === "reminder.due" && Number.isInteger(msg.count) && msg.count > 0) {
-      for (const win of appWindows()) win.webContents.send("kwl:event", { type: "reminder.due", count: msg.count });
-      notifyReminder(msg.count);
-    }
+    const ui = forUi(msg);
+    if (!ui) return;
+    if (ui.type === "account.login_required") fileHandles.clear();
+    for (const win of appWindows()) win.webContents.send("kwl:event", ui);
+    if (ui.type === "run.updated" || ui.type === "run.settled" || ui.type === "kernel.event") notifyWaiting(msg);
+    if (ui.type === "run.updated" || ui.type === "run.settled") keepAwakeForRuns();
+    // 系统通知：同事请你复核 / 退回；期限到时（只写条数）
+    if (ui.type === "review.notice") notifyReview(reviewNoticeOf(msg));
+    if (ui.type === "reminder.due") notifyReminder(ui.count);
   });
   kernel.on("exit", (code) => {
     releaseAwake();
@@ -828,7 +793,7 @@ async function startKernel() {
     slog.event("MAIN_KERNEL_EXITED", { code: Number.isInteger(code) ? code : undefined });
     dumpKernelOutput();
     if (smoke.out) smoke.kernelFailed("kernel_exited");
-    for (const [, resolve] of pendingRpc) resolve({ ok: false, error: { code: "internal", message: "内核进程已退出" } });
+    for (const [, resolve] of pendingRpc) resolve({ ok: false, error: { code: "kernel_unavailable", message: "没连上本机服务，内容还在" } });
     pendingRpc.clear();
     if (restart.quitting) return;
     const now = Date.now();
@@ -899,7 +864,7 @@ function notifyReminder(count) {
 
 /**
  * 第 74 批 FX9（M6）：同事交给你复核 / 退回你提交的成果——发系统通知（无论窗口是否在前台：这是同事那边的事，不在前台时另闪烁任务栏）。
- * 正文只用固定文字（“有成果等你复核 / 有成果被退回”，复核 B4-B14 门禁：不含姓名、事项、当事人、文件名）；同事姓名与份数只在应用内显示（review-notify.cjs 只做字段白名单与格式核对）。
+ * 正文只用固定文字（“有成果等你签发 / 有成果被退回”，复核 B4-B14 门禁：不含姓名、事项、当事人、文件名）；同事姓名与份数只在应用内显示（review-notify.cjs 只做字段白名单与格式核对）。
  * 点击回到应用，一份时打开那份成果，几份时打开首页。
  * 律师在“设置 → 通用 → 通知”关掉后内核不再广播（notify_prefs）。
  */
@@ -913,7 +878,7 @@ function notifyReview(rn) {
     // 复核 B4-B14 门禁：系统通知正文只用固定文字（通知中心会留存、锁屏可见）——不带同事姓名、份数、事项与案情；姓名只在应用内显示
     const n =
       rn.kind === "assigned"
-        ? new Notification({ title: "Kimi Work 法律版", body: "有成果等你复核", silent: false })
+        ? new Notification({ title: "Kimi Work 法律版", body: "有成果等你签发", silent: false })
         : new Notification({ title: "Kimi Work 法律版", body: "有成果被退回", silent: false });
     n.on("click", () => {
       if (!win) return;
@@ -1091,43 +1056,6 @@ function wireIpc() {
       return null;
     }
   });
-  // 导出 PDF（第 29 批，律师指定要 PDF）：内核按“下载 Word”同一份文件排出打印页（artifacts.print_html），主进程在隔离的隐藏窗口里
-  // 用 Chromium 打印成 PDF，写到律师在系统对话框里选的位置。打印窗口不跑脚本、独立会话、除页面本身外一切请求拦截。
-  ipcMain.handle("kwl:export-pdf", async (e, artifactVersionId) => {
-    if (!fromAppMainFrame(e) || typeof artifactVersionId !== "string" || !/^artv_[A-Za-z0-9_-]{6,80}$/.test(artifactVersionId)) return { ok: false };
-    const win = BrowserWindow.fromWebContents(e.sender);
-    const k = await whenKernel(60_000);
-    if (!k) return { ok: false, reason: "后台服务正在启动，请稍候" };
-    const reply = await new Promise((resolve) => {
-      const id = ++rpcSeq;
-      pendingRpc.set(id, resolve);
-      k.postMessage({ id, method: "artifacts.print_html", params: { artifact_version_id: artifactVersionId } });
-    });
-    if (!reply || reply.ok !== true) return { ok: false, reason: (reply && reply.error && reply.error.message) || "导出失败" };
-    const r = await dialog.showSaveDialog(win, {
-      defaultPath: path.join(app.getPath("documents"), safeSuggestedName(reply.result.filename)),
-      filters: [{ name: "PDF", extensions: ["pdf"] }],
-      properties: ["dontAddToRecent", "showOverwriteConfirmation", "createDirectory"],
-    });
-    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
-    if (insideAppData(r.filePath, [DATA_DIR, app.getPath("userData")])) return { ok: false, reason: "不能保存到 Kimi Work 的数据目录里，请换一个位置" };
-    const printSession = session.fromPartition("kwl-print");
-    printSession.webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (d, cb) => cb({ cancel: !d.url.startsWith("data:text/html") }));
-    printSession.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
-    const pw = new BrowserWindow({ show: false, webPreferences: { session: printSession, javascript: false, sandbox: true, contextIsolation: true, nodeIntegration: false } });
-    try {
-      await pw.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(reply.result.html)}`);
-      const footer = `<div style="width:100%;text-align:center;font-size:9pt;font-family:'SimSun','Songti SC',serif">第 <span class="pageNumber"></span> 页 共 <span class="totalPages"></span> 页</div>`;
-      const pdf = await pw.webContents.printToPDF({ preferCSSPageSize: true, printBackground: false, displayHeaderFooter: true, headerTemplate: "<span></span>", footerTemplate: footer });
-      require("node:fs").writeFileSync(r.filePath, pdf, { mode: 0o600 });
-      return { ok: true, name: path.basename(r.filePath), open_handle: fileHandles.issue("opensaved", r.filePath) };
-    } catch (err) {
-      slog.event("MAIN_EXPORT_PDF_FAILED", errFields(err));
-      return { ok: false, reason: "导出 PDF 失败" };
-    } finally {
-      pw.destroy();
-    }
-  });
   // 不含案件内容的小文件（删除回执）：主进程写到对话框选定的位置
   ipcMain.handle("kwl:save-text", async (e, handle, text) => {
     if (!fromAppMainFrame(e)) return { ok: false };
@@ -1151,7 +1079,7 @@ function wireIpc() {
 const DEV_ORIGINS = [`http://127.0.0.1:${process.env.KWL_DEV_WEB_PORT ?? 5173}`, `ws://127.0.0.1:${process.env.KWL_DEV_WEB_PORT ?? 5173}`];
 const rendererNet = { blocked: 0, lastBlocked: [] };
 // 地址策略（url-policy.cjs，可单测）：生产只认应用协议 kwl://app/（复核 B4-A03；不再放行任何 file:// 地址，UNC 外连也就无从谈起）；开发另认 vite
-const { allowedRendererUrl, allowedMainNavigation } = createUrlPolicy({
+const { allowedRendererUrl, allowedMainNavigation, allowedFrameNavigation } = createUrlPolicy({
   isDev,
   devServer: DEV_SERVER,
   devOrigins: DEV_ORIGINS,
@@ -1175,7 +1103,7 @@ app.on("web-contents-created", (_e, contents) => {
   });
   // 隔离框架（Agent 产物预览）内的任何导航（链接、meta 刷新、表单）一律阻止
   contents.on("will-frame-navigate", (event) => {
-    if (!event.isMainFrame && event.url !== "about:srcdoc" && event.url !== "about:blank") event.preventDefault();
+    if (!event.isMainFrame && !allowedFrameNavigation(event.url)) event.preventDefault();
   });
 });
 
@@ -1310,10 +1238,10 @@ function wireContentProtection(win) {
  * - 颜色与令牌一致（--bg-sidebar / --text-primary 的浅色、深色值；style-tokens 用例核对）。
  */
 const TITLEBAR_HEIGHT = 40;
-const WINDOW_CHROME = { light: { color: "#fbfaf9", symbolColor: "#0e1219" }, dark: { color: "#141312", symbolColor: "#ecebe9" } };
+const WINDOW_CHROME = { light: { color: "#f9fbfc", symbolColor: "#191919" }, dark: { color: "#0d0d0d", symbolColor: "#dbdbdb" } };
 // 0.13.1（第 74 批 D16）：界面打开弹层（遮罩 --bg-overlay 盖住整个窗口）时，系统画的窗口控件浮层不在网页里、遮罩盖不到，原来留着一块亮的实底；
-// 改为把浮层底色与图标色换成“令牌颜色 + 遮罩”叠出来的颜色（浅色 rgba(14,18,25,.28)、深色 rgba(0,0,0,.55)；style-tokens 用例按令牌重算核对）
-const WINDOW_CHROME_DIM = { light: { color: "#b9b9ba", symbolColor: "#0e1219" }, dark: { color: "#090908", symbolColor: "#6a6a69" } };
+// 改为把浮层底色与图标色换成“令牌颜色 + 遮罩”叠出来的颜色（浅色 rgba(13,17,23,.28)、深色 rgba(0,0,0,.5)；style-tokens 用例按令牌重算核对）
+const WINDOW_CHROME_DIM = { light: { color: "#b7b9bc", symbolColor: "#161718" }, dark: { color: "#070707", symbolColor: "#6e6e6e" } };
 function frameOptions(dark) {
   if (process.platform === "darwin") return { titleBarStyle: "hidden", trafficLightPosition: { x: 18, y: 14 } };
   if (process.platform === "win32") return { titleBarStyle: "hidden", titleBarOverlay: { ...WINDOW_CHROME[dark ? "dark" : "light"], height: TITLEBAR_HEIGHT } };
@@ -1341,7 +1269,7 @@ function createWindow() {
     title: "Kimi Work 法律行业发行版",
     ...frameOptions(require("electron").nativeTheme.shouldUseDarkColors),
     // 首帧底色随系统明暗（侧栏 --bg-sidebar 两套值）；界面里显式选了与系统相反的外观时，首帧可能闪一下另一底色
-    backgroundColor: require("electron").nativeTheme.shouldUseDarkColors ? "#141312" : "#fbfaf9",
+    backgroundColor: require("electron").nativeTheme.shouldUseDarkColors ? "#0d0d0d" : "#f9fbfc",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       sandbox: true,
@@ -1503,6 +1431,23 @@ app.whenReady().then(() => {
   if (!singleInstance) return;
   hardenSession(session.defaultSession);
   handleAppProtocol(session.defaultSession.protocol, path.join(__dirname, "../dist"), (f) => require("node:fs").promises.readFile(f));
+  handleOfficeProtocol(session.defaultSession.protocol, {
+    webDir: () => {
+      const dir = restart.runtimeEnv?.KWL_OFFICE_DIR ?? process.env.KWL_OFFICE_DIR;
+      return dir ? path.join(dir, "web") : null;
+    },
+    readFile: (f) => require("node:fs").promises.readFile(f),
+    request: (request) =>
+      whenKernel(60_000).then(
+        (k) =>
+          new Promise((resolve) => {
+            if (!k) return resolve(null);
+            const id = ++rpcSeq;
+            pendingRpc.set(id, (reply) => resolve(reply && reply.ok ? reply.result : null));
+            k.postMessage({ type: "office.request", id, request });
+          }),
+      ),
+  });
   markNotContentIndexed();
   const rt = bundledRuntime();
   if (!rt.ok) {

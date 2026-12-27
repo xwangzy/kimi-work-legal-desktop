@@ -10,9 +10,11 @@ import type { BlobStore } from "../blobs.ts";
 import type { MatterTokenStore } from "../egress/matter-tokens.ts";
 import { CASE_TYPES, guessCaseType, isCaseType, packClaimFor, PACKS, type Burden, type CaseType } from "./case-packs.ts";
 import { materialTextOf } from "./material-text.ts";
-import { activeAuthorities, CHOICE_LABEL, issueFocus, listIssues, type IssueView } from "./matter-record.ts";
+import type { OutlineBasis } from "./argument-outlines.ts";
+import { activeAuthorities, CHOICE_LABEL, listIssues, type IssueView } from "./matter-record.ts";
 import { decideFact, FACT_LIMITS, locateQuote, submitFacts } from "./review-cards.ts";
 import type { FlowDeps } from "./review-flow.ts";
+import { assertChecked } from "./send-preview.ts";
 import { latestBySubject, listRecords, writeRecord, type WorkRecord } from "./work-records.ts";
 
 export interface AnalysisDeps extends FlowDeps {
@@ -135,8 +137,14 @@ export async function readMaterial(d: AnalysisDeps, who: Actor, docId: string, c
   if (!doc) throw new DomainError("not_found", "找不到这份材料", 404);
   const plain = materialTextOf(d.db, who.matterId, docId)?.trim() ?? "";
   if (plain.length < 10) throw validation("这份材料没有可读的文字（可能还在识别，或是没有文字的图片）", { reason: "no_text" });
+  assertChecked(d.db, d.tokens, who.matterId, [docId], "才能让 AI 读");
   const parts = partsOf(plain);
-  const [name, ...views] = toks(d, who.matterId, [doc.filename, ...parts]);
+  // 代号按整份认好再分段：先分段的，第二段的流水、名册没有列头，对方户名和出生年月认不出来（隐私第九轮 P2）
+  let at = 0;
+  const ranges = parts.map((p) => ({ start: at, end: (at += p.length) }));
+  const views = d.tokens ? d.tokens.tokenizeRanges(who.matterId, plain, ranges) : parts;
+  // 文件名放在正文后面换：“宛青的收条”要先从正文、别的材料里认识这个人
+  const [name] = toks(d, who.matterId, [doc.filename]);
   const got: ReturnType<typeof takePart>[] = [];
   for (const [i, view] of views.entries()) {
     const head = views.length > 1 ? `（全文较长，这是第 ${i + 1} 段，共 ${views.length} 段）` : "";
@@ -181,6 +189,8 @@ export interface ReaderDeps {
 export interface ReadStatus {
   reading: string[];
   failed: Record<string, string>;
+  /** failed 里因为姓名没核对的 */
+  unsure: string[];
 }
 
 /** 每个进程一个：排队、去重、限并行。重启后没读完的不会自己续，再点一次或下次任务用到时再读。 */
@@ -189,6 +199,8 @@ export function createReader(r: ReaderDeps) {
   const jobs = new Map<string, Job>();
   const queue: Job[] = [];
   const failed = new Map<string, Map<string, string>>();
+  /** 没读成是因为姓名没核对的那几份：界面给“核对姓名” */
+  const unsure = new Set<string>();
   let active = 0;
   const warm = new Set<string>();
 
@@ -216,12 +228,14 @@ export function createReader(r: ReaderDeps) {
       if (j.ac.signal.aborted) return;
       await readMaterial(r.depsOf(j.who.tenantId), j.who, j.docId, (s, u, note, signal, subject) => r.chat(j.who, s, u, note, signal, subject), j.ac.signal);
       failed.get(j.who.matterId)?.delete(j.docId);
+      unsure.delete(j.docId);
       r.log("done", { ms: Date.now() - t0 });
     } catch (e) {
       if (j.ac.signal.aborted) return;
       const m = failed.get(j.who.matterId) ?? new Map<string, string>();
       m.set(j.docId, e instanceof DomainError ? e.message : "没读成，可以再试一次");
       failed.set(j.who.matterId, m);
+      unsure[e instanceof DomainError && e.detail?.block_kind === "suspects" ? "add" : "delete"](j.docId);
       r.log("failed", { ms: Date.now() - t0, reason: e instanceof DomainError ? e.code : "error" });
     }
   };
@@ -245,7 +259,7 @@ export function createReader(r: ReaderDeps) {
       pump();
       return Promise.all(waits).then(() => undefined);
     },
-    status: (matterId: string): ReadStatus => ({ reading: [...jobs.values()].filter((j) => j.who.matterId === matterId).map((j) => j.docId), failed: Object.fromEntries(failed.get(matterId) ?? []) }),
+    status: (matterId: string): ReadStatus => ({ reading: [...jobs.values()].filter((j) => j.who.matterId === matterId).map((j) => j.docId), failed: Object.fromEntries(failed.get(matterId) ?? []), unsure: [...(failed.get(matterId)?.keys() ?? [])].filter((x) => unsure.has(x)) }),
     stop(matterId: string): number {
       let n = 0;
       for (const j of [...jobs.values()].filter((x) => x.who.matterId === matterId)) {
@@ -276,8 +290,11 @@ export function digestForAgent(d: FlowDeps, matterId: string, docId: string): Re
 export interface CaseInfo {
   case_type: CaseType | null;
   case_type_label: string | null;
-  /** 还没定时按名称给的建议 */
+  /** 律师没定，按名称或材料写的案由先用着的（V56 产品评审 S6）；一改就按律师的 */
+  auto: boolean;
+  /** 还没定时给的建议：先按事项与材料名称，认不出再看材料开头写的案由与标题（V56 P2-9） */
   guess: CaseType | null;
+  guess_from?: "name" | "material";
   read_ahead: boolean;
   /** 律所统一要求的缺省 / 本事项自己设的 */
   read_ahead_by: "matter" | "default";
@@ -288,19 +305,48 @@ export interface CaseInfo {
   /** 律所是否缺省先读 */
   firm_default: boolean;
 }
+/** 材料开头写的案由与标题（每份取开头几行里的“案由：……”与第一行），给案件类型猜一个起点。只在本机读，不发给 AI。 */
+export function materialHeads(d: Pick<FlowDeps, "db">, matterId: string): string[] {
+  const rows = d.db.all<{ head: string | null }>(
+    `SELECT substr(pt.content, 1, 800) AS head FROM document_versions dv
+       JOIN parse_versions pv ON pv.parse_version_id = (SELECT p2.parse_version_id FROM parse_versions p2 WHERE p2.document_version_id = dv.document_version_id ORDER BY p2.created_at DESC, p2.rowid DESC LIMIT 1)
+       JOIN parse_texts pt ON pt.parse_version_id = pv.parse_version_id
+      WHERE dv.matter_id = ? AND dv.quarantined_at IS NULL ORDER BY dv.created_at LIMIT 30`,
+    [matterId],
+  );
+  const out: string[] = [];
+  for (const r of rows) {
+    const lines = (r.head ?? "").split(/\n+/).map((l) => l.trim()).filter(Boolean);
+    if (lines[0]) out.push(lines[0].slice(0, 40));
+    for (const l of lines.slice(0, 20)) {
+      const m = /案\s*由[：:]\s*(.{2,30})/.exec(l);
+      if (m) out.push(m[1]!);
+    }
+  }
+  return out;
+}
+const DISPUTE_STANCES = new Set(["原告", "被告", "上诉人", "被上诉人", "第三人", "申请人", "被申请人", "用人单位", "劳动者"]);
 export function caseInfo(d: FlowDeps, matterId: string, opts: { sensitive: boolean; firmDefault: boolean }): CaseInfo {
   const r = latestBySubject(listRecords(d, matterId, ["case.set"])).get(matterId)?.body;
   const raw: unknown = r?.case_type;
-  const t: CaseType | null = isCaseType(raw) ? raw : null;
-  const m = d.db.get<{ title: string }>(`SELECT title FROM matters WHERE matter_id = ?`, [matterId]);
-  const names = t ? [] : d.db.all<{ filename: string }>(`SELECT filename FROM document_versions WHERE matter_id = ? AND quarantined_at IS NULL ORDER BY created_at LIMIT 60`, [matterId]).map((x) => x.filename);
+  const own_type: CaseType | null = isCaseType(raw) ? raw : null;
+  const m = d.db.get<{ title: string; stance: string | null }>(`SELECT title, stance FROM matters WHERE matter_id = ?`, [matterId]);
+  const names = own_type ? [] : d.db.all<{ filename: string }>(`SELECT filename FROM document_versions WHERE matter_id = ? AND quarantined_at IS NULL ORDER BY created_at LIMIT 60`, [matterId]).map((x) => x.filename);
   const own = typeof r?.read_ahead === "boolean" ? (r.read_ahead as boolean) : null;
-  return { case_type: t, case_type_label: t ? CASE_TYPES[t] : null, guess: t ? null : guessCaseType([m?.title ?? "", ...names]), read_ahead: own ?? (!opts.sensitive && opts.firmDefault), read_ahead_by: own === null ? "default" : "matter", has_pack: !!(t && PACKS[t]), pack_reviewed_by: (t && PACKS[t]?.reviewed_by) ?? null, sensitive: opts.sensitive, firm_default: opts.firmDefault };
+  const byName = own_type ? null : guessCaseType([m?.title ?? "", ...names]);
+  const byText = own_type || byName ? null : guessCaseType(materialHeads(d, matterId));
+  const guess = byName ?? byText;
+  // 争议事项认得出案由就先用上：要件清单、怎么问才对得上。非诉事项的名称不当案由；律师清空过的（记成 null）不再替他定
+  const auto = own_type === null && guess !== null && !(r && "case_type" in r && raw === null && r.cleared === true) && DISPUTE_STANCES.has((m?.stance ?? "").replace(/[（(].*$/, ""));
+  const t = own_type ?? (auto ? guess : null);
+  return { case_type: t, case_type_label: t ? CASE_TYPES[t] : null, auto, guess: auto ? null : guess, ...(byName ? { guess_from: "name" as const } : byText ? { guess_from: "material" as const } : {}), read_ahead: own ?? (!opts.sensitive && opts.firmDefault), read_ahead_by: own === null ? "default" : "matter", has_pack: !!(t && PACKS[t]), pack_reviewed_by: (t && PACKS[t]?.reviewed_by) ?? null, sensitive: opts.sensitive, firm_default: opts.firmDefault };
 }
 export function setCase(d: FlowDeps, who: Actor, p: { case_type?: unknown; read_ahead?: unknown }): void {
   const cur = latestBySubject(listRecords(d, who.matterId, ["case.set"])).get(who.matterId)?.body ?? {};
   if (p.case_type !== undefined && p.case_type !== null && !isCaseType(p.case_type)) throw validation("没有这个案件类型");
-  const body = { case_type: p.case_type !== undefined ? p.case_type : (cur.case_type ?? null), read_ahead: typeof p.read_ahead === "boolean" ? p.read_ahead : (cur.read_ahead ?? null) };
+  const body = { case_type: p.case_type !== undefined ? p.case_type : (cur.case_type ?? null), read_ahead: typeof p.read_ahead === "boolean" ? p.read_ahead : (cur.read_ahead ?? null),
+    // 律师亲手选了“不定类型”：记下来，不再按名称自动定
+    ...((p.case_type !== undefined ? p.case_type === null : cur.cleared === true) ? { cleared: true } : {}) };
   d.db.tx(() => writeRecord(d, { matterId: who.matterId, kind: "case.set", subjectId: who.matterId, author: who.userId, body }));
 }
 
@@ -334,7 +380,8 @@ export function listEvidence(d: FlowDeps, matterId: string): EvidenceRow[] {
   const digests = digestsOf(d, matterId);
   const set = latestBySubject(listRecords(d, matterId, ["evidence.set"]));
   const roles = new Map(d.db.all<{ id: string; role: string | null }>(`SELECT document_version_id AS id, role FROM document_roles WHERE matter_id = ?`, [matterId]).map((r) => [r.id, r.role]));
-  return docs.map((x) => {
+  // 律师标了“内部，不提交”的不是证据（P1-7：人事部门的情况说明被列成“原始证据·直接证据”）
+  return docs.filter((x) => roles.get(x.document_version_id) !== "internal").map((x) => {
     const g = digests.get(x.document_version_id);
     const b = set.get(x.document_version_id)?.body;
     return {
@@ -383,6 +430,15 @@ export type ElementState = (typeof ELEMENT_STATES)[number];
 export const ELEMENT_LABEL: Readonly<Record<ElementState, string>> = { in_hand: "证据在手", contested: "待质证", weak: "证据偏弱", none: "没有证据", exempt: "不用证明" };
 export const BURDENS = ["us", "them", "unset"] as const;
 
+/** 证据细到哪一句：引文在材料里逐字找得到才收，页码由系统按引文算；没有引文的由律师写位置（V57 D-704）。 */
+export interface ElementCite {
+  document_version_id: string;
+  /** true = 反证：对方拿来否定这条要件的，或者我方材料里对这条要件不利的那一句 */
+  against: boolean;
+  quote: string | null;
+  /** 律师自己写的位置（“第 3 页第 2 段”） */
+  at: string | null;
+}
 export interface ElementRow {
   element_id: string;
   issue_id: string;
@@ -393,16 +449,25 @@ export interface ElementRow {
   basis: string | null;
   usual: string | null;
   evidence: string[];
+  /** 反证：对方的证据，或我方材料里不利的那份 */
+  counter: string[];
+  cites: ElementCite[];
+  /** 靠哪几条事实（事实页的编号）；事实确认没确认不影响有没有证据 */
+  facts: string[];
   state: ElementState;
   /** 缺什么 / 为什么不用证明 */
   gap: string | null;
+  /** 对方会怎么质证、我方怎么补 */
+  rebut: string | null;
   ai: boolean;
   /** 按案件类型的清单列出来、还没有人或 AI 动过 */
   from_list: boolean;
 }
+const factIds = (d: FlowDeps, matterId: string): Set<string> => new Set(d.db.all<{ id: string }>(`SELECT fact_id AS id FROM matter_facts WHERE matter_id = ? AND status != 'rejected'`, [matterId]).map((x) => x.id));
 export function listElements(d: FlowDeps, matterId: string): ElementRow[] {
   const docs = new Set(d.db.all<{ id: string }>(`SELECT document_version_id AS id FROM document_versions WHERE matter_id = ? AND quarantined_at IS NULL`, [matterId]).map((x) => x.id));
   const issues = new Map(listIssues(d, matterId).map((i, n) => [i.issue_id, n]));
+  const live = factIds(d, matterId);
   const m = new Map<string, ElementRow>();
   for (const r of listRecords(d, matterId, ["element.set", "element.remove"])) {
     if (r.kind === "element.remove") m.delete(r.subject_id);
@@ -410,10 +475,28 @@ export function listElements(d: FlowDeps, matterId: string): ElementRow[] {
       const b = r.body;
       // 证据材料被移走了：不再算有证据
       const evidence = (b.evidence as string[]).filter((x) => docs.has(x));
-      m.set(r.subject_id, { element_id: r.subject_id, issue_id: b.issue_id, order: b.order, text: b.text, burden: b.burden, burden_note: b.burden_note ?? null, basis: b.basis ?? null, usual: b.usual ?? null, evidence, state: evidence.length === 0 && b.evidence.length > 0 && b.state !== "exempt" ? "none" : b.state, gap: b.gap ?? null, ai: b.ai === true, from_list: b.from_list === true });
+      const counter = ((b.counter ?? []) as string[]).filter((x) => docs.has(x));
+      const cites = ((b.cites ?? []) as ElementCite[]).filter((c) => (c.against ? counter : evidence).includes(c.document_version_id));
+      m.set(r.subject_id, { element_id: r.subject_id, issue_id: b.issue_id, order: b.order, text: b.text, burden: b.burden, burden_note: b.burden_note ?? null, basis: b.basis ?? null, usual: b.usual ?? null, evidence, counter, cites, facts: ((b.facts ?? []) as string[]).filter((x) => live.has(x)), rebut: b.rebut ?? null, state: evidence.length === 0 && b.evidence.length > 0 && b.state !== "exempt" ? "none" : b.state, gap: b.gap ?? null, ai: b.ai === true, from_list: b.from_list === true });
     }
   }
   return [...m.values()].filter((e) => issues.has(e.issue_id)).sort((a, b) => issues.get(a.issue_id)! - issues.get(b.issue_id)! || a.order - b.order);
+}
+/** 只收挂在这条要件下的材料；引文在那份材料里逐字找不到的不收（律师写的位置照收）。 */
+function citesIn(d: FlowDeps, matterId: string, raw: readonly any[], evidence: readonly string[], counter: readonly string[]): ElementCite[] {
+  const texts = new Map<string, string>();
+  const out: ElementCite[] = [];
+  for (const c of raw.slice(0, 40)) {
+    const id = String(c?.document_version_id ?? "");
+    const against = c?.against === true;
+    if (!(against ? counter : evidence).includes(id)) continue;
+    if (!texts.has(id)) texts.set(id, materialTextOf(d.db, matterId, id) ?? "");
+    const q = orNull(c?.quote, 300);
+    const quote = q && locateQuote(texts.get(id)!, q).status !== "not_found" ? q : null;
+    const at = orNull(c?.at, 40);
+    if ((quote || at) && !out.some((x) => x.document_version_id === id && x.against === against && x.quote === quote && x.at === at)) out.push({ document_version_id: id, against, quote, at });
+  }
+  return out;
 }
 export function setElement(d: FlowDeps, who: Actor, p: Record<string, any>, ai = false, fromList = false): string {
   const all = listElements(d, who.matterId);
@@ -424,18 +507,55 @@ export function setElement(d: FlowDeps, who: Actor, p: Record<string, any>, ai =
   const text = cut(p.text ?? cur?.text, 500);
   if (!text) throw validation("请写下要件");
   const docs = new Set(listEvidence(d, who.matterId).map((e) => e.document_version_id));
-  const evidence = (Array.isArray(p.evidence) ? p.evidence.map(String) : (cur?.evidence ?? [])).filter((x: string) => docs.has(x)).slice(0, 40);
+  const docsIn = (v: unknown, was: string[]): string[] => [...new Set(Array.isArray(v) ? v.map(String) : was)].filter((x) => docs.has(x)).slice(0, 40);
+  const evidence = docsIn(p.evidence, cur?.evidence ?? []);
+  const counter = docsIn(p.counter, cur?.counter ?? []);
   let state = pick(p.state, ELEMENT_STATES, cur?.state ?? "none");
   // “证据在手”“待质证”“证据偏弱”都得真有证据；一份都没勾的只能是没有证据或不用证明
   if (evidence.length === 0 && state !== "exempt") state = "none";
   else if (evidence.length > 0 && state === "none") state = p.state === undefined ? "contested" : "weak";
+  // 有反证的，AI 不能替律师说成“在手”：对方有没有有效质疑由律师看
+  if (ai && counter.length > 0 && state === "in_hand") state = "contested";
   const has = (k: string): boolean => Object.hasOwn(p, k);
   const gap = has("gap") ? orNull(p.gap, 500) : (cur?.gap ?? null);
+  const live = factIds(d, who.matterId);
+  const facts = [...new Set(Array.isArray(p.facts) ? p.facts.map(String) : (cur?.facts ?? []))].filter((x) => live.has(x)).slice(0, 40);
+  const cites = citesIn(d, who.matterId, Array.isArray(p.cites) ? p.cites : (cur?.cites ?? []), evidence, counter);
   if (state === "exempt" && !gap) throw validation("不用证明的，写一句为什么（对方自认、生效裁判确认、众所周知等）", { reason: "why_exempt" });
   const id = cur?.element_id ?? newId("workItem");
-  const body = { issue_id: issueId, order: cur?.order ?? Math.max(0, ...all.filter((e) => e.issue_id === issueId).map((e) => e.order)) + 1, text, burden: pick(p.burden, BURDENS, cur?.burden ?? "unset"), burden_note: has("burden_note") ? orNull(p.burden_note, 300) : (cur?.burden_note ?? null), basis: has("basis") ? orNull(p.basis, 300) : (cur?.basis ?? null), usual: has("usual") ? orNull(p.usual, 300) : (cur?.usual ?? null), evidence, state, gap, ai, ...(fromList ? { from_list: true } : {}) };
+  const body = { issue_id: issueId, order: cur?.order ?? Math.max(0, ...all.filter((e) => e.issue_id === issueId).map((e) => e.order)) + 1, text, burden: pick(p.burden, BURDENS, cur?.burden ?? "unset"), burden_note: has("burden_note") ? orNull(p.burden_note, 300) : (cur?.burden_note ?? null), basis: has("basis") ? orNull(p.basis, 300) : (cur?.basis ?? null), usual: has("usual") ? orNull(p.usual, 300) : (cur?.usual ?? null), evidence, counter, cites, facts, state, gap, rebut: has("rebut") ? orNull(p.rebut, 500) : (cur?.rebut ?? null), ai, ...(fromList ? { from_list: true } : {}) };
   writeRecord(d, { matterId: who.matterId, kind: "element.set", subjectId: id, author: who.userId, body });
   return id;
+}
+
+/**
+ * 论点卡上已经写好的要件，跟着论点一起进要件页（V56 第九轮界面评审 T8：起草时逐条对过要件，要件页却是空的）。
+ * 有事实的挂上事实所在的材料；双方没有争议的记不用证明；对方举证的记对方。
+ */
+export function elementsFromOutline(d: FlowDeps & Pick<AnalysisDeps, "tokens">, who: Actor, issueId: string, basis: readonly OutlineBasis[]): number {
+  const seen = new Set<string>();
+  let n = 0;
+  for (const b of basis)
+    for (const e of b.elements ?? []) {
+      const text = cut(e.element, 500);
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      const ids = e.facts.flatMap((f) => (f.fact_id ? [f.fact_id] : []));
+      const from = ids.length > 0 ? d.db.all<{ id: string; quote: string | null }>(`SELECT document_version_id AS id, quote FROM matter_facts WHERE matter_id = ? AND document_version_id IS NOT NULL AND fact_id IN (${ids.map(() => "?").join(",")})`, [who.matterId, ...ids]) : [];
+      const docs = [...new Set(from.map((x) => x.id))];
+      setElement(d, who, {
+        issue_id: issueId,
+        text,
+        burden: e.status === "opponent_burden" ? "them" : "us",
+        basis: b.article !== null ? `《${b.matched ?? b.law}》第${b.article}条` : null,
+        evidence: docs,
+        facts: ids,
+        cites: from.map((x) => ({ document_version_id: x.id, against: false, quote: x.quote && (d.tokens ? d.tokens.restore(who.matterId, x.quote).text : x.quote) })),
+        ...(e.status === "undisputed" ? { state: "exempt", gap: "论点卡上写着双方没有争议，对方改口的话要补证据" } : e.status === "to_prove" ? { gap: "论点卡上标着还要证明" } : {}),
+      }, true);
+      n++;
+    }
+  return n;
 }
 
 type Side = "claimant" | "respondent" | null;
@@ -553,11 +673,11 @@ export function addFact(d: AnalysisDeps, who: Actor, p: Record<string, any>): { 
 
 export const ARRANGE_SYSTEM = [
   "你在帮一位中国律师整理案件的证明情况。给你：争点与要件、证据要点、事实、对方文书的说法。只根据给的内容判断，不补充事实，不评价胜负，不给百分比。",
-  "1. 对每条要件：evidence 列出能证明它的证据编号（只用给出的编号）；state 取 in_hand（有证据，且给的材料里看不到对方质疑）、contested（有证据但对方有不同说法，或对方还没发表意见而这一点有争议）、weak（有证据但不够，gap 写缺什么）、none（没有证据，gap 写应当找什么）、exempt（对方已明确承认等，gap 写依据）。拿不准时选更保守的那个。",
+  "1. 对每条要件：evidence 列出能证明它的证据编号（只用给出的编号，写到第几个要点，如 E1.2）；counter 同样写法，列出对方用来否定它的、以及我方材料里对它不利的（只看内容，不看是谁交的；没有写空数组）；有 counter 的，rebut 用一两句写对方会怎么质证、我方拿什么补强；facts 列出这条要件靠哪几条事实（只用给出的事实编号）；state 取 in_hand（有证据，且给的材料里看不到对方质疑）、contested（有证据但对方有不同说法，或对方还没发表意见而这一点有争议）、weak（有证据但不够，gap 写缺什么）、none（没有证据，gap 写应当找什么）、exempt（对方已明确承认等，gap 写依据）。拿不准时选更保守的那个。",
   "2. 某个争点下没有列出要件的，按该项请求或抗辩的法律要件补 2～5 条，写进 new_elements，basis 写法条（不确定条号就只写法律名称）。",
   "3. 对每条事实：stance 取 admitted（对方在文书里明确承认）、denied（对方明确否认）、silent（对方文书没提到）、theirs（这条本身就是对方单方的说法）、pending（看不出）。没有给对方文书的，一律 pending 或 theirs。issues 列相关争点编号。",
   "只输出一个 JSON 对象：",
-  '{"elements":[{"id":"L1","evidence":["E1"],"state":"","gap":""}],"new_elements":[{"issue":"A1","text":"","burden":"us|them","basis":"","evidence":["E2"],"state":"","gap":""}],"facts":[{"id":"F1","stance":"","issues":["A1"]}]}',
+  '{"elements":[{"id":"L1","evidence":["E1.2"],"counter":["E3.1"],"facts":["F1"],"rebut":"","state":"","gap":""}],"new_elements":[{"issue":"A1","text":"","burden":"us|them","basis":"","evidence":["E2.1"],"counter":[],"facts":[],"rebut":"","state":"","gap":""}],"facts":[{"id":"F1","stance":"","issues":["A1"]}]}',
 ].join("\n");
 
 export async function arrange(d: AnalysisDeps, who: Actor, chat: Chat, signal: AbortSignal): Promise<{ elements: number; added: number; facts: number }> {
@@ -582,7 +702,7 @@ export async function arrange(d: AnalysisDeps, who: Actor, chat: Chat, signal: A
     "【要件】",
     ...([...L].map(([k, e]) => `${k}（${code.get(e.issue_id) ?? "?"}；举证：${e.burden === "us" ? "我方" : e.burden === "them" ? "对方" : "未定"}）${e.text}`) || []),
     "【证据要点】",
-    ...[...E].map(([k, e]) => `${k} 《${e.filename}》${e.party === "ours" ? "（我方）" : e.party === "theirs" ? "（对方）" : ""}${e.digest!.gist}；${e.digest!.points.slice(0, 8).map((p) => p.text).join("；")}`),
+    ...[...E].map(([k, e]) => `${k} 《${e.filename}》${e.party === "ours" ? "（我方）" : e.party === "theirs" ? "（对方）" : ""}${e.digest!.gist}；${e.digest!.points.slice(0, 8).map((p, i) => `${k}.${i + 1} ${p.text}`).join("；")}`),
     "【事实】",
     ...[...F].map(([k, f]) => `${k} ${f.occurred_on ?? "日期不详"} ${real(d, who.matterId, f.statement)}`),
   ];
@@ -593,7 +713,25 @@ export async function arrange(d: AnalysisDeps, who: Actor, chat: Chat, signal: A
     const s = orNull(v, n);
     return s && real(d, who.matterId, s);
   };
-  const evIds = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => E.get(String(x))?.document_version_id).filter((x): x is string => !!x) : []);
+  // “E1.2” = 第 1 份材料的第 2 个要点：材料从编号来，引文从那个要点已核过的摘句来，不收模型另写的原文
+  const cited = (v: unknown, against: boolean): { ids: string[]; cites: ElementCite[] } => {
+    const cites: ElementCite[] = [];
+    const ids: string[] = [];
+    for (const x of Array.isArray(v) ? v : []) {
+      const [code_, n_] = String(x).split(".");
+      const e = E.get(code_!);
+      if (!e) continue;
+      ids.push(e.document_version_id);
+      const p = n_ ? e.digest!.points[Number(n_) - 1] : undefined;
+      if (p?.located && p.quote) cites.push({ document_version_id: e.document_version_id, against, quote: p.quote, at: null });
+    }
+    return { ids: [...new Set(ids)], cites };
+  };
+  const hang = (x: any): { evidence: string[]; counter: string[]; cites: ElementCite[]; facts: string[]; rebut: string | null } => {
+    const a = cited(x.evidence, false);
+    const b = cited(x.counter, true);
+    return { evidence: a.ids, counter: b.ids, cites: [...a.cites, ...b.cites], facts: (Array.isArray(x.facts) ? x.facts : []).flatMap((f: unknown) => F.get(String(f))?.fact_id ?? []), rebut: R(x.rebut, 400) };
+  };
   const stateOf = (v: unknown, evidence: string[]): ElementState => (evidence.length === 0 ? (v === "exempt" ? "exempt" : "none") : v === "none" ? "weak" : pick(v, ELEMENT_STATES, "contested"));
   const n = { elements: 0, added: 0, facts: 0 };
   d.db.tx(() => {
@@ -603,11 +741,11 @@ export async function arrange(d: AnalysisDeps, who: Actor, chat: Chat, signal: A
     for (const x of Array.isArray(raw.elements) ? raw.elements : []) {
       const e = L.get(String(x?.id));
       if (!e || now.get(e.element_id)?.ai !== true) continue;
-      const evidence = evIds(x.evidence);
+      const h = hang(x);
       const gap = R(x.gap, 300);
       // AI 说“不用证明”但没写依据的，按没有证据处理
-      const state = stateOf(x.state, evidence);
-      setElement(d, who, { element_id: e.element_id, evidence, state: state === "exempt" && !gap ? "none" : state, gap }, true);
+      const state = stateOf(x.state, h.evidence);
+      setElement(d, who, { element_id: e.element_id, ...h, state: state === "exempt" && !gap ? "none" : state, gap }, true);
       n.elements += 1;
     }
     const bare = new Set([...A].filter(([, i]) => ![...now.values()].some((e) => e.issue_id === i.issue_id)).map(([k]) => k));
@@ -617,10 +755,10 @@ export async function arrange(d: AnalysisDeps, who: Actor, chat: Chat, signal: A
       const text = R(x?.text, 300);
       if (!bare.has(k) || !text || (per.get(k) ?? 0) >= 5) continue;
       per.set(k, (per.get(k) ?? 0) + 1);
-      const evidence = evIds(x.evidence);
+      const h = hang(x);
       const gap = R(x.gap, 300);
-      const state = stateOf(x.state, evidence);
-      setElement(d, who, { issue_id: A.get(k)!.issue_id, text, burden: x.burden, basis: R(x.basis, 200), evidence, state: state === "exempt" && !gap ? "none" : state, gap }, true);
+      const state = stateOf(x.state, h.evidence);
+      setElement(d, who, { issue_id: A.get(k)!.issue_id, text, burden: x.burden, basis: R(x.basis, 200), ...h, state: state === "exempt" && !gap ? "none" : state, gap }, true);
       n.added += 1;
     }
     for (const x of Array.isArray(raw.facts) ? raw.facts : []) {
@@ -649,6 +787,7 @@ export function nextSteps(d: FlowDeps, matterId: string, opts: { arbitration: bo
   const out: NextStep[] = [];
   const how = opts.arbitration ? "向委托人、第三方收集；自己取不到的，可以请求仲裁庭收集（仲裁没有律师调查令）" : "向委托人、第三方收集；自己取不到的，可以在举证期限届满前申请法院调查收集，或按受诉法院的规定申请律师调查令";
   for (const e of listElements(d, matterId)) {
+    if (e.burden !== "them" && e.state !== "exempt" && e.counter.length > 0 && !e.rebut) out.push({ key: `ct:${e.element_id}`, issue_id: e.issue_id, element_id: e.element_id, text: `对方有反证，写清怎么答、拿什么补：${e.text}`, how: null });
     if (e.burden === "them" || (e.state !== "none" && e.state !== "weak")) continue;
     out.push({ key: `el:${e.element_id}`, issue_id: e.issue_id, element_id: e.element_id, text: `${e.state === "none" ? "找" : "补强"}证据：${e.text}${e.gap ? `（${e.gap}）` : ""}`, how: e.usual ? `常用：${e.usual}。${how}` : how });
   }
@@ -725,12 +864,12 @@ export async function assessRisks(d: AnalysisDeps, who: Actor, chat: Chat, signa
   const ev = listEvidence(d, who.matterId);
   const names = new Map(ev.map((e) => [e.document_version_id, e.filename]));
   // 用到的证据各写了什么：只给文件名时，模型会把“原告的截图缺某一条”安到我方那份完整聊天记录头上（真实模型走查）
-  const used = new Set(els.flatMap((e) => e.evidence));
+  const used = new Set(els.flatMap((e) => [...e.evidence, ...e.counter]));
   const about = ev.filter((e) => e.digest && used.has(e.document_version_id)).slice(0, 80).map((e) => `《${e.filename}》${e.party === "ours" ? "（我方）" : e.party === "theirs" ? "（对方）" : ""}${e.digest!.gist}；${e.digest!.points.slice(0, 12).map((p) => p.text).join("；")}`);
   const A = new Map(issues.map((i, n) => [`A${n + 1}`, i]));
   const lines = [...A].flatMap(([k, i]) => [
     `${k}（${i.type === "ours" ? "我方主张" : i.type === "opponent" ? "对方主张" : "法庭归纳的焦点"}）${i.text} —— ${CHOICE_LABEL[i.choice] ?? i.choice}`,
-    ...els.filter((e) => e.issue_id === i.issue_id).map((e) => `  · ${e.text}｜举证：${e.burden === "us" ? "我方" : e.burden === "them" ? "对方" : "未定"}｜${ELEMENT_LABEL[e.state]}${e.evidence.length > 0 ? `｜${e.evidence.map((x) => `《${names.get(x) ?? "材料"}》`).join("")}` : ""}${e.gap ? `｜${e.gap}` : ""}`),
+    ...els.filter((e) => e.issue_id === i.issue_id).map((e) => `  · ${e.text}｜举证：${e.burden === "us" ? "我方" : e.burden === "them" ? "对方" : "未定"}｜${ELEMENT_LABEL[e.state]}${e.evidence.length > 0 ? `｜${e.evidence.map((x) => `《${names.get(x) ?? "材料"}》`).join("")}` : ""}${e.counter.length > 0 ? `｜反证：${e.counter.map((x) => `《${names.get(x) ?? "材料"}》`).join("")}${e.rebut ? `（我方：${e.rebut}）` : ""}` : ""}${e.gap ? `｜${e.gap}` : ""}`),
   ]);
   const auth = activeAuthorities(d, who.matterId).map((a) => `${a.name}${a.quote ? `：${a.quote.slice(0, 300)}` : ""}`);
   const [user] = toks(d, who.matterId, [[...lines, ...(about.length > 0 ? ["【证据要点】", ...about] : []), ...(auth.length > 0 ? ["【律师采用的依据】", ...auth] : [])].join("\n").slice(0, 60_000)]);

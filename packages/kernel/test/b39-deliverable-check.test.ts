@@ -23,6 +23,10 @@ test("代号与任务说明的说法被报为内部用语；正文里正常的�
   }
   const fact = checkDeliverable("备忘录", [{ heading: "事实", paragraphs: ["根据任务事实，买方已付款。"] }]).issues.find((i) => i.kind === "internal_term");
   assert.ok(fact && !/委托人陈述/.test(fact.fix), JSON.stringify(fact));
+  // V56 新案 O：清单把称呼不同写成“配偶代号不一致”，号码后面带着“（代号）”
+  const o = checkDeliverable("问题清单", [{ heading: "说明", paragraphs: ["本条配偶代号闵栩与财务材料中的称呼不一致。", "统一社会信用代码（代号）待核。", "项目代号A17的模具由甲方提供。"] }]);
+  assert.deepEqual(o.issues.filter((x) => x.kind === "internal_term").map((x) => x.text).filter((t) => /A17/.test(t)), []);
+  assert.equal(o.issues.filter((x) => x.kind === "internal_term").length >= 2, true, JSON.stringify(o.issues));
 });
 
 test("节标题序号重复、跳号报出；正常的一、二、三不报", () => {

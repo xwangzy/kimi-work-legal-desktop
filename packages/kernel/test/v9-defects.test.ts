@@ -88,26 +88,32 @@ test("R-08 清单来自评审后的签名锁文件：实现与锁文件漂移（
 
 // ─── F6 令牌撤销、进程组、fencing、outbox（含审查 R-01/R-02/R-06/R-07） ───
 
-test("R-06 fencing：令牌绑定尝试与纪元——尝试结束、被新尝试取代、或凭空编造的身份，端点一律 401", { timeout: 60_000 }, async () => {
+test("R-06 fencing：令牌绑定尝试与纪元——尝试结束、被新尝试取代的回协议错误、不给结果；凭空编造的身份 401", { timeout: 60_000 }, async () => {
   const { mintTaskToken } = await import("../src/identity.ts");
   const { matter } = await tk.inv("matters.create", { title: "fencing", stance: "受让方", consent_status: "not_required" });
   const live = liveTaskIdentity(tk, matter.matter_id, "fence");
   const tok = (claims: Record<string, unknown>) => mintTaskToken({ tid: live.tid, uid: live.uid, mid: live.mid, scope: ["tool:legal"], ...claims } as any, 300);
-  const list = async (token: string) =>
-    (await fetch(`http://127.0.0.1:${tk.kernel.localPort}/mcp`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })).status;
+  // 真令牌、任务已结束或换了尝试：200＋协议错误，没有结果（回 401 引擎会当成“要登录”而不再重连，D-598）；身份本身对不上：401
+  const list = async (token: string) => {
+    const res = await fetch(`http://127.0.0.1:${tk.kernel.localPort}/mcp`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+    if (res.status !== 200) return res.status;
+    const body = (await res.json()) as any;
+    assert.ok((body.error === undefined) !== (body.result === undefined), JSON.stringify(body).slice(0, 200));
+    return body.error ? body.error.code : 200;
+  };
   const good = tok({ rid: live.rid, aid: live.aid, fen: live.fence });
   assert.equal(await list(good), 200);
   assert.equal(await list(tok({ rid: live.rid, aid: live.aid })), 401, "缺纪元");
-  assert.equal(await list(tok({ rid: live.rid, aid: live.aid, fen: 2 })), 401, "纪元不符");
+  assert.equal(await list(tok({ rid: live.rid, aid: live.aid, fen: 2 })), -32001, "纪元不符");
   assert.equal(await list(tok({ rid: "run_made_up", aid: "att_made_up", fen: 1 })), 401, "凭空编造的身份");
   // 新尝试取代旧尝试（stepStart 同款：旧尝试中断）→ 旧令牌立即失效
   tk.kernel.db.run(`UPDATE attempts SET status = 'interrupted' WHERE attempt_id = ?`, [live.aid]);
   tk.kernel.db.run(`INSERT INTO attempts (attempt_id, run_id, seq, status, fence_token) VALUES (?,?,2,'running',2)`, [`${live.aid}_2`, live.rid]);
-  assert.equal(await list(good), 401, "旧尝试令牌失效");
+  assert.equal(await list(good), -32001, "旧尝试令牌失效");
   assert.equal(await list(tok({ rid: live.rid, aid: `${live.aid}_2`, fen: 2 })), 200, "新尝试令牌有效");
   // 任务进入终态 → 令牌失效（不依赖内存撤销集）
   tk.kernel.db.run(`UPDATE runs SET status = 'failed' WHERE run_id = ?`, [live.rid]);
-  assert.equal(await list(tok({ rid: live.rid, aid: `${live.aid}_2`, fen: 2 })), 401, "任务终态后令牌失效");
+  assert.equal(await list(tok({ rid: live.rid, aid: `${live.aid}_2`, fen: 2 })), -32001, "任务终态后令牌失效");
 });
 
 test("R-06/R-07 outbox：同一任务同一参数只执行一次（新尝试重放存档结果）；旧尝试令牌被 fencing 拒绝；结果不明拒绝重放", { timeout: 60_000 }, async () => {
@@ -139,7 +145,8 @@ test("R-06/R-07 outbox：同一任务同一参数只执行一次（新尝试重�
   db.run(`UPDATE attempts SET status = 'interrupted' WHERE attempt_id = ?`, [live.aid]);
   db.run(`INSERT INTO attempts (attempt_id, run_id, seq, status, fence_token) VALUES (?,?,2,'running',2)`, [`${live.aid}_2`, live.rid]);
   const stale = await call(live.aid, 1, "docx.render_report", args);
-  assert.equal(stale.status, 401, "旧尝试令牌被 fencing 拒绝");
+  // 回协议错误而不是 401：引擎把 401 当成“要登录”，之后不再重连（V56 D-598）
+  assert.deepEqual([stale.status, stale.body.error?.code, stale.body.result], [200, -32001, undefined], "旧尝试令牌被 fencing 拒绝");
   const r2 = await call(`${live.aid}_2`, 2, "docx.render_report", args);
   assert.deepEqual(r2.body.result.structuredContent, r1.body.result.structuredContent, "新尝试重放返回存档结果");
   const ops = db.all<{ status: string; side_effect: string }>(`SELECT status, side_effect FROM tool_operations WHERE run_id = ? AND tool = 'docx.render_report'`, [live.rid]);
@@ -372,6 +379,25 @@ test("R-04 检查点：恢复按检查点结算（partial 保持 partial 并列�
     JSON.stringify({ status: "succeeded", reason: null, remaining: [], artifacts: [{ artifact_version_id: avId, sha256: "0".repeat(64) }] }),
   ]);
   assert.equal(await runWorkflow(runC, neverAgent().agent), "reconciling");
+});
+
+test("收尾几次都断在半路：不再重试，如实记部分完成并写明没做完的是哪一步", { timeout: 60_000 }, async () => {
+  const { matter } = await tk.inv("matters.create", { title: "收尾反复中断", stance: "受让方", consent_status: "not_required" });
+  const runId = seedRun(matter.matter_id, "finish_gave_up");
+  seedDraftCheckpoint(matter.matter_id, runId);
+  for (const seq of [9_104, 9_204]) tk.kernel.db.run(`INSERT INTO run_events (run_id, attempt_id, seq, type, payload) VALUES (?,?,?,'agent.finish_resumed','{}')`, [runId, `att_old_${runId}`, seq]);
+  const never = neverAgent();
+  assert.equal(await runWorkflow(runId, never.agent), "partial");
+  assert.equal(never.calls.started, 0);
+  const ev = tk.kernel.db.get<{ payload: string }>(`SELECT payload FROM run_events WHERE run_id = ? AND type = 'run.partial'`, [runId])!;
+  assert.match(JSON.parse(ev.payload).remaining.join(""), /收尾（独立复核、修改）时几次中途退出/);
+  // 断过几次、但中间又做完了一步的：从头数，接着做
+  const { matter: other } = await tk.inv("matters.create", { title: "收尾断过又走了一步", stance: "受让方", consent_status: "not_required" });
+  const moving = seedRun(other.matter_id, "finish_moving");
+  seedDraftCheckpoint(other.matter_id, moving);
+  for (const seq of [9_104, 9_204]) tk.kernel.db.run(`INSERT INTO run_events (run_id, attempt_id, seq, type, payload, created_at) VALUES (?,?,?,'agent.finish_resumed','{}','2026-01-01T00:00:00.000Z')`, [moving, `att_old_${moving}`, seq]);
+  await runWorkflow(moving, neverAgent().agent);
+  assert.doesNotMatch(JSON.stringify(tk.kernel.db.all(`SELECT payload FROM run_events WHERE run_id = ?`, [moving])), /几次中途退出/);
 });
 
 test("R-05 终态 CAS：API 先置 cancelled 后执行器再失败，不改写为 failed；恢复经 recovering 而非直接改回 queued", { timeout: 60_000 }, async () => {

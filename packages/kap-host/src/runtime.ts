@@ -20,23 +20,27 @@
  * 终态之后若引擎再起回合（后台通知等），宿主立即中止它（会话已解绑，不允许再出站）。
  * 运行记录在宿主内存中；持久化与“重启后不丢问题”由内核侧任务记录承担（引擎内审批与提问队列是进程级内存）。
  */
+import { articleLookupOnly } from "@zr-legal/research-contract";
 import type { MatterKeyRing } from "@zr-legal/at-rest";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveAgentOutcome } from "@zr-legal/domain";
+import { resolveAgentOutcome, sleptBetween } from "@zr-legal/domain";
 import { FileBroker } from "@zr-legal/file-broker";
 import { argsHash, type ManifestRegistry, type RunMode } from "@zr-legal/host-policy";
-import type { EventEnvelope } from "../vendor/kap-embed/kap-embed.mjs";
+import type { EngineTaskInfo, EventEnvelope } from "../vendor/kap-embed/kap-embed.mjs";
 import { capabilityLedger, type CapabilityRow, type DeviceFacts } from "./capabilities.ts";
-import { MAIN_MODEL, MODEL_ID_RE, sanitizeTaskModel, type TaskModelSpec } from "./engine-config.ts";
+import { MAIN_CONTEXT, MAIN_MODEL, MODEL_ID_RE, sanitizeTaskModel, type TaskModelSpec } from "./engine-config.ts";
 import { UNAVAILABLE_DOMAIN, type ExecDomainFactory, type ExecutionDomain } from "./exec-router.ts";
 import type { EgressAuthority, ModelBinding } from "./host-egress.ts";
+import { continuePrompt, cutShort, joinCut } from "./cut-answer.ts";
+import { invalidRequest } from "./invalid-request.ts";
 import { KapError, type KapAnswer } from "./kap-client.ts";
 import { MatterEngine } from "./matter-engine.ts";
-import { HostPolicy, ONCE_ONLY_REASONS, effectiveMode, type Channel, type DataLevel, type PolicyDecisionRecord, type Preauthorization } from "./policy.ts";
-import { ProgressTracker, type RunProgress } from "./progress.ts";
+import type { PathNames } from "./path-names.ts";
+import { HostPolicy, MAIN_AGENT, RESEARCH_START, ONCE_ONLY_REASONS, effectiveMode, type Channel, type DataLevel, type PolicyDecisionRecord, type Preauthorization } from "./policy.ts";
+import { toolArg, ProgressTracker, type RunProgress } from "./progress.ts";
 
 export class RuntimeError extends Error {
   readonly code: "validation" | "not_found" | "conflict" | "forbidden" | "unavailable";
@@ -64,7 +68,7 @@ export interface MatterPolicy {
   fetchAllowlist: readonly string[];
   /** 律所策略允许律师在“自动”档开始时预授权的范围。 */
   allowedPreauthorizations: readonly Preauthorization[];
-  budget: { maxToolCalls: number; maxSubagents: number };
+  budget: { maxToolCalls: number };
   maxMode: RunMode;
   /** 运行用途（由方法包/任务意图决定）。 */
   purpose: string;
@@ -76,7 +80,7 @@ export const STRICTEST_MATTER_POLICY: MatterPolicy = Object.freeze({
   basisComplete: false,
   fetchAllowlist: [],
   allowedPreauthorizations: [],
-  budget: { maxToolCalls: 50, maxSubagents: 0 },
+  budget: { maxToolCalls: 50 },
   maxMode: "manual",
   purpose: "legal_analysis",
 });
@@ -152,6 +156,8 @@ export interface StartRunRequest {
   goal: string;
   /** 界面请求的运行模式（实际模式取 min(请求, 律所上限, 渠道上限)）。 */
   mode: RunMode;
+  /** 材料的文件名（令牌形态，与盘上的 001.txt… 同序）：过程里写“阅读材料 买卖合同.docx”用。 */
+  material_names?: readonly string[];
   /** “先出计划”（第 02 篇 §9.3：新用户与开放任务默认开启）；缺省为开启：会话以计划模式开始，计划经业务审批卡确认。 */
   plan_first?: boolean;
   /** 律师在“自动”档开始时选择的预授权范围（与律所允许范围取交集）。 */
@@ -169,7 +175,7 @@ export interface StartRunRequest {
   continue_session_id?: string;
   /**
    * 第 66 批（V40）：这次任务用的模型别名（内核按云端目录核过：可用、入口含 task、能力含 tool_use）；缺省 legal/k3。
-   * 追问、修改轮由内核按任务记录沿用同一个。引擎不派子任务（V55 A3，见 engine-config.ts）。
+   * 追问、修改轮由内核按任务记录沿用同一个。
    */
   model?: string;
   /** 所选模型的能力与上下文窗口（取自目录；只用于生成引擎配置的 models 段）。 */
@@ -187,6 +193,18 @@ export const DEFAULT_STALL_MS = 20 * 60_000;
 export const TOOL_STALL_MS = 30 * 60_000;
 function stallLimitOf(run: { stallMs: number; toolsInFlight: number }): number {
   return run.toolsInFlight > 0 ? Math.max(run.stallMs, TOOL_STALL_MS) : run.stallMs;
+}
+
+/** 电脑合盖睡过去的那段时间不算进时限、总时长、等律师答复的期限和“没有动静”：醒来先往后顺延，再判。 */
+function wake(run: RunRecord, now: number): void {
+  const slept = sleptBetween(run.lastWatchAt, now);
+  run.lastWatchAt = now;
+  if (slept === 0) return;
+  run.deadline += slept;
+  run.wallDeadline += slept;
+  run.lastActivityAt = Math.min(now, run.lastActivityAt + slept);
+  if (run.waitingSince != null) run.waitingSince = Math.min(now, run.waitingSince + slept);
+  for (const p of run.approvals.values()) p.expiresAt += slept;
 }
 
 export interface RuntimeEvent {
@@ -211,17 +229,10 @@ interface PendingApproval {
   /** 宿主策略给出的工具分级（渠道确认范围按分级判定：手机只能确认 T4/T5 类）。 */
   grade: string | null;
   taskAllowable: boolean;
-  /** 发起调用的 Agent（裁决按（会话, Agent, 调用）存取）。 */
-  agentId: string;
   /** 该调用的宿主策略裁决（律师批准后据此放行闸门请求）。 */
   decision: PolicyDecisionRecord | null;
-}
-
-/** kap-server 任务列表的线上形态（只取这里用到的字段）。 */
-interface WireTask {
-  status?: string;
-  run_in_background?: boolean;
-  completed_at?: string;
+  /** 计划确认：这一次提交的计划全文。 */
+  plan?: string;
 }
 
 /**
@@ -230,18 +241,78 @@ interface WireTask {
  * （否则运行按第一个回合的文字收尾，通知回合落在运行之外被中止）。
  * - 后台任务在最近一个主回合结束之后才完成：通知回合必然要来，最多等 15 秒；
  * - 在回合进行中完成：通知多半已并进那个回合，只给回合结束后 1 秒的余量（防两者几乎同时）。
- * 线上形态不带“通知被压下”的标记，所以都设了上限；被取消的任务不等（取消多由宿主发起，运行已有终态）。
+ * 快照不带“通知被压下”的标记，所以都设了上限；被停止的任务不等（取消多由宿主发起，运行已有终态）。
  */
-export function backgroundNoticeDue(tasks: readonly WireTask[], turnStartedAt: number, turnEndedAt: number, now: number): boolean {
+export function backgroundNoticeDue(tasks: readonly Pick<EngineTaskInfo, "status" | "detached" | "endedAt">[], turnStartedAt: number, turnEndedAt: number, now: number): boolean {
   return tasks.some((t) => {
-    if (t.run_in_background === false || (t.status !== "completed" && t.status !== "failed") || !t.completed_at) return false;
-    const endedAt = Date.parse(t.completed_at);
-    if (!Number.isFinite(endedAt) || endedAt < turnStartedAt) return false;
+    if (t.detached === false || (t.status !== "completed" && t.status !== "failed" && t.status !== "timed_out") || t.endedAt === null || t.endedAt < turnStartedAt) return false;
+    const endedAt = t.endedAt;
     return endedAt > turnEndedAt ? now < endedAt + 15_000 : now < turnEndedAt + 1_000;
   });
 }
 
+const WRONG_BY_SYSTEM = "系统自动退回：律师没有看到这一条，也没有拒绝。";
+/** 退回这么多次，叫助手不要再发；到上限还在发的，按没有进展停下，不一直花用量。 */
+const WRONG_ENOUGH = 5;
+const WRONG_STOP = 20;
+
+/**
+ * 改过的计划是不是超出了律师定的那几处：逐句比（“需要你决定的事”那一节除外）——多出一句原计划和律师的话里都没有的，或者原来的一句没了、律师又没提到它，就重新出卡。
+ * 换个说法不算（六成以上的相邻两字对得上就当是同一句）；同一句里换了数字、立场（承认与否认、提出与不提）、哪一方，律师的话里又没有的，算。
+ * “需要你决定的事”那一节本来就要改写，只看有没有塞进别的长句。
+ */
+const PLAN_DECIDE = /^#{1,3}\s*[^\n]*(?:需要你决定|需要律师决定|待你决定|请你决定|由你决定)[^\n]*\n(?:(?!#{1,3}\s)[^\n]*(?:\n|$))*/gm;
+/** 改完计划顺口说的话：“已按你定的改好，下面是改后的计划”“其余照原计划” */
+const PLAN_TALK = /^(?:其余|其他|以下|下面|已按|已经按|按你|按律师|根据你)[^，。；\n]{0,16}(?:[，,：:]?(?:其余|其他|以下|下面)[^，。；\n]{0,14})?[：:]?$/;
+/** “（律师已定）”“已定：”是在交代结果，不是新内容 */
+const PLAN_SETTLED = /[（(【]?(?:律师|你)?已(?:决定|定下|确定|定)[）)】]?[：:]?/g;
+const PLAN_FIGURE = /\d[\d,]*(?:\.\d+)?(?:-\d{1,2}-\d{1,2})?\s*(?:万元|元|天|日|个月|[%％])?|[百千万]分之[一二三四五六七八九十]+/g;
+const PLAN_STANCE = /不承认|不认可|不同意|不提出|不主张|不起诉|不上诉|不认|不提|不留|不写|承认|认可|否认|同意|放弃|提出|主张|和解|认|提|原告|被告|申请人|被申请人|我方|对方/g;
+
+export function planStrayed(before: string, words: string, after: string): boolean {
+  if (!after.trim()) return false;
+  const pairs = (t: string): string[] => {
+    const f = t.replace(/[\s\p{P}\p{S}]/gu, "");
+    return Array.from({ length: Math.max(0, f.length - 1) }, (_, i) => f.slice(i, i + 2));
+  };
+  const cut = (t: string): string[] => t.split(/[\n。；]/).map((x) => x.replace(/^[\s\d.、)）\-*#|]+/, "").trim()).filter((x) => x && !PLAN_TALK.test(x));
+  const has = (...from: string[]): Set<string> => new Set(from.flatMap(pairs));
+  const strange = (list: string[], from: Set<string>, least: number, held = 0.6): boolean => list.map(pairs).some((x) => x.length >= least && x.filter((y) => from.has(y)).length < x.length * (x.length < 6 ? held + 0.2 : held));
+  const body = (t: string): string => t.replace(PLAN_DECIDE, "");
+  const [olds, news] = [cut(body(before)), cut(body(after))];
+  const known = has(before, words);
+  if (strange(news, known, 3) || strange(cut((after.match(PLAN_DECIDE) ?? []).join("\n").replace(PLAN_SETTLED, "")), known, 3, 0.4) || strange(olds, has(after, words), 6)) return true;
+  const figures = (t: string): string[] => (t.match(PLAN_FIGURE) ?? []).map((x) => x.replace(/[,\s]/g, ""));
+  const bare = (x: string): string => x.replace(/[^\d.分之百千万一二三四五六七八九十-]/g, "");
+  const said = new Set(figures(words).map(bare));
+  const wrote = new Set(figures(before).map(bare));
+  if (figures(body(after)).map(bare).some((x) => Number(x) > 31 && !wrote.has(x) && !said.has(x))) return true;
+  const count = (list: string[]): Map<string, number> => list.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<string, number>());
+  for (const now of news) {
+    const g = pairs(now);
+    const near = olds.map((o) => ({ o, n: shareOf(g, pairs(o)) })).sort((x, y) => y.n - x.n)[0];
+    if (!near || near.n < 0.6) continue;
+    // 数字只看多出来的；立场和哪一方，多了少了都看
+    const [f0, f1] = [count(figures(near.o).map(bare)), count(figures(now).map(bare))];
+    if ([...f1].some(([x, n]) => n > (f0.get(x) ?? 0) && !said.has(x))) return true;
+    const [s0, s1] = [count(near.o.match(PLAN_STANCE) ?? []), count(now.match(PLAN_STANCE) ?? [])];
+    if ([...new Set([...s0.keys(), ...s1.keys()])].some((k) => (s0.get(k) ?? 0) !== (s1.get(k) ?? 0) && !words.includes(k))) return true;
+  }
+  return false;
+}
+/** 两句有多像（相邻两字，占长的那一句的几成）。 */
+function shareOf(a: readonly string[], b: readonly string[]): number {
+  const have = new Set(b);
+  return a.length && b.length ? a.filter((x) => have.has(x)).length / Math.max(a.length, b.length) : 0;
+}
+
+/** 律师同意计划、又定下了几处时，送回给模型的话。 */
+const planDecided = (words: string): string =>
+  `律师同意按这个计划做，并定下了下面几处，以此为准：\n${words}\n把这几处改进计划（别的不动），随即再提交一次计划：会直接批准，不用等，也不要再就这几处提问。`;
+
 interface RunRecord {
+  /** 律师在计划卡上同意了计划、又定下了几处（V56 第八轮界面评审 S9）：改进计划后再提交的那一次直接批准，不再出卡 */
+  planAgreed?: { plan: string; words: string } | undefined;
   runId: string;
   matterId: string;
   sessionId: string;
@@ -261,14 +332,21 @@ interface RunRecord {
   lastTurnEndedAt: number;
   /** 最近一个主回合结束时裁定的结果（会话空闲后才落定为终态）。 */
   pendingOutcome: { status: RuntimeRunStatus; payload: Record<string, unknown> } | null;
+  /** 停在半句话处的那次答复：正在让它补完（只补一次）。 */
+  cut: { status: RuntimeRunStatus; payload: Record<string, unknown> } | null;
+  modelId: string;
   settling: boolean;
   /** 工作时限：进入等待律师时冻结，离开等待时顺延等待时长（W1）。 */
+  /** 写得不合格、被系统退回的检索请求次数。 */
+  wrongRequests: number;
   deadline: number;
   /** 进入等待律师（确认或回答）的时刻；不在等待时为 null。 */
   waitingSince: number | null;
   /** 最近一次有任何引擎事件或执行域事件的时刻（第 78 批停滞判定；离开等待时也记一次）。 */
   lastActivityAt: number;
-  /** 已开始、尚未返回结果的工具调用数（含子任务的；停滞判定在有工具执行时放宽）。 */
+  /** 上一次看门狗检查的时刻：隔得太久就是电脑睡过去了 */
+  lastWatchAt: number;
+  /** 已开始、尚未返回结果的工具调用数（停滞判定在有工具执行时放宽）。 */
   toolsInFlight: number;
   /** 停滞判定阈值（毫秒）。 */
   stallMs: number;
@@ -279,12 +357,15 @@ interface RunRecord {
   assistantText: string;
   /** 当前步骤的文本与最近一个有文本的步骤（最终答复取后者：工具调用前的过程性文字不算作答复；W1 界面联调发现）。 */
   stepText: string;
+  /** 这一步里已经随 run.said 交出的字数（V56 D-540：调用工具之前写给律师的话）。 */
+  saidChars: number;
+  materialNames: readonly string[];
   lastStepText: string;
   modelToken: string;
   watchdog: NodeJS.Timeout | null;
   /** 流式文字的节流定时器（onRunText）。 */
   textTimer: NodeJS.Timeout | null;
-  /** 过程快照（K7-P：工作清单、子任务、后台任务、上下文整理、方法模板、模型重试）与其节流定时器（onRunProgress）。 */
+  /** 过程快照（K7-P：工作清单、后台任务、上下文整理、方法模板、模型重试）与其节流定时器（onRunProgress）。 */
   progress: ProgressTracker;
   progressTimer: NodeJS.Timeout | null;
   /** 执行域提交中“被整体拒绝或写入失败”的次数（审查 S3-06：有则运行不得判 succeeded）。 */
@@ -306,6 +387,8 @@ const decisionKey = (sessionId: string, agentId: string, toolCallId: string) => 
 export class KapRuntime {
   private readonly deps: RuntimeDeps;
   private readonly engines = new Map<string, Promise<MatterEngine>>();
+  /** 事项 → 目录短名（引擎打开时定下）。 */
+  private readonly names = new Map<string, PathNames>();
   private readonly runs = new Map<string, RunRecord>();
   private readonly runBySession = new Map<string, string>();
   private readonly approvalIndex = new Map<string, string>();
@@ -331,7 +414,10 @@ export class KapRuntime {
       const runId = this.runBySession.get(sessionId);
       const run = runId ? this.runs.get(runId) : undefined;
       if (!run || TERMINAL.has(run.status)) return null;
-      return { matterId: run.matterId, runId: run.runId, token: run.modelToken };
+      const names = this.names.get(run.matterId);
+      // 引擎开着才会有模型请求；没有短名就不发，免得把真实路径带出去
+      if (!names) return null;
+      return { matterId: run.matterId, runId: run.runId, token: run.modelToken, names };
     },
     toolsToken: (matterId: string): string | null => this.deps.toolsToken(matterId),
     /**
@@ -358,6 +444,8 @@ export class KapRuntime {
 
   /** 第 66 批：各事项引擎配置里另加的任务模型（内置两项之外）；换了模型时关掉重开引擎（见 engineWithModel）。 */
   private readonly taskModels = new Map<string, TaskModelSpec>();
+  /** 云端目录里的 K3（上下文窗口以它为准）；没收到过为 null。 */
+  private mainModel: TaskModelSpec | null = null;
 
   /**
    * 取本事项引擎，并保证可信配置的 models 段里有所选模型：没有（运营新增的别名第一次在本事项用）且本事项没有进行中的运行时，
@@ -365,9 +453,16 @@ export class KapRuntime {
    */
   private async engineWithModel(matterId: string, model: TaskModelSpec): Promise<MatterEngine> {
     const engine = await this.engine(matterId);
-    const models = (engine.config.config.models ?? {}) as Record<string, unknown>;
-    if (model.id in models) return engine;
-    this.taskModels.set(matterId, model);
+    const models = (engine.config.config.models ?? {}) as Record<string, { max_context_size?: number }>;
+    if (model.id === MAIN_MODEL) {
+      // K3：云端目录写的上下文窗口与引擎现用的不同（例如律所网关后面是窗口更小的型号）时，按目录重开；目录没写的用缺省
+      const want = model.max_context ?? MAIN_CONTEXT;
+      if (this.deps.testMaxContextSize || models[MAIN_MODEL]?.max_context_size === want) return engine;
+      this.mainModel = model;
+    } else {
+      if (model.id in models) return engine;
+      this.taskModels.set(matterId, model);
+    }
     await this.closeMatterEngine(matterId);
     return this.engine(matterId);
   }
@@ -393,14 +488,13 @@ export class KapRuntime {
         searchConfigured: this.deps.searchConfigured ?? false,
         fetchConfigured: this.deps.fetchConfigured ?? false,
         ...(this.deps.testMaxContextSize ? { testMaxContextSize: this.deps.testMaxContextSize } : {}),
-        ...(this.taskModels.has(matterId) ? { taskModels: [this.taskModels.get(matterId)!] } : {}),
-        subagents: (this.deps.matterPolicy?.(matterId) ?? STRICTEST_MATTER_POLICY).budget.maxSubagents > 0,
+        taskModels: [...(this.mainModel ? [this.mainModel] : []), ...(this.taskModels.has(matterId) ? [this.taskModels.get(matterId)!] : [])],
         onDecision: (r) => this.decisions.set(decisionKey(r.sessionId, r.agentId, r.toolCallId), r),
         ...(this.deps.screenSearch ? { screenSearch: this.deps.screenSearch } : {}),
         ...(this.deps.logLevel ? { logLevel: this.deps.logLevel } : {}),
       });
       this.engines.set(matterId, e);
-      e.catch(() => this.engines.delete(matterId));
+      e.then((x) => this.names.set(matterId, x.names), () => this.engines.delete(matterId));
     }
     return e;
   }
@@ -494,7 +588,7 @@ export class KapRuntime {
     // 第 66 批：所选模型（缺省 K3）；别名格式不对直接拒绝，不静默改用 K3
     const modelId = req.model ?? MAIN_MODEL;
     if (typeof modelId !== "string" || !MODEL_ID_RE.test(modelId)) throw new RuntimeError("validation", "所选模型的编号不合法");
-    const engine = modelId === MAIN_MODEL ? await this.engine(req.matter_id) : await this.engineWithModel(req.matter_id, sanitizeTaskModel(modelId, req.model_spec)!);
+    const engine = await this.engineWithModel(req.matter_id, sanitizeTaskModel(modelId, req.model_spec)!);
     const mode = effectiveMode(req.mode, policy.maxMode, origin.channel);
     const allowed = new Set(policy.allowedPreauthorizations);
     const preauthorized = new Set((req.preauthorized ?? []).filter((p) => allowed.has(p)));
@@ -506,7 +600,7 @@ export class KapRuntime {
       // 接续前一律先恢复（V13 第 38 批真实走查 W7）：宿主重启后会话只在磁盘上，查询（getSession）照样成功，但没有加载进引擎，
       // 随后订阅事件报“session … not found”，律师对重启前的任务追问直接失败。恢复对已在线的会话是幂等的（直接返回在线会话）。
       const found = await engine.kap
-        .sessionAction(sid, "restore")
+        .restoreSession(sid)
         .then(() => engine.kap.getSession(sid))
         .catch(() => null);
       if (!found) throw new RuntimeError("not_found", "上一次的对话记录不存在（可能已清理），请新建任务");
@@ -530,11 +624,15 @@ export class KapRuntime {
       lastTurnStartedAt: 0,
       lastTurnEndedAt: 0,
       pendingOutcome: null,
+      cut: null,
+      modelId,
       settling: false,
       // 工作时限以内核下发为准（复核 S5-B08：内核可调的时限不被宿主缺省值截短）；未下发时用宿主配置，都没有即不设（第 78 批：只看总时长与停滞）
+      wrongRequests: 0,
       deadline: Date.now() + (typeof req.time_limit_ms === "number" && req.time_limit_ms > 0 ? Math.min(req.time_limit_ms, this.deps.maxWallMs ?? 8 * 60 * 60_000) : (this.deps.maxRunMs ?? Number.MAX_SAFE_INTEGER / 2)),
       waitingSince: null,
       lastActivityAt: Date.now(),
+      lastWatchAt: Date.now(),
       toolsInFlight: 0,
       stallMs: typeof req.stall_ms === "number" && req.stall_ms >= 1_000 ? req.stall_ms : (this.deps.stallMs ?? DEFAULT_STALL_MS),
       wallDeadline: Date.now() + (typeof req.wall_limit_ms === "number" && req.wall_limit_ms > 0 ? req.wall_limit_ms + 5 * 60_000 : (this.deps.maxWallMs ?? 8 * 60 * 60_000 + 5 * 60_000)),
@@ -542,6 +640,8 @@ export class KapRuntime {
       providerFinishReason: undefined,
       assistantText: "",
       stepText: "",
+      saidChars: 0,
+      materialNames: req.material_names ?? [],
       lastStepText: "",
       modelToken: this.deps.modelToken({ runId, matterId: req.matter_id, sessionId: session.id }),
       watchdog: null,
@@ -562,7 +662,7 @@ export class KapRuntime {
       basisComplete: policy.basisComplete,
       preauthorized,
       fetchAllowlist: policy.fetchAllowlist,
-      budget: { maxToolCalls: policy.budget.maxToolCalls, maxSubagents: policy.budget.maxSubagents },
+      budget: { maxToolCalls: policy.budget.maxToolCalls },
       planFirst,
       continued: Boolean(req.continue_session_id),
     });
@@ -582,6 +682,14 @@ export class KapRuntime {
     // 看门狗（审查 S2-15）：总时限与审批有效期主动执行，不依赖主回合结束或有人调用审批接口
     run.watchdog = setInterval(() => void this.watch(run, engine), 1_000);
     run.watchdog.unref();
+    // 法律工具没连上就不开工：没有材料、没有法条的回答标成“已完成”，律师会当成查过了（V56 第七轮界面评审 R1，D-598）
+    if (engine.hasLegalTools) {
+      const t = await engine.kap.ensureTools(session.id, "legal").catch((e: unknown) => ({ status: "failed", reconnected: true, error: (e as Error).message }));
+      if (t.status !== "connected") {
+        this.finish(run, engine, "failed", { reason: "tools_unavailable", error: t.error ?? t.status });
+        throw new RuntimeError("unavailable", "读材料、查法条的工具没有连上，这一次没有开始。请再试一次；还是不行，重新打开应用。");
+      }
+    }
     try {
       if (planFirst) await engine.kap.enterPlanMode(session.id);
       await engine.kap.prompt(session.id, { text: req.goal, model: modelId, promptId: run.promptId });
@@ -594,19 +702,27 @@ export class KapRuntime {
 
   private onEngineEvent(run: RunRecord, engine: MatterEngine, e: EventEnvelope): void {
     const p = (e.payload ?? {}) as Record<string, any>;
-    const agentId = typeof p.agentId === "string" ? p.agentId : "main";
-    // 停滞判定（第 78 批）：任何引擎事件（含思考、子任务、上下文整理、模型重试）都算有进展
+    // 停滞判定（第 78 批）：任何引擎事件（含思考、上下文整理、模型重试）都算有进展
     run.lastActivityAt = Date.now();
     if (e.type === "tool.call.started") run.toolsInFlight += 1;
     else if (e.type === "tool.result") run.toolsInFlight = Math.max(0, run.toolsInFlight - 1);
-    // 终态之后：引擎若再起回合（后台子 Agent 通知、目标续跑、定时触发等），立即中止——会话已解绑，不再出站（审查 S2-01）
+    // 终态之后：引擎若再起回合（后台任务通知、目标续跑、定时触发等），立即中止——会话已解绑，不再出站（审查 S2-01）
     if (TERMINAL.has(run.status)) {
-      if (e.type === "turn.started") void engine.kap.sessionAction(run.sessionId, "abort").catch(() => {});
+      if (e.type === "turn.started") void engine.kap.cancelSession(run.sessionId).catch(() => {});
       return;
     }
-    // 过程快照（K7-P）：工作清单、子任务、后台任务、上下文整理、方法模板、模型重试；里程碑进时间线
+    // 不派子任务：不是主助手的动静（它的工具调用宿主策略一律拒绝）不进运行状态、过程和确认卡
+    if (typeof p.agentId === "string" && p.agentId !== MAIN_AGENT) return;
+    // 过程快照（K7-P）：工作清单、后台任务、上下文整理、方法模板、模型重试；里程碑进时间线
     const progressed = run.progress.apply(e.type, p);
+    if (progressed.thought) this.push(run, "run.thought", { ...progressed.thought });
     if (progressed.milestone) this.push(run, progressed.milestone.type, progressed.milestone.payload);
+    // 调用工具之前写的话（“先核对管辖，再算违约金”）：和思考、工具一起按先后留在过程里（V56 D-540）；最后一步的正文是答复，不走这里
+    if (e.type === "tool.call.started" && run.stepText.length > run.saidChars) {
+      const said = run.stepText.slice(run.saidChars).trim();
+      run.saidChars = run.stepText.length;
+      if (said) this.push(run, "run.said", { text: said.slice(0, 8_000) });
+    }
     if ((progressed.changed || progressed.beat) && this.deps.onRunProgress && !run.progressTimer) {
       run.progressTimer = setTimeout(() => {
         run.progressTimer = null;
@@ -615,9 +731,6 @@ export class KapRuntime {
       }, 300);
       run.progressTimer.unref();
     }
-    // 回合生命周期只认主 Agent：子 Agent 与集群成员在同一会话内有自己的回合
-    const lifecycle = e.type === "turn.started" || e.type === "turn.ended" || e.type === "assistant.delta" || e.type === "turn.step.completed";
-    if (lifecycle && agentId !== "main") return;
     switch (e.type) {
       case "turn.started":
         run.mainTurnOpen = true;
@@ -641,13 +754,13 @@ export class KapRuntime {
         }
         break;
       case "tool.call.started":
-        this.push(run, "run.tool_started", { tool_call_id: p.toolCallId, tool: p.name, description: p.description ?? null, agent_id: agentId });
+        this.push(run, "run.tool_started", { tool_call_id: p.toolCallId, tool: p.name, description: p.description ?? null, arg: toolArg(String(p.name ?? ""), p.args, run.materialNames) });
         break;
       case "tool.result":
-        this.push(run, "run.tool_result", { tool_call_id: p.toolCallId, is_error: p.isError === true || p.output?.isError === true, agent_id: agentId });
+        this.push(run, "run.tool_result", { tool_call_id: p.toolCallId, is_error: p.isError === true || p.output?.isError === true });
         break;
       case "permission.approval.requested":
-        this.onApprovalRequested(run, engine, p, agentId);
+        this.onApprovalRequested(run, engine, p);
         break;
       case "permission.approval.resolved": {
         const id = p.id ?? p.approvalId;
@@ -666,9 +779,16 @@ export class KapRuntime {
         this.push(run, "run.question_answered", { question_id: p.question_id });
         if (run.approvals.size === 0 && run.questions.size === 0) this.setStatus(run, "running");
         break;
+      // 没有作答就结束的提问（例如引擎因回合中止撤回）：解除等待，内核据此清掉待答卡
+      case "event.question.dismissed":
+        run.questions.delete(p.question_id);
+        this.push(run, "run.question_answered", { question_id: p.question_id, dismissed: true });
+        if (run.approvals.size === 0 && run.questions.size === 0) this.setStatus(run, "running");
+        break;
       case "turn.step.completed":
         if (run.stepText.trim()) run.lastStepText = run.stepText;
         run.stepText = "";
+        run.saidChars = 0;
         run.finishReason = typeof p.finishReason === "string" ? p.finishReason : undefined;
         run.providerFinishReason = typeof p.providerFinishReason === "string" ? p.providerFinishReason : undefined;
         break;
@@ -678,6 +798,8 @@ export class KapRuntime {
       case "turn.ended": {
         run.mainTurnOpen = false;
         run.lastTurnEndedAt = Date.now();
+        // 一轮停在半路（被取消、断了）时，正在跑的工具不会再有结果
+        run.toolsInFlight = 0;
         const reason = String(p.reason ?? "");
         const decision = resolveAgentOutcome({
           hostStatus: reason === "completed" ? "succeeded" : reason === "cancelled" ? "cancelled" : "failed",
@@ -697,9 +819,14 @@ export class KapRuntime {
             finish_reason: run.finishReason ?? null,
             provider_finish_reason: run.providerFinishReason ?? null,
             error: p.error ?? null,
-            final_text: (run.stepText.trim() ? run.stepText : run.lastStepText.trim() ? run.lastStepText : run.assistantText).slice(-20_000),
+            final_text: (run.stepText.trim() ? run.stepText : run.lastStepText.trim() ? run.lastStepText : run.cut ? "" : run.assistantText).slice(-20_000),
           },
         };
+        // 补写断掉的答复之后：接上；补写没成的，保留原来那半篇与原来的结论
+        if (run.cut) {
+          const more = status === "succeeded" ? String(run.pendingOutcome.payload.final_text ?? "") : "";
+          run.pendingOutcome = { status: run.cut.status, payload: { ...run.cut.payload, final_text: joinCut(String(run.cut.payload.final_text ?? ""), more).slice(-20_000) } };
+        }
         this.push(run, "run.turn_ended", { turn_id: p.turnId ?? null, reason });
         void this.settleWhenIdle(run, engine);
         break;
@@ -709,19 +836,40 @@ export class KapRuntime {
     }
   }
 
-  private onApprovalRequested(run: RunRecord, engine: MatterEngine, p: Record<string, any>, agentId: string): void {
+  private onApprovalRequested(run: RunRecord, engine: MatterEngine, p: Record<string, any>): void {
     const objectHash = argsHash(p.toolInput ?? {});
-    // 审查 S2-03：只认同一会话、同一 Agent、同一调用的裁决，且工具名与参数摘要一致；否则视为无裁决（必须由律师确认）
-    const raw = this.decisions.get(decisionKey(run.sessionId, agentId, String(p.toolCallId)));
+    // 审查 S2-03：只认同一会话、主助手、同一调用的裁决，且工具名与参数摘要一致；否则视为无裁决（必须由律师确认）
+    const raw = this.decisions.get(decisionKey(run.sessionId, MAIN_AGENT, String(p.toolCallId)));
     const d = raw && raw.toolName === p.toolName && raw.argsHash === objectHash ? raw : undefined;
     // 宿主策略已批准、却仍有审批请求 = 工具自身发起的确认（计划确认、目标确认）。
     // 只有“未开先出计划”（默认档、自动档，V18 首轮 A3）的 ExitPlanMode 计划确认由宿主代为批准；其余工具确认一律呈现给律师
-    if (d?.decision === "approve" && d.reason === "plan_auto_approved" && p.toolName === "ExitPlanMode" && d.toolName === "ExitPlanMode") {
-      this.push(run, "run.approval_auto", { approval_id: p.id, tool: p.toolName, reason: d.reason, object_hash: objectHash });
+    const invalid = invalidRequest(String(p.toolName), p.toolInput);
+    if (invalid) {
+      run.wrongRequests += 1;
+      // 引擎转给助手的原话是“用户拒绝了”：写明律师没有看到，免得它在成果里写成“律师没有同意检索”；连着写错的到此为止（第十二轮技术评审）
+      const wrong = `${WRONG_BY_SYSTEM}${invalid}${run.wrongRequests >= WRONG_ENOUGH ? `这次任务里已经退回 ${run.wrongRequests} 次，不要再发检索请求了：接着做别的，这一处写明“没有检索到，待核实”。` : ""}`;
+      this.push(run, "run.approval_auto", { approval_id: p.id, tool: p.toolName, reason: "invalid_request", object_hash: objectHash });
+      // 到上限当场停：等定时检查的话，模型回得快时已经又发了几十次
+      if (run.wrongRequests >= WRONG_STOP) {
+        this.finish(run, engine, "failed", { reason: "run_stalled" });
+        void engine.kap.cancelSession(run.sessionId).catch(() => {});
+        return;
+      }
+      void engine.kap.resolveApproval(run.sessionId, p.id, "rejected", wrong).catch(() => {});
+      return;
+    }
+    const plan = p.toolName === "ExitPlanMode" && typeof p.display?.plan === "string" ? (p.display.plan as string) : undefined;
+    const owed = d?.reason === "plan_review_by_card" ? run.planAgreed : undefined;
+    if (owed) run.planAgreed = undefined;
+    // 改好的计划超出律师定的那几处（换了做法、添了别的事）：不替律师批准，重新出卡（第十一轮技术评审）
+    const agreed = !!owed && !planStrayed(owed.plan, owed.words, plan ?? "");
+    if (d?.decision === "approve" && (d.reason === "plan_auto_approved" || agreed) && p.toolName === "ExitPlanMode" && d.toolName === "ExitPlanMode") {
+      // 改好的计划随事件带上：正文只留在本机，律师在过程里看得到
+      this.push(run, "run.approval_auto", { approval_id: p.id, tool: p.toolName, reason: agreed ? "plan_agreed" : d.reason, object_hash: objectHash, ...(agreed && plan ? { text: plan.slice(0, 20_000) } : {}) });
       void engine.kap.resolveApproval(run.sessionId, p.id, "approved").catch(() => {});
       return;
     }
-    const reason = d ? (d.decision === "approve" ? `tool_confirmation:${d.reason}` : d.reason) : "unattributed";
+    const reason = owed ? "tool_confirmation:plan_strayed" : d ? (d.decision === "approve" ? `tool_confirmation:${d.reason}` : d.reason) : "unattributed";
     const pending: PendingApproval = {
       approvalId: p.id,
       runId: run.runId,
@@ -736,9 +884,9 @@ export class KapRuntime {
       crossBoundary: d?.crossBoundary ?? null,
       grade: d?.grade ?? null,
       // 工具自身的确认、无裁决归属的请求、每次都须确认的原因：都只能逐次批准；手动档“每一步确认、逐项确认”，不提供“本任务内允许”（第 02 篇 §9.3；复核 S5-B11）
-      taskAllowable: d?.decision === "ask" && !ONCE_ONLY_REASONS.has(d.reason) && run.mode !== "manual",
-      agentId,
+      taskAllowable: d?.decision === "ask" && !ONCE_ONLY_REASONS.has(d.reason) && run.mode !== "manual" && (String(p.toolName) !== RESEARCH_START || articleLookupOnly(p.toolInput)),
       decision: d ?? null,
+      ...(plan !== undefined ? { plan } : {}),
     };
     run.approvals.set(pending.approvalId, pending);
     this.approvalIndex.set(pending.approvalId, run.runId);
@@ -756,9 +904,6 @@ export class KapRuntime {
       reason: pending.reason,
       cross_boundary: pending.crossBoundary,
       scope_options: pending.taskAllowable ? ["once", "task"] : ["once"],
-      // 超预算卡（复核 B4-B06）：本次要派出的子任务数与询问时的余额（内核据此写卡片标题与正文）
-      budget: d?.overBudget ? { members: d.overBudget.members, tool_calls_left: d.overBudget.toolCallsLeft, subagents_left: d.overBudget.subagentsLeft } : null,
-      agent_id: agentId,
       // Agent 在这一步给出的说明（模型自述，令牌形态；确认卡标注“仅供参考”——第 03 篇 §8.2“为什么”；复核 S5-A06）
       agent_note: ((run.stepText ?? "").trim() || (run.lastStepText ?? "").trim()).slice(-300) || null,
     });
@@ -774,22 +919,35 @@ export class KapRuntime {
     try {
       for (;;) {
         if (TERMINAL.has(run.status) || run.mainTurnOpen) return;
+        wake(run, Date.now());
         const late = this.overdue(run, Date.now());
         if (late) {
           this.finish(run, engine, "failed", { reason: late });
-          await engine.kap.sessionAction(run.sessionId, "abort").catch(() => {});
+          await engine.kap.cancelSession(run.sessionId).catch(() => {});
           return;
         }
-        const [status, tasks, goal] = await Promise.all([
-          engine.kap.status(run.sessionId).catch(() => null),
-          engine.kap.tasks(run.sessionId).catch(() => ({ items: [] as unknown[] })),
-          engine.kap.goal(run.sessionId).catch(() => null),
-        ]);
+        const state = await engine.kap.state(run.sessionId).catch(() => null);
         if (TERMINAL.has(run.status) || run.mainTurnOpen) return;
-        const backgroundRunning = (tasks.items as { status?: string }[]).some((t) => t.status === "running");
-        const goalActive = !!goal && (goal as { status?: string }).status === "active";
-        const noticeDue = backgroundNoticeDue(tasks.items as WireTask[], run.lastTurnStartedAt, run.lastTurnEndedAt, Date.now());
-        if (status && !status.busy && !backgroundRunning && !goalActive && !noticeDue && run.pendingOutcome) {
+        const idle =
+          state !== null &&
+          !state.busy &&
+          state.goal?.status !== "active" &&
+          !state.tasks.some((t) => t.status === "running") &&
+          !backgroundNoticeDue(state.tasks, run.lastTurnStartedAt, run.lastTurnEndedAt, Date.now());
+        if (idle && run.pendingOutcome) {
+          // 答复停在半句话处：让它把缺的补完，只补一次（D-579）
+          if (!run.cut && run.pendingOutcome.status === "succeeded" && cutShort(String(run.pendingOutcome.payload.final_text ?? ""))) {
+            run.cut = run.pendingOutcome;
+            run.pendingOutcome = null;
+            run.stepText = "";
+            run.lastStepText = "";
+            run.mainTurnOpen = true;
+            this.push(run, "run.answer_continued", { chars: String(run.cut.payload.final_text ?? "").length });
+            const asked = await engine.kap.prompt(run.sessionId, { text: continuePrompt(String(run.cut.payload.final_text ?? "")), model: run.modelId, promptId: `p_${randomUUID().replace(/-/g, "")}` }).then(() => true, () => false);
+            if (asked) return;
+            run.mainTurnOpen = false;
+            run.pendingOutcome = run.cut;
+          }
           this.finish(run, engine, run.pendingOutcome.status, run.pendingOutcome.payload);
           return;
         }
@@ -804,10 +962,11 @@ export class KapRuntime {
   private async watch(run: RunRecord, engine: MatterEngine): Promise<void> {
     if (TERMINAL.has(run.status)) return;
     const now = Date.now();
+    wake(run, now);
     const late = this.overdue(run, now);
     if (late) {
       this.finish(run, engine, "failed", { reason: late });
-      await engine.kap.sessionAction(run.sessionId, "abort").catch(() => {});
+      await engine.kap.cancelSession(run.sessionId).catch(() => {});
       return;
     }
     for (const p of [...run.approvals.values()]) {
@@ -873,6 +1032,21 @@ export class KapRuntime {
   }
 
   /**
+   * 任务进行中律师补的一句（D-690）：插进当前回合。不停任务、不换会话——已读的材料、想过的都在，前缀缓存也不断。
+   * 主回合已经结束（在收尾、或交给内核复核）就如实说没插进去，由律师决定等做完再说。
+   */
+  async say(runId: string, req: { text: string }, origin: RequestOrigin): Promise<{ ok: true }> {
+    const run = this.runOrThrow(runId);
+    this.requireOwner(run, origin);
+    if (!CAN_ANSWER.has(origin.channel)) throw new RuntimeError("forbidden", `渠道 ${origin.channel} 不能插话（转 App 或电脑）`);
+    if (TERMINAL.has(run.status) || !run.mainTurnOpen) throw new RuntimeError("conflict", "助手已经写到收尾");
+    const engine = await this.engine(run.matterId);
+    await engine.kap.say(run.sessionId, req.text);
+    this.push(run, "run.user_said", { text: req.text });
+    return { ok: true };
+  }
+
+  /**
    * 审批（审查 S2-05）：批准人由网关注入——按**批准人所在渠道**判定，不按运行的发起渠道。
    * 桌面（可信界面认证）可以批准；远程渠道须附已登记设备签名并经验证（G2 设备中继接入前一律不能批准，失败关闭）。
    * 审批卡带 nonce 与有效期，一次性消费；批准对象以参数摘要绑定。
@@ -916,14 +1090,13 @@ export class KapRuntime {
     if (req.decision === "approve" && scope === "task" && pending.reason) {
       engine.policy.allowForTask(run.sessionId, HostPolicy.allowanceKey(pending.toolName, pending.toolInput, pending.reason));
     }
-    // 律师批准了宿主策略“询问”的那次调用：检索与抓取经闸门时据此换取运行令牌（仍须工具调用 ID 与参数摘要一致）；
-    // 超预算询问获批即按该次调用补记预算（复核 B4-B05：否则之后的调用在“名义余额”内被自动放行）
-    if (req.decision === "approve" && pending.decision?.decision === "ask") {
-      this.grantedAsks.add(pending.decision);
-      engine.policy.chargeApprovedOverBudget(run.sessionId, pending.decision);
-    }
+    // 律师批准了宿主策略“询问”的那次调用：检索与抓取经闸门时据此换取运行令牌（仍须工具调用 ID 与参数摘要一致）
+    if (req.decision === "approve" && pending.decision?.decision === "ask") this.grantedAsks.add(pending.decision);
     this.push(run, "run.approval_decided", { approval_id: approvalId, decision: req.decision, scope, approver_channel: approver.channel });
-    await engine.kap.resolveApproval(run.sessionId, approvalId, req.decision === "approve" ? "approved" : "rejected", req.feedback);
+    // 同意计划时一并定下的几处：引擎批准计划时不带话，按“带意见退回”送回去，让计划先改对，再提交的那一次由宿主直接批准
+    const decided = req.decision === "approve" && pending.toolName === "ExitPlanMode" ? (req.feedback ?? "").trim() : "";
+    if (decided) run.planAgreed = { plan: pending.plan ?? "", words: decided };
+    await engine.kap.resolveApproval(run.sessionId, approvalId, req.decision === "approve" && !decided ? "approved" : "rejected", decided ? planDecided(decided) : req.feedback);
     return { ok: true, scope };
   }
 
@@ -936,7 +1109,7 @@ export class KapRuntime {
     const engine = await this.engine(run.matterId);
     // 先解绑（模型请求与工具调用立即失败），再通知引擎中止当前回合
     this.finish(run, engine, "cancelled", { reason: req.reason ?? "用户取消", by_channel: origin.channel });
-    await engine.kap.sessionAction(run.sessionId, "abort").catch(() => {});
+    await engine.kap.cancelSession(run.sessionId).catch(() => {});
     return { status: run.status };
   }
 
@@ -949,7 +1122,7 @@ export class KapRuntime {
     if (TERMINAL.has(run.status)) return { status: run.status };
     const engine = await this.engine(run.matterId);
     this.finish(run, engine, "cancelled", { reason, by_channel: "kernel" });
-    await engine.kap.sessionAction(run.sessionId, "abort").catch(() => {});
+    await engine.kap.cancelSession(run.sessionId).catch(() => {});
     return { status: run.status };
   }
 

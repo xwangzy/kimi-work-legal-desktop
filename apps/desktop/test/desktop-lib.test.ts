@@ -1,41 +1,10 @@
 /**
  * 桌面界面的纯函数（不依赖 DOM）：
- * - 预览样式清洗（复核 S5-B15）：解开 CSS 转义与注释后判断，url() 只允许 data: 图片与字体，image-set 等一律去掉；
  * - 执行位置徽标（复核 S5-A04）：由运行状态、场景、事项端点、全部化名与在途出站生成，不靠推断。
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cssHasExternalRef, scrubCss } from "../src/lib/css-scrub.ts";
 import { currentBadges, type BadgeFacts } from "../src/lib/badges.ts";
-
-test("预览样式清洗：外部引用（含转义、注释拆分、image-set、@import、src()）整条去掉；data: 图片与普通样式保留", () => {
-  const external = [
-    "background:url(http://tracker.invalid/a.png)",
-    "background:url( 'https://tracker.invalid/a.png' )",
-    "background:\\75 rl(http://tracker.invalid/a.png)",
-    "background:\\000075rl(http://tracker.invalid/a.png)",
-    "background:u\\rl(http://tracker.invalid/a.png)",
-    "background:ur/**/l(http://tracker.invalid/a.png)",
-    "background-image:image-set(\"http://tracker.invalid/a.png\" 1x)",
-    "background-image:-webkit-image-set(url(http://tracker.invalid/a.png) 1x)",
-    "@import 'http://tracker.invalid/x.css';",
-    "@\\69mport 'http://tracker.invalid/x.css';",
-    "content:image('http://tracker.invalid/a.png')",
-    "background:url(//tracker.invalid/a.png)",
-    "background:url(http://tracker.invalid/a.png",
-    "-moz-binding:url(http://tracker.invalid/x.xml#b)",
-    "width:expression(alert(1))",
-  ];
-  for (const css of external) {
-    assert.equal(cssHasExternalRef(css), true, css);
-    assert.equal(scrubCss(css), "", css);
-  }
-  const safe = ["color:#333;font-weight:bold", "background:url(data:image/png;base64,iVBORw0KGgo=)", "background:linear-gradient(#fff,#eee)", "font-family:'PingFang SC'"];
-  for (const css of safe) {
-    assert.equal(cssHasExternalRef(css), false, css);
-    assert.equal(scrubCss(css), css, css);
-  }
-});
 
 const base: BadgeFacts = { status: "running", scenario: "a1.agent_task", endpoint: "standard", fullPseudonym: false, inflight: { model: 0, search: 0, fetch: 0 }, openTools: [], execOpen: false };
 const labels = (f: Partial<BadgeFacts>) => currentBadges({ ...base, ...f }).map((b) => b.label);
@@ -121,20 +90,20 @@ test("复核 B4-B15 检索改写差异：完全相同、整段替换、名称换
   for (const p of charDiff("𠮷野家 𩸽", "某公司 𩸽")) assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(p.text), `半个代理对：${JSON.stringify(p.text)}`);
 });
 
-test("复核 B4-B16 提问卡作答：选项与“其他”互斥；多选空选不算作答；多题须逐题作答（未选的题数写明）", async () => {
-  const { buildAnswers, isAnswered, pickOption, typeOther, unansweredCount } = await import("../src/lib/question-answers.ts");
+test("复核 B4-B16 提问卡作答：选了哪项、补了什么话一起交；多选空选不算作答；多题须逐题作答（未选的题数写明）", async () => {
+  const { answerText, buildAnswers, isAnswered, pickOption, typeOther, unansweredCount } = await import("../src/lib/question-answers.ts");
   const single = { id: "q1", question: "范围？", options: [{ id: "o1", label: "近三年" }, { id: "o2", label: "不限" }] };
   const multi = { id: "q2", question: "类型？", options: [{ id: "m1", label: "判决" }, { id: "m2", label: "裁定" }], multi_select: true };
   let d = { sel: {}, other: {} } as { sel: Record<string, string[]>; other: Record<string, string> };
   d = pickOption(d, single, "o1");
   d = typeOther(d, single, "只看北京");
-  assert.deepEqual(d.sel.q1, undefined, "写“其他”即清空已选项（不再两者同时呈选中）");
-  assert.deepEqual(buildAnswers([single], d), { q1: { kind: "other", text: "只看北京" } });
+  assert.deepEqual(buildAnswers([single], d), { q1: { kind: "other", text: "只看北京", option_ids: ["o1"] } }, "写了补充说明，选的那项还在");
+  assert.equal(answerText(single, d), "近三年；只看北京");
   d = pickOption(d, single, "o2");
-  assert.equal(d.other.q1, undefined, "点选项即清空“其他”");
-  assert.deepEqual(buildAnswers([single], d), { q1: { kind: "single", option_id: "o2" } });
+  assert.equal(d.other.q1, "只看北京", "改选另一项，补充的话留着");
   d = typeOther(d, single, "   ");
-  assert.deepEqual(d.sel.q1, ["o2"], "只写空白不清空选项");
+  assert.deepEqual(buildAnswers([single], d), { q1: { kind: "single", option_id: "o2" } }, "只写空白不算话");
+  assert.deepEqual(buildAnswers([single], typeOther({ sel: {}, other: {} }, single, "都不是")), { q1: { kind: "other", text: "都不是" } });
   // 多选：选了又取消 → 空选，不算作答
   let m = pickOption({ sel: {}, other: {} }, multi, "m1");
   m = pickOption(m, multi, "m2");

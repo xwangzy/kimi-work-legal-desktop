@@ -49,3 +49,10 @@ test("结构不合格直接拒绝（同一份契约校验）", () => {
   assert.equal((screenResearchRequest({ ...base, v: 2 }, ctx()) as any).reason, "research_request_version");
   assert.equal(screenResearchRequest(null, ctx()).decision, "deny");
 });
+
+test("V57 按案号查：客户授权没写明案号的不发，查企业与法条不受影响", () => {
+  const no = { ...base, subjects: [], checks: [], case_numbers: ["（2023）虚02民终55号"] };
+  assert.equal(screenResearchRequest(no, ctx()).decision, "allow");
+  assert.equal((screenResearchRequest(no, ctx({ noCaseNumbers: true })) as any).reason, "research_case_number_notice");
+  assert.equal(screenResearchRequest(base, ctx({ noCaseNumbers: true })).decision, "allow");
+});

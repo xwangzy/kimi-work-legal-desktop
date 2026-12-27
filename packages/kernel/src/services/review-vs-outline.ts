@@ -77,7 +77,8 @@ export function downgradeAgainstConfirmed(findings: readonly ReviewFinding[], ar
     if (str && (!rev || str.index < rev.index)) {
       return {
         ...f,
-        fix: `${f.fix}（律师已确认以《${hit.raw}》为依据：修改轮只补足论证与事实链、回应其中指出的问题，不改变依据的取舍；补不起来的，在最终答复里写明，由律师决定是否改依据）`,
+        fix: `${f.fix}（律师已确认以《${hit.raw}》为依据，这一条只补足论证与事实，不换依据；换不换由律师定）`,
+        how: [f.how, "只补足论证与事实链、回应其中指出的问题，不改变依据的取舍；补不起来的，在最终答复里写明，由律师决定是否改依据"].filter(Boolean).join("；"),
       };
     }
     downgraded.push(f.no);

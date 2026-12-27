@@ -18,8 +18,9 @@ import { canonicalJson, openForDevice, sealForDevice, verifyBytes, type DeviceSy
 import type { NotifyRelayRequest, NotifyRelayResult } from "@zr-legal/egress-gate";
 import { DomainError } from "@zr-legal/domain";
 import { errFields, slog } from "@zr-legal/safe-log";
+import { isRestDay } from "../tools/tools/cn-holidays.ts";
 import type { KernelDb } from "../db.ts";
-import { nowIso } from "../db.ts";
+import { nowIso, safeJson } from "../db.ts";
 import { directoryGated, wrappableDevices } from "../device-directory.ts";
 
 export const REMINDER_KINDS = ["hearing", "evidence", "appeal", "limitation", "contract", "filing", "other"] as const;
@@ -108,6 +109,12 @@ const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const BJ_OFFSET_MS = 8 * 3600_000;
 
 /** 北京时间的期限日与提醒时刻 → UTC 触发时刻（到分钟）。 */
+/** 提前 n 天；落在休息日的再往前挪到工作日。 */
+export function workdayLead(due: string, n: number): number {
+  let k = n;
+  while (k < n + 10 && isRestDay(new Date(Date.parse(`${due}T00:00:00Z`) - k * 86_400_000).toISOString().slice(0, 10))) k++;
+  return k;
+}
 export function remindAtOf(dueDate: string, daysBefore: number, time: string): string {
   const [y, m, d] = dueDate.split("-").map(Number) as [number, number, number];
   const [hh, mm] = time.split(":").map(Number) as [number, number];
@@ -156,16 +163,6 @@ export function reminderAad(tid: string, rid: string, ver: number, dev: string):
 function bodyBytes(b: ReminderBody): Uint8Array {
   return new TextEncoder().encode(canonicalJson(b));
 }
-
-function safeJson(s: string): Record<string, unknown> {
-  try {
-    const v = JSON.parse(s) as unknown;
-    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
-}
-
 
 /** 加密前把明文填充到固定长度（复核 S10A-05、S10B-18：密文长度不再泄露期限类型、通知对象与备注长短）。 */
 export const REMINDER_PLAIN_BYTES = 2048;

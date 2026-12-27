@@ -7,7 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { GUIDE_STEPS, guideSeen, guideSeenKey, markGuideSeen, placeCard, shouldAutoOpenGuide, stepCounter, unionRect } from "../src/lib/guide-steps.ts";
@@ -31,9 +31,9 @@ test("上手指南：五步，按“建事项 → 发起任务 → 复核成果 
 });
 
 test("上手指南：每个锚点都在界面上真实存在（data-tour）", () => {
-  const ui = ["components/Sidebar.tsx", "components/Composer.tsx", "pages/Home.tsx"].map(src).join("\n");
+  const ui = ["components/Sidebar.tsx", "components/Composer.tsx", "components/AreaPicker.tsx", "pages/Home.tsx"].map(src).join("\n");
   for (const a of GUIDE_STEPS.flatMap((s) => s.anchors)) {
-    const literal = ui.includes(`data-tour="${a}"`);
+    const literal = ui.includes(`data-tour="${a}"`) || ui.includes(`"data-tour", "${a}"`);
     const navKey = a.startsWith("nav-") && /data-tour=\{`nav-\$\{it\.key\}`\}/.test(ui) && new RegExp(`key: "${a.slice(4)}"`).test(src("components/Sidebar.tsx"));
     assert.ok(literal || navKey, `锚点 ${a} 不存在`);
   }
@@ -96,12 +96,16 @@ test("上手指南：说明卡放在侧栏右侧 / 锚点下方 / 上方，放�
   assert.equal(unionRect([]), null);
 });
 
-test("首页（V55 B2b）：有事等我处理时收件箱在上、没有时留字标；提示条与托盘照旧；“从这里开始”四个方法，其余去方法页", () => {
+test("首页（V55 B2b）：字标下面一行“等我处理”、全部在任务页；提示条与托盘照旧；六类法律工作，办公材料只留一个去 Chat 的链接（V56）", () => {
   const home = src("pages/Home.tsx");
-  assert.match(home, /className="home-wordmark"/);
+  assert.match(home, /<HomeWordmark \/>/);
   assert.match(home, /notice=\{notice\}/, "额度提示与等你处理放到输入框上方提示条");
-  assert.match(home, /<HomeInboxPanel inbox=\{inbox!\} \/>/);
-  assert.match(home, /className="home-starters"[^>]*data-tour="scenarios"/);
+  assert.match(home, /<HomeBrief\s/);
+  assert.match(src("components/HomeBrief.tsx"), /nav\("\/tasks\/todo"\)/);
+  assert.match(src("pages/Tasks.tsx"), /<HomeInboxPanel inbox=\{inbox\} full \/>/);
+  assert.match(home, /<AreaPicker/);
+  assert.match(src("components/AreaPicker.tsx"), /做 PPT、表格、海报，去 Chat/);
+  assert.doesNotMatch(src("components/AreaPicker.tsx"), /OFFICE_GETS|"office"/, "Chat 里那几个入口不在 Work 首页再放一遍");
   assert.doesNotMatch(home, /HOME_TABS|className="scene-list"/, "53 张卡片的分组墙收进方法页");
   // 第 66 批：首页固定页脚去掉（说明按场景出现）
   assert.doesNotMatch(home, /className="home-foot"/);
@@ -110,9 +114,7 @@ test("首页（V55 B2b）：有事等我处理时收件箱在上、没有时留�
   assert.match(composer, /className="composer-notice"/);
   assert.match(composer, /className="tray-btn"/);
   const css = src("styles.css");
-  assert.match(css, /\.composer \{[^}]*border-radius: var\(--radius-input\)[^}]*box-shadow: var\(--shadow-composer\)/);
   assert.match(css, /\.shell-main \{[^}]*border-radius: var\(--r-md\)/, "主区是嵌在底色上的圆角面板");
-  assert.match(css, /\.scene-chip \{[^}]*border-radius: var\(--r-full\)[^}]*height: 36px|\.scene-chip \{[^}]*height: 36px[^}]*border-radius: var\(--r-full\)/);
 });
 
 test("侧栏（Kimi 版式）：新建任务胶囊、可手动收起并记住、事项分组旁有“全部”", () => {

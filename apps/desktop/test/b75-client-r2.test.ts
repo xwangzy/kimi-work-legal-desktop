@@ -10,25 +10,17 @@ import { factParaCounts } from "../src/lib/citation-review.ts";
 
 const src = (p: string) => readFileSync(fileURLToPath(new URL(`../src/${p}`, import.meta.url)), "utf8");
 
-test("N2 / N14：事项概览待办行不截成一行无全文——每行带 title；系统推出的待办最多折两行", () => {
-  const c = src("components/MatterOverview.tsx");
-  assert.equal((c.match(/<span className="todo-title" title=\{(c\.text|t\.title)\}>/g) ?? []).length, 2, "两处待办标题都带悬停全文（手工待办在“期限与分工”里，整句显示）");
-  assert.doesNotMatch(c, /<span className="todo-title">/);
-  const css = src("styles-matter.css");
-  assert.match(css, /\.board-col \.todo-derived \.todo-title \{ white-space: normal;[^}]*-webkit-line-clamp: 2;/);
-});
-
 test("第 77 批：按处计数——每处事实各一枚上标，同段几处各算一处（与预览里的上标枚数一致）", () => {
-  assert.deepEqual(factParaCounts([]), { total: 0, confirmed: 0 });
+  assert.deepEqual(factParaCounts([]), { total: 0, confirmed: 0, proposed: 0, unlisted: 0, wider: 0 });
   assert.deepEqual(
     factParaCounts([
       { raw: "a", nth: 1, status: "confirmed", facts: [], para: 1 },
       { raw: "b", nth: 1, status: "proposed", facts: [], para: 1 },
       { raw: "c", nth: 1, status: "confirmed", facts: [], para: 4 },
     ]),
-    { total: 3, confirmed: 2 },
+    { total: 3, confirmed: 2, proposed: 0, unlisted: 1, wider: 0 },
   );
-  assert.deepEqual(factParaCounts([{ raw: "a", nth: 1, status: "confirmed", facts: [] }, { raw: "a", nth: 2, status: "confirmed", facts: [] }]), { total: 2, confirmed: 2 });
+  assert.deepEqual(factParaCounts([{ raw: "a", nth: 1, status: "confirmed", facts: [] }, { raw: "a", nth: 2, status: "confirmed", facts: [] }]), { total: 2, confirmed: 2, proposed: 0, unlisted: 0, wider: 0 });
 });
 
 test("N5：上手面板中文按词断行、末行不留孤字", () => {
@@ -43,6 +35,6 @@ test("N6：导览关闭后打开它的按钮已卸载时，焦点还给上手浮
 
 test("N12：输入框的事项 / 材料弹层按 Esc 只收起自己（与模型菜单同一套 bindDismiss）", () => {
   const c = src("components/Composer.tsx");
-  assert.match(c, /return bindDismiss\(document, \(t\) => !boxRef\.current \|\| boxRef\.current\.contains\(t as Node\), \(\) => setMenu\(null\)\);/);
+  assert.match(c, /return bindDismiss\(document, \(t\) => !box\.current \|\| box\.current\.contains\(t as Node\), \(\) => setMenu\(null\)\);/);
   assert.doesNotMatch(c, /document\.addEventListener\("mousedown", close\)/);
 });

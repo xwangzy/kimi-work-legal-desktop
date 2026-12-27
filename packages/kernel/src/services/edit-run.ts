@@ -8,6 +8,7 @@
  * - 一轮意见从第一条执行到队列清空合成一个版本。律师此间也在改的，不抢着合成，等编辑会话结束一起合成。
  * - 改完对被改的段落做确定性检查：新出现的数额、日期、法条在原稿、意见、查到的材料里都没有的，交独立的一次针对性复核；复核提出的意见挂在那一段上。
  */
+import { forLawyer, problemForLawyer } from "./lawyer-words.ts";
 import { beginShortTask, endShortTask, recoverShortTasks } from "./short-tasks.ts";
 import { randomUUID } from "node:crypto";
 import { DomainError, newId } from "@zr-legal/domain";
@@ -27,8 +28,13 @@ export interface EditRunDeps extends PageDeps {
   broker: Pick<ModelBroker, "chat" | "resolveRoute">;
   /** 换代号（没有启用令牌化时原样）。knownOnly：文书正文——其中不是助手写的部分登记与改字时已完整识别过，再识别会把普通词认成姓名 */
   tokenize: (matterId: string, texts: readonly string[], knownOnly?: boolean) => string[];
+  /** 意见里写了别的事项的当事人（D-524）：不上云的抛错，其余登记成代号。 */
+  others?: (matterId: string, texts: readonly string[]) => void;
+  /** 稿子里带国家秘密标志的抛错，不送给 AI（V57 隐私复评第三轮 D3） */
+  marked?: (art: ArtRow, texts: readonly string[]) => void;
   /** 事项背景（当事人、立场、已定的争点、本案指示、采用的依据），原文形态 */
-  brief: (matterId: string) => string;
+  /** runId：这份稿子出自哪次任务，没勾选的材料按那次算 */
+  brief: (matterId: string, runId: string | null) => string;
   /** 材料检索：只在本次任务勾选的材料范围内 */
   searchMaterials: (art: ArtRow, query: string) => { filename: string; snippet: string }[];
   /** 条文原文（针对性复核用） */
@@ -167,6 +173,8 @@ export function enqueueEdits(deps: EditRunDeps, art: ArtRow, userId: string, req
   const open = new Map(listRequests(deps, art).filter((r) => r.status === "open").map((r) => [r.request_id, r]));
   const ids = [...new Set(requestIds)].filter((id) => open.has(id));
   if (ids.length === 0) throw new DomainError("conflict", "这几条意见已经处理过了", 409);
+  deps.others?.(art.matter_id, ids.map((id) => open.get(id)!.text));
+  deps.marked?.(art, load(deps, art, userId).projection.blocks.map((b) => b.text));
   const k = keyOf(art.artifact_version_id, userId);
   const running = live.get(k);
   // 目标篇幅跟着工作副本走，合成版本时写进版本；这次没定就沿用这一稿正在用的
@@ -203,9 +211,10 @@ export function enqueueEdits(deps: EditRunDeps, art: ArtRow, userId: string, req
   return state;
 }
 
-/** 测试与退出流程用：等在途任务结束。 */
-export async function idleEditRuns(): Promise<void> {
-  while (live.size > 0) await new Promise((r) => setTimeout(r, 10));
+/** 这份文书上我的修改任务做完（含排队的）。没有在做的马上返回。 */
+export async function editRunEnded(artifactVersionId: string, userId: string): Promise<void> {
+  const k = keyOf(artifactVersionId, userId);
+  while (live.has(k)) await new Promise((r) => setTimeout(r, 200));
 }
 
 async function runQueue(deps: EditRunDeps, art: ArtRow, userId: string, state: EditRunState, ac: AbortController, deep: boolean): Promise<void> {
@@ -215,6 +224,9 @@ async function runQueue(deps: EditRunDeps, art: ArtRow, userId: string, state: E
   const messages: any[] = [];
   const done: { id: string; changed: boolean; note: string }[] = [];
   const touched = new Map<string, string>();
+  // 这一次动手之前每段写的是什么：复核拿它对照，不拿合同原件（V57 产品负责人评审：上一轮谈成的 35%，被说成“无依据，原文为 60%”）
+  const first = load(deps, art, userId);
+  const was = new Map(first.keys.map((k, i) => [k, first.projection.blocks[i]?.text ?? ""]));
   const evidence: string[] = [];
   let decided = false;
   try {
@@ -240,7 +252,7 @@ async function runQueue(deps: EditRunDeps, art: ArtRow, userId: string, state: E
       save();
       deps.db.tx(() => setRequestStatus(deps, art.matter_id, id, userId, r.changed && !r.partial ? "done" : "open", { note: r.note }));
     }
-    if (!ac.signal.aborted && touched.size > 0) await reviewTouched(deps, art, userId, state, touched, evidence, ac, decided).catch((e) => deps.onError?.(e));
+    if (!ac.signal.aborted && touched.size > 0) await reviewTouched(deps, art, userId, state, { touched, was }, evidence, ac, decided).catch((e) => deps.onError?.(e));
   } finally {
     setRunning(deps, artId, userId, null);
     const d = draftOf(deps, artId, userId);
@@ -318,6 +330,8 @@ async function runOne(
   const real = (s: string): string => (deps.restore ? deps.restore(mid, s).text : s);
   // 段号在这一轮意见里固定：取开始执行这条意见时的段落顺序；后面增删不影响前面给模型看过的编号
   const start = load(deps, art, userId);
+  // 排队期间稿子里又写进了标志的，同样不送
+  deps.marked?.(art, start.projection.blocks.map((b) => b.text));
   const keys = start.keys;
   const targets = new Set(req.blocks.length > 0 ? req.blocks : []);
   const whole = targets.size === 0;
@@ -342,7 +356,7 @@ async function runOne(
   const catalogue = decided && messages.length === 0 ? real(catalogueText(deps, art)) : "";
   if (catalogue) o.evidence.push(`本案证据目录：\n${catalogue}`);
   const fixed = !decided && messages.length === 0 ? decidedText(listIssues(deps, mid)) : "";
-  const [brief, askT] = tok([`${deps.brief(mid)}${fixed ? `\n\n【律师已定的回应】\n${fixed}` : ""}${points ? `\n\n【律师确认过的论点与依据】\n${points}` : ""}${catalogue ? `\n\n【本案证据目录】引证据时用这里的编号。\n${catalogue}` : ""}`, ask]) as [string, string];
+  const [brief, askT] = tok([`${deps.brief(mid, art.run_id)}${fixed ? `\n\n【律师已定的回应】\n${fixed}` : ""}${points ? `\n\n【律师确认过的论点与依据】\n${points}` : ""}${catalogue ? `\n\n【本案证据目录】引证据时用这里的编号。\n${catalogue}` : ""}`, ask]) as [string, string];
   const [body, title] = deps.tokenize(mid, [list, art.filename], true) as [string, string];
   // 同一轮意见共用一段对话：正文在前、意见在后，前缀不变，缓存能命中；正文变了的重新附上被改段落的现文
   if (messages.length === 0) messages.push({ role: "system", content: EDIT_SYSTEM }, { role: "user", content: `【案件背景】\n${brief}\n\n【文书《${title}》】每行开头的 [P数字] 是段落编号。\n${body}\n\n${askT}` });
@@ -441,7 +455,11 @@ async function runOne(
     if (others.length > 0) return "这一段有别人还没处理的修改，不能动。请在答复里告诉律师先处理那处修改。";
     const after = op === "insert_after" ? tail.get(key) : undefined;
     const at = after && now.keys.includes(after) ? after : key;
-    const bop: BlockOp = op === "replace" ? { op, block: key, text: applyMarks(text!.replace(/\s*\n\s*/g, ""), issues).text, comment: reason } : op === "delete" ? { op, block: key, comment: reason } : { op, block: at, lines: lines.map((x: string) => applyMarks(x, issues).text), comment: reason };
+    // 这一段本来就分行（户名、开户行、账号一行一个）、律师叫分行写、写回来的是一行一个“名目：内容”的：换行照留；
+    // 本来是一整段的，文字里夹带的换行去掉（架构第十九轮 N2：三行并成了一行；第二十轮 S9：叫 AI 分三行写，三行连成一串、分号也没了）
+    const rows = (text ?? "").split(/\n/).map((x) => x.trim()).filter(Boolean);
+    const lined = here.includes("\n") || /分(?:成|为|开)?[一二两三四五六七八九十\d]*行|换行|(?:一|每)(?:项|个|条|样)?[^，。]{0,4}一行|单独一行|另起一行|逐行/.test(req.text) || (rows.length >= 2 && rows.every((x) => /^[^：:。；]{1,14}[：:]\s*\S/.test(x)));
+    const bop: BlockOp = op === "replace" ? { op, block: key, text: applyMarks(lined ? text!.replace(/\s*\n\s*/g, "\n") : text!.replace(/\s*\n\s*/g, ""), issues).text, lined, comment: reason } : op === "delete" ? { op, block: key, comment: reason } : { op, block: at, lines: lines.map((x: string) => applyMarks(x, issues).text), comment: reason };
     try {
       const w = deps.db.tx(() => applyOps(deps, { artifactVersionId: art.artifact_version_id, userId, rev: null, reopen: true, by: "ai", ops: [bop] }));
       if (w.noop) return "文字与原来相同，没有改动。";
@@ -474,13 +492,13 @@ function raiseDocIssues(deps: EditRunDeps, art: ArtRow, userId: string, wrote: R
   const texts = now.projection.blocks.map((b) => b.text);
   const twice = sameStory(texts, (i) => wrote.has(now.keys[i]!));
   if (found.length === 0 && twice.length === 0) return;
-  const had = new Set(listRequests(deps, art).map((r) => r.text));
+  const had = new Set(listRequests(deps, art).map((r) => r.text.replace(/\s*建议：/, "\n建议：")));
   const flat = (t: string): string => t.replace(/\s/g, "");
   deps.db.tx(() => {
     for (const i of found) {
       const head = flat(i.text).slice(0, 24);
       const at = head.length >= 6 ? now.projection.blocks.findIndex((b) => flat(b.text).includes(head)) : -1;
-      const text = `${i.problem} 建议：${i.fix}`;
+      const text = `${problemForLawyer(i.problem)}\n建议：${forLawyer(i.fix) || "请对照原文核对后决定"}`;
       // 问题说的是某个字样的（“14箱/分钟”），写了这个字样的每一段都点上：只点第一处，改完别的段里还留着
       const all = i.mark ? texts.flatMap((t, n) => (flat(t).includes(flat(i.mark!)) ? [now.keys[n]!] : [])) : [];
       if (!had.has(text)) addRequest(deps, art, { userId, blocks: all.length > 0 ? all : at >= 0 ? [now.keys[at]!] : [], text, source: "reviewer" });
@@ -520,13 +538,13 @@ const REVIEW_DECIDED = [
 
 const REVIEW_SYSTEM = [
   "你是一位独立复核的律师，没有参与起草。下面是一份法律文书里刚被改过的几段，以及改动里找不到出处的内容。",
-  "只核对这几处：数额、日期、编号在给你的原文里有没有依据；法条名称、条号与条文内容和文中的用法是否对得上；有没有替己方承认不利事实；句末注明出自某份材料的，给你的原文里有没有这个内容，没有的指出来。",
+  "只看这次改动的地方：改前就写着的话、以前几轮改好的内容不提。只核对这几处：数额、日期、编号在给你的原文里有没有依据；法条名称、条号与条文内容和文中的用法是否对得上；有没有替己方承认不利事实；句末注明出自某份材料的，给你的原文里有没有这个内容，没有的指出来。",
   "每个问题写一行，格式：[P数字] 问题。没有问题就只写“无”。不要复述原文，不要提润色意见。",
 ].join("\n");
 
-async function reviewTouched(deps: EditRunDeps, art: ArtRow, userId: string, state: EditRunState, touched: Map<string, string>, evidence: string[], ac: AbortController, decided = false): Promise<void> {
+async function reviewTouched(deps: EditRunDeps, art: ArtRow, userId: string, state: EditRunState, { touched, was }: { touched: Map<string, string>; was: ReadonlyMap<string, string> }, evidence: string[], ac: AbortController, decided = false): Promise<void> {
   const now = load(deps, art, userId);
-  const base = now.projection.blocks.map((b) => b.base);
+  const base = [...now.projection.blocks.map((b) => b.base), ...was.values()];
   const need = [...touched].flatMap(([key, text]) => {
     const missing = text ? unsupportedFacts(text, [...base, ...evidence]) : [];
     return missing.length > 0 || (decided && text) ? [{ key, text, missing }] : [];
@@ -537,7 +555,7 @@ async function reviewTouched(deps: EditRunDeps, art: ArtRow, userId: string, sta
   const user = deps.tokenize(art.matter_id, [
     [
       "【改过的段落】",
-      ...need.map((n) => `[${pid(idx(n.key))}] 改前：${now.projection.blocks[idx(n.key)]?.base ?? ""}\n改后：${n.text}${n.missing.length > 0 ? `\n找不到出处的内容：${n.missing.join("、")}` : ""}`),
+      ...need.map((n) => `[${pid(idx(n.key))}] 改前：${was.get(n.key) ?? "（这一段是新加的）"}\n改后：${n.text}${n.missing.length > 0 ? `\n找不到出处的内容：${n.missing.join("、")}` : ""}`),
       ...(laws.length > 0 ? ["【相关条文原文】", ...laws] : []),
       ...(evidence.length > 0 ? ["【查到的材料与律师的意见】", ...[...new Set(evidence)].slice(0, 40)] : []),
       "【全文】",

@@ -8,13 +8,14 @@ import type { KernelDb } from "../db.ts";
 
 export interface EgressSummary {
   run_id: string;
-  model: { requests: number; documents: number; segments: number; chars: number; tokens_present: Record<string, number>; replaced_at_gate: number; destinations: string[] };
+  model: { requests: number; /** requests 里没有收到回答的：中途停下、连不上、对方报错。文字多半已经出去，照样算发出 */ unanswered?: number; documents: number; segments: number; chars: number; tokens_present: Record<string, number>; replaced_at_gate: number; destinations: string[] };
   /** confirmed_original：经律师逐条确认按原文发出（含机构当事人名称）的条数——单列，不计为“令牌化查询”（复核 S5-A01）。 */
   search: { sent: number; generalized: number; confirmed: number; confirmed_original: number; blocked: number };
   fetch: { pages: number; domains: string[]; blocked: number };
   /** 第 78 批：专业数据库检索——本所订阅库（北大法宝、威科先行，purpose prodb）与平台库（经中软检索服务，purpose research）；sources 是显示名。 */
   databases: { sent: number; blocked: number; sources: string[] };
-  exec: { runs: number };
+  /** calcs：算账、算期限、算诉讼费这些内置计算，也在本机（V56 第十轮界面评审：任务写“算了往来账”，这里写“本机计算 0 次”） */
+  exec: { runs: number; calcs: number };
   blocked: { purpose: string; reason: string; at: string }[];
   unresolved: number;
   /** 第 74 批：同事电脑上发起的任务（团队共享事项经同步收到）——记录只读，结果不明的不计入 unresolved、不要求本机核对。 */
@@ -53,6 +54,17 @@ function json<T>(s: string | null | undefined, d: T): T {
   }
 }
 
+/**
+ * 这一条算不算“发出过”。发到一半停下、对方没答上的也算：字已经写给对方了，只是没有收到回答——少算一次就是少告诉客户一次。
+ * 查进度这类没带任何字的、网页没打开的不算。汇总、逐条、成果复核页都用这一条，三处的次数才对得上（V56 界面评审 S15）。
+ */
+export function wentOut(r: { outcome?: string; chars: number; note: string | null; destination_kind: string }): boolean {
+  if (r.outcome === "blocked" || r.destination_kind === "mock_local") return false;
+  const purpose = String(json<Record<string, unknown>>(r.note, {}).purpose ?? "");
+  if (r.outcome === "failed") return r.chars > 0 && purpose !== "fetch";
+  return purpose !== "research" || r.chars > 0;
+}
+
 export function summarizeEgress(db: KernelDb, runId: string, opts: { foreign?: boolean } = {}): EgressSummary {
   const rows = db.all<RecordRow>(
     `SELECT destination_kind, destination_host, chars, segments, pseudonym_counts, doc_refs, note, outcome, created_at FROM egress_records WHERE run_id = ? ORDER BY created_at`,
@@ -60,11 +72,11 @@ export function summarizeEgress(db: KernelDb, runId: string, opts: { foreign?: b
   );
   const s: EgressSummary = {
     run_id: runId,
-    model: { requests: 0, documents: 0, segments: 0, chars: 0, tokens_present: {}, replaced_at_gate: 0, destinations: [] },
+    model: { requests: 0, unanswered: 0, documents: 0, segments: 0, chars: 0, tokens_present: {}, replaced_at_gate: 0, destinations: [] },
     search: { sent: 0, generalized: 0, confirmed: 0, confirmed_original: 0, blocked: 0 },
     fetch: { pages: 0, domains: [], blocked: 0 },
     databases: { sent: 0, blocked: 0, sources: [] },
-    exec: { runs: 0 },
+    exec: { runs: 0, calcs: 0 },
     blocked: [],
     unresolved: 0,
     sentence: "",
@@ -85,9 +97,11 @@ export function summarizeEgress(db: KernelDb, runId: string, opts: { foreign?: b
       if (purpose === "prodb" || purpose === "research") s.databases.blocked += 1;
       continue;
     }
-    if (r.outcome !== "sent" && r.outcome !== "unknown") continue;
+    if (!wentOut(r)) continue;
+    const unanswered = r.outcome === "failed";
     if (purpose === "model") {
       s.model.requests += 1;
+      if (unanswered) s.model.unanswered! += 1;
       s.model.segments += r.segments;
       s.model.chars += r.chars;
       modelDests.add(r.destination_kind);
@@ -117,6 +131,7 @@ export function summarizeEgress(db: KernelDb, runId: string, opts: { foreign?: b
   s.fetch.domains = [...domains];
   s.databases.sources = [...dbSources];
   s.exec.runs = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM run_events WHERE run_id = ? AND type = 'agent.exec.finished'`, [runId])?.n ?? 0;
+  s.exec.calcs = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM tool_operations WHERE run_id = ? AND status = 'succeeded' AND tool LIKE 'calc.%'`, [runId])?.n ?? 0;
   s.sentence = sentence(s);
   if (opts.foreign) {
     s.foreign = true;
@@ -125,17 +140,23 @@ export function summarizeEgress(db: KernelDb, runId: string, opts: { foreign?: b
   return s;
 }
 
+/** 一共向这台电脑之外发出几次：成果复核页、数据去向页同一个数。 */
+export const sendsOf = (s: Pick<EgressSummary, "model" | "search" | "databases" | "fetch">): number => s.model.requests + s.search.sent + s.databases.sent + s.fetch.pages;
+
 /** 代号类别的说法（与律师端胶囊、数据去向卡同一口径：labels.ts TOKEN_CATEGORY_LABELS）。 */
 const TOKEN_CAT: Readonly<Record<string, string>> = { person: "姓名", org: "公司名称", id_number: "证件号", phone: "电话", account: "账号", uscc: "信用代码", address: "地址", plate: "车牌", email: "邮箱", case_no: "案号", birth_date: "出生日期" };
 
-function sentence(s: EgressSummary): string {
+/** 大数按“万字”说（P2-11：“共 13,567,305 字”客户看不懂）。 */
+const wan = (n: number): string => (n >= 10_000 ? `约 ${(n / 10_000).toLocaleString("zh-CN", { maximumFractionDigits: n >= 1_000_000 ? 0 : 1 })} 万字` : `${n.toLocaleString("zh-CN")} 字`);
+
+export function sentence(s: EgressSummary): string {
   const parts: string[] = [];
   if (s.model.requests > 0) {
     const dest = s.model.destinations.map((d) => MODEL_DEST[d] ?? d).filter((v, i, a) => a.indexOf(v) === i).join("、");
     const tokens = Object.values(s.model.tokens_present).reduce((a, b) => a + b, 0);
     parts.push(
-      `本任务向${/^[A-Za-z]/.test(dest) ? " " : ""}${dest}发送了 ${s.model.requests} 次请求${s.model.documents ? `，涉及 ${s.model.documents} 份文档` : ""}，共 ${s.model.chars.toLocaleString("zh-CN")} 字` +
-        `（含给 AI 的工作说明与可用工具，每次请求都会重复发送）` +
+      `本任务向${/^[A-Za-z]/.test(dest) ? " " : ""}${dest}发送了 ${s.model.requests} 次请求${s.model.unanswered ? `（其中 ${s.model.unanswered} 次没有收到回答，文字按已经发出算）` : ""}${s.model.documents ? `，涉及 ${s.model.documents} 份文档` : ""}，按请求累计 ${wan(s.model.chars)}` +
+        `（每次请求都重复带上给 AI 的工作说明和前面的往来，不是材料本身的字数）` +
         (tokens > 0
           ? `，其中${Object.entries(s.model.tokens_present).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([k]) => TOKEN_CAT[k] ?? k).join("、")}在发出前换成了代号（按请求累计 ${tokens} 处：每次请求都带着前面的对话，同一处会重复计入）`
           : "，内容里没有要换成代号的当事人信息"),
@@ -152,9 +173,10 @@ function sentence(s: EgressSummary): string {
   }
   if (s.databases.sent > 0) parts.push(`向专业数据库发送 ${s.databases.sent} 条检索（${s.databases.sources.join("、")}；不带事项编号与案卷文件，每条都经你在确认卡上同意）`);
   if (s.fetch.pages > 0) parts.push(`本机抓取 ${s.fetch.pages} 个公开网页（${s.fetch.domains.length} 个域名）`);
-  if (s.exec.runs > 0) parts.push(`在本机执行域中运行代码 ${s.exec.runs} 次（无网络）`);
+  if (s.exec.runs > 0) parts.push(`在这台电脑的隔离环境里运行计算 ${s.exec.runs} 次（不联网）`);
+  if (s.exec.calcs > 0) parts.push(`在这台电脑上算账、算期限等 ${s.exec.calcs} 次（不联网）`);
   const blocked = s.blocked.length ? `另有 ${s.blocked.length} 次在发出前被软件拦下（没有发出）。` : "";
   const unresolved = s.unresolved ? `${s.unresolved} 次出站结果不明，已进入对账。` : "";
   if (parts.length === 0) return `本任务没有向这台电脑之外发送任何内容。${blocked}${unresolved}`;
-  return `${parts.join("；")}；原件与成果的其余副本未离开律所侧。${blocked}${unresolved}`;
+  return `${parts.join("；")}；材料原件和成果文件本身没有发出。${blocked}${unresolved}`;
 }

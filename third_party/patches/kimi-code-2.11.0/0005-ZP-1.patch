@@ -1,0 +1,26 @@
+ZP-1 项目级 Agent 定义不加载
+
+diff --git a/packages/agent-core-v2/src/project/projectAgentProfileLoader/internal/agentRoots.ts b/packages/agent-core-v2/src/project/projectAgentProfileLoader/internal/agentRoots.ts
+index 503cd86a3a2872fa0db4be8fc1f51d589934a0ad..b6daba7988ec7960ab3a3294388671f8c965b63b 100644
+--- a/packages/agent-core-v2/src/project/projectAgentProfileLoader/internal/agentRoots.ts
++++ b/packages/agent-core-v2/src/project/projectAgentProfileLoader/internal/agentRoots.ts
+@@ -29,15 +29,11 @@ export async function userAgentRoots(
+ }
+ 
+ export async function projectAgentRoots(
+-  fs: IHostFileSystem,
+-  workDir: string,
+-  warn?: AgentRootWarn,
++  _fs: IHostFileSystem,
++  _workDir: string,
++  _warn?: AgentRootWarn,
+ ): Promise<readonly AgentFileRoot[]> {
+-  const projectRoot = await findProjectRoot(fs, workDir, warn);
+-  const roots: AgentFileRoot[] = [];
+-  await pushFirstExisting(fs, roots, PROJECT_BRAND_DIRS, projectRoot, 'project', warn);
+-  await pushFirstExisting(fs, roots, PROJECT_GENERIC_DIRS, projectRoot, 'project', warn);
+-  return roots;
++  return [];
+ }
+ 
+ export interface ProjectAgentRootCandidates {

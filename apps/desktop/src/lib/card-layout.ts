@@ -23,7 +23,7 @@ const REVIEW_SKILLS = new Set([
   "ruling-digest",
 ]);
 /** 整理类：材料是主角，选项很少。 */
-const ORGANIZE_SKILLS = new Set(["casefile-organize", "intake-notes", "case-report"]);
+const ORGANIZE_SKILLS = new Set(["casefile-organize", "intake-notes", "case-report", "contract-history", "case-visuals"]);
 /** 研究分析类：先写清要回答的问题。 */
 // 第 69 批（V43，融合审查 F-01）：第 65 批的“诉讼成本与回收测算”（litigation-budget）原来不在这里，落到起草形态——段名“文书要点”、
 // 示例是原告口吻的“突出对方逾期付款”；它与金额测算同是测算类，先写测算口径、再给材料
@@ -41,7 +41,7 @@ export function cardForm(card: Pick<ScenarioCard, "id" | "scenario" | "skill" | 
   const skill = card.skill ?? "";
   if (REVIEW_SKILLS.has(skill)) return "review";
   // 收到起诉 / 仲裁、劳动仲裁应对：先看收到的文书（审查形态）；劳动者请求梳理、解除前评估：先写情况（分析形态）
-  if (card.id === "suit-received" || card.id === "labor-response") return "review";
+  if (card.id === "suit-received" || card.id === "labor-response" || card.id === "regulatory-letter") return "review";
   if (ORGANIZE_SKILLS.has(skill)) return "organize";
   if (ANALYZE_SKILLS.has(skill) || skill === "due-diligence") return "analyze";
   // 其余起草类（庭审提纲、质证意见、修订说明、尽调清单……）
@@ -121,7 +121,7 @@ export function materialsHint(card: Pick<ScenarioCard, "gives" | "minMaterials">
  */
 const CARD_EXTRA: Record<string, string> = {
   pleading: "例如：语气克制；突出对方逾期付款的事实",
-  defense: "例如：重点抗辩质量异议，主张已过检验期",
+  defense: "例如：货物有质量问题，已在检验期内书面提出异议，主张减价",
   appeal: "例如：主攻一审认定事实错误，其次是适用法律",
   "arbitration-app": "例如：写明仲裁协议条款，请求与合同约定逐项对应",
   preservation: "例如：优先冻结银行账户，再查封不动产",
@@ -131,6 +131,9 @@ const CARD_EXTRA: Record<string, string> = {
   "labor-arb-defense": "例如：主张已足额支付经济补偿，附工资流水",
   agency: "例如：围绕第二个争点重点展开，篇幅控制在 5 页内",
   "demand-lit": "例如：语气正式但留协商余地，付款期限 7 日",
+  "contract-history": "例如：补充协议三只盖了一方的章，先当没生效处理",
+  "letter-reply": "例如：第二批货的违约金不认，其他先不表态",
+  "regulatory-letter": "例如：产品部说页面是供应商做的，先别写进回函",
   "demand-inhouse": "例如：先礼后兵，写明逾期的后果",
   "contract-draft": "例如：以我方范本为底稿，付款按里程碑分期",
   "corporate-resolutions": "例如：同时出具股东会决议与董事会决议",
@@ -142,6 +145,7 @@ const CARD_EXTRA: Record<string, string> = {
   intake: "例如：标出需要客户补充的材料与截止时间",
   "intake-lit": "例如：标出需要客户补充的材料与截止时间",
   "case-report": "例如：控制在一页，先写结论与下一步",
+  "case-visuals": "例如：只画借款和担保，不画员工",
   "case-report-lit": "例如：控制在一页，先写结论与下一步",
   "audience-pack": "例如：客户版保留金额，对外版隐去联系方式",
   issues: "例如：每个争点列出我方证据与缺口",
@@ -164,8 +168,10 @@ const CARD_EXTRA: Record<string, string> = {
   "contract-review-inhouse": "例如：付款条件与验收标准要重点看",
   privacy: "例如：重点看跨境传输与单独同意",
   performance: "例如：列出对方已逾期的义务与证据",
+  "policy-diff": "例如：先看内容发布这一块，用户协议另一组人在改",
   "policy-review": "例如：重点看与劳动合同法冲突的条款",
   "dd-findings": "例如：重大问题放在前面，按风险等级排序",
+  "dd-disclosure": "例如：按 10 月 31 日的情况判断；和关联方的合同单独列",
   "dd-list": "例如：交易是收购 51% 股权，目标公司做医疗器械",
   "closing-checklist": "例如：交割日前 3 天的事项单独列出",
   "rules-from-template": "例如：只整理付款与违约两章的审查要点",
@@ -220,6 +226,16 @@ export function helpOnlyRestatesDefault(help: string | undefined): boolean {
  */
 const DEFENDANT_SIDE_CARDS = new Set(["defense", "labor-arb-defense", "labor-arb-defense-lit"]);
 const PLAINTIFF_SIDE_CARDS = new Set(["pleading", "arbitration-app", "labor-arb-application", "preservation", "enforcement"]);
+/** 劳动争议事项里，明显是另一边用的卡：不当备选推给律师（自己去点照样能用） */
+const OTHER_SIDE: Readonly<Record<string, ReadonlySet<string>>> = {
+  用人单位: new Set(["labor-apply", "labor-arb-application", "arbitration-app"]),
+  劳动者: new Set(["labor-response", "labor-termination", "labor-arb-defense", "labor-arb-defense-lit", "arbitration-app"]),
+};
+export function otherSide(cardId: string, stance: string | null | undefined): boolean {
+  const st = String(stance ?? "").trim();
+  const k = Object.keys(OTHER_SIDE).find((x) => st.startsWith(x) || st.includes(`（${x}`));
+  return (k ? OTHER_SIDE[k]!.has(cardId) : false) || !!stanceMismatchText(cardId, stance);
+}
 export function stanceMismatchText(cardId: string, stance: string | null | undefined): string | null {
   // 第 71 批 D7：事项立场多存中文（“原告”“申请人（劳动者）”），原先只认英文代码，原告事项上开答辩卡没有提醒
   const st = String(stance ?? "").trim().replace(/[（(].*$/, "").trim();
@@ -228,4 +244,34 @@ export function stanceMismatchText(cardId: string, stance: string | null | undef
   if (DEFENDANT_SIDE_CARDS.has(cardId) && side === "plaintiff") return `这个事项我方是${word}；答辩${cardId.startsWith("labor-") ? "书" : "状"}通常由被告 / 被申请人一方提交（有反诉、反申请时除外）。`;
   if (PLAINTIFF_SIDE_CARDS.has(cardId) && side === "defendant") return `这个事项我方是${word}；这份文书通常由原告 / 申请人一方提交（有反诉时除外）。`;
   return null;
+}
+
+/** 这个事项里我方通常先交哪一份：我方先发起的写起诉状、申请书，对方发起的写答辩状（V56 第八轮界面评审 S10）。立场看不出来的按答辩。纯函数。 */
+export function firstDoc(stance: string | null, track: "litigation" | "arbitration" | "labor"): { card: string; name: string; ours: boolean } {
+  const st = String(stance ?? "").trim();
+  const ours = !/反诉|被/.test(st) && (/^(?:plaintiff|原告|申请人|劳动者|员工)/.test(st) || (/劳动者|员工/.test(st) && track === "labor"));
+  if (track === "labor") return ours ? { card: "labor-arb-application", name: "仲裁申请书", ours } : { card: "labor-arb-defense-lit", name: "答辩书", ours };
+  if (track === "arbitration") return ours ? { card: "arbitration-app", name: "仲裁申请书", ours } : { card: "defense", name: "答辩书", ours };
+  return ours ? { card: "pleading", name: "起诉状", ours } : { card: "defense", name: "答辩状", ours };
+}
+
+/** 对方才写的文书换成我方对应的那一份（V56 第九轮走查：被告的案情分析做完，“下一步可做”里推荐起草起诉状）。 */
+const COUNTERPART: Readonly<Record<string, string>> = {
+  pleading: "defense",
+  defense: "pleading",
+  "labor-arb-application": "labor-arb-defense-lit",
+  "labor-arb-defense": "labor-arb-application",
+  "labor-arb-defense-lit": "labor-arb-application",
+  "labor-response": "labor-apply",
+  "labor-apply": "labor-response",
+};
+/** “下一步可做”按我方立场：对不上的换成我方那一份，换过来已经在列的、没有对应的就不列。纯函数。 */
+export function nextForStance(ids: readonly string[], stance: string | null | undefined): string[] {
+  const out: string[] = [];
+  for (const id of ids) {
+    const to = otherSide(id, stance) ? COUNTERPART[id] : id;
+    if (!to || otherSide(to, stance) || out.includes(to) || (to !== id && ids.includes(to))) continue;
+    out.push(to);
+  }
+  return out;
 }

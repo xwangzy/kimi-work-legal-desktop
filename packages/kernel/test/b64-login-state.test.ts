@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dropLoginRequired, loginRequiredPath, readLoginRequired, writeLoginRequired } from "../src/account-session.ts";
 import { fetchRegistrationMeta } from "../src/services/onboarding.ts";
+import { kernelBootSource } from "./api-source.ts";
 
 const src = (f: string) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
 
@@ -45,8 +46,8 @@ test("注册 / 登录策略：取到归一；很旧的云端没有 /v1/meta 按�
 test("同步答复只认当时带的会话；开通写会话删旧记录；删记录失败不让登录失败；会话比记录新则记录作废", () => {
   const cl = src("control-plane/client.ts");
   assert.match(cl, /if \(SESSION_PROBLEMS\.has\(code\)\) this\.d\.onSessionProblem\?\.\(code, session\);/);
-  const ix = src("index.ts");
-  assert.match(ix, /onSessionProblem: \(code, sent\) => \{\s*if \(\(accountSession\?\.token \?\? null\) !== sent\) return;\s*markAccountProblem\(code, "sync"\);/);
+  const ix = kernelBootSource();
+  assert.match(ix, /onSessionProblem: \(code, sent\) => \{\s*if \(\(account\.session\?\.token \?\? null\) !== sent\) return;\s*account\.markProblem\(code, "sync"\);/);
   assert.match(ix, /clearProblem: \((?:unlock = true)?\) => \{[\s\S]{0,300}try \{\s*dropLoginRequired\(keysDir\);\s*\} catch \(e\) \{/);
   assert.match(ix, /Date\.parse\(accountSession\.saved_at\) > Date\.parse\(p\.at\)/);
   // 第 72 批补：第 71 批起写会话时另带打码手机号（`...account, ...(maskedPhoneOrNull…)`），原正则要求 `...account }` 紧接，HEAD 55d75f32 上即已不过
@@ -55,7 +56,7 @@ test("同步答复只认当时带的会话；开通写会话删旧记录；删�
 
 test("闸门：关闭期间不再拉起、关闭最多等 3 秒；全量核对不符先撤回放行", () => {
   const g = src("egress/kernel-gate.ts");
-  assert.match(g, /await sha256OfFile\(bin\)[\s\S]{0,300}if \(this\.closed\) throw new Error\("出站闸门已关闭"\);/);
+  assert.match(g, /await sha256OfFileStream\(bin\)[\s\S]{0,300}if \(this\.closed\) throw new Error\("出站闸门已关闭"\);/);
   assert.match(g, /\.then\(\(h\) => \{\s*\/\/[^\n]*\n\s*if \(this\.closed\) \{\s*void h\.close\(\)/);
   assert.match(g, /Promise\.race\(\[this\.starting\.catch\(\(\) => null\), new Promise<null>\(\(r\) => setTimeout\(\(\) => r\(null\), 3000\)\.unref\(\)\)\]\)/);
   const main = readFileSync(new URL("../../../apps/desktop/electron/main.cjs", import.meta.url), "utf8");

@@ -10,22 +10,29 @@ export const isWord = (filename: string | null | undefined): boolean => /\.docx$
 /** 一份成果的主页面：Word 进成果页，表格、PDF 等仍在原来的查看与签发页。 */
 export const docHref = (artifactVersionId: string, filename: string | null | undefined): string => (isWord(filename) ? `/doc/${artifactVersionId}` : `/review/${artifactVersionId}`);
 
+/** “打开修改”去哪：Word 进成果页，表格、演示稿直接进编辑，不用再点一次“编辑”。 */
+export const editHref = (artifactVersionId: string, filename: string | null | undefined): string => (/\.(?:xlsx|pptx)$/i.test(filename ?? "") ? `/review/${artifactVersionId}/edit` : docHref(artifactVersionId, filename));
+
 /** 复核、签发在哪一页：Word 在签发页，其余在成果详情页。 */
 export const signHref = (artifactVersionId: string, filename: string | null | undefined): string => (isWord(filename) ? `/signoff/${artifactVersionId}` : `/review/${artifactVersionId}`);
 
 export interface DocTarget {
   artifactId: string;
   block?: string;
+  /** 这一段里要选中的几个字（“【待填】”），打字就替换 */
+  mark?: string;
   importId?: string;
   merge?: boolean;
+  /** 打开就和这一版比 */
+  from?: string;
 }
-/** #/doc/<编号>?block=&import=&merge=1 */
+/** #/doc/<编号>?block=&import=&from=&merge=1 */
 export function parseDocTarget(seg: string): DocTarget {
   const i = seg.indexOf("?");
   const q = new URLSearchParams(i < 0 ? "" : seg.slice(i + 1));
   const block = q.get("block");
   const importId = q.get("import");
-  return { artifactId: i < 0 ? seg : seg.slice(0, i), ...(block ? { block } : {}), ...(importId ? { importId } : {}), ...(q.get("merge") ? { merge: true } : {}) };
+  return { artifactId: i < 0 ? seg : seg.slice(0, i), ...(block ? { block } : {}), ...(block && q.get("mark") ? { mark: q.get("mark")!.slice(0, 80) } : {}), ...(importId ? { importId } : {}), ...(q.get("merge") ? { merge: true } : {}), ...(q.get("from") ? { from: q.get("from")! } : {}) };
 }
 
 /** 整页重取后，没变的段落沿用原来的对象：几百段的文书只重画变了的那几段。 */
@@ -56,6 +63,8 @@ export interface Piece {
 }
 
 const HOLE = /【[^【】]{1,60}】/g;
+/** 对方的主张还没定怎么回应的占位：去争点页定。【待填】【待确认】这些在原处填（V57 产品负责人评审：点【待填】整页跳到空的争点清单）。 */
+export const isIssueHole = (t: string): boolean => /^【第\s*\d+\s*项[：:]/.test(t);
 
 export function piecesOf(b: DocBlock, o: { marks: boolean; mine: boolean }): Piece[] {
   const by = new Map(b.changes.map((c) => [c.id, c]));
@@ -165,13 +174,33 @@ export const ownChanges = (p: Pick<DocPage, "blocks" | "outside">): { block: Doc
   ...p.outside.flatMap((o) => o.changes.filter((c) => c.origin === "self").map((change) => ({ block: null, part: o.part, change }))),
 ];
 
-/** 处理完一条后焦点落到哪一条：原位置的下一条，没有就上一条。 */
-export function nextAfter(before: readonly string[], done: string, after: readonly string[]): string | null {
-  const i = before.indexOf(done);
-  const left = new Set(after);
-  for (let j = i + 1; j < before.length; j++) if (left.has(before[j]!)) return before[j]!;
-  for (let j = i - 1; j >= 0; j--) if (left.has(before[j]!)) return before[j]!;
-  return after[0] ?? null;
+/** 每条的记号：修改的编号每存一次都会重排，按所在段、谁改的、前后的字认；一样的按先后数。 */
+function marksOf(list: readonly ListItem[]): string[] {
+  const n = new Map<string, number>();
+  return list.map((x) => {
+    if (x.type !== "change") return x.id;
+    const m = JSON.stringify([x.block?.key ?? x.part, x.change.kind, x.change.author, x.change.before, x.change.after]);
+    n.set(m, (n.get(m) ?? 0) + 1);
+    return `${m}#${n.get(m)}`;
+  });
+}
+/** 页面换新后，原来选中的那一条现在是哪一条；已经不在了就是 null。 */
+export function carried(before: readonly ListItem[], id: string, after: readonly ListItem[]): string | null {
+  const i = before.findIndex((x) => x.id === id);
+  if (i < 0) return null;
+  const j = marksOf(after).indexOf(marksOf(before)[i]!);
+  return j < 0 ? null : after[j]!.id;
+}
+/** 处理完一条后焦点落到哪一条：原位置往下最近的一条，没有就往上。 */
+export function nextAfter(before: readonly ListItem[], done: string, after: readonly ListItem[]): string | null {
+  const i = before.findIndex((x) => x.id === done);
+  const was = marksOf(before);
+  const now = marksOf(after);
+  for (const k of [...was.slice(i + 1), ...was.slice(0, Math.max(0, i)).reverse()]) {
+    const j = now.indexOf(k);
+    if (j >= 0) return after[j]!.id;
+  }
+  return after[0]?.id ?? null;
 }
 
 /** 按来源归并：哪些能一次接受（同事的），哪些只能一次拒绝（AI 的、外部的）。 */
@@ -199,14 +228,23 @@ export function scopeRows(p: Pick<DocPage, "blocks" | "outside" | "names">): Sco
 
 export const authorLabel = (c: Pick<DocChange, "origin" | "author" | "author_id">, names: Record<string, string>): string => (c.origin === "ai" ? "AI" : c.origin === "self" ? "我" : c.origin === "member" ? ((c.author_id && names[c.author_id]) ?? c.author) : c.author.replace(/（Word 导入）$/, ""));
 
+/** 版面里还没解决的批注（V57）：不列出来就得一页页翻。从 Word 导入时已经变成意见的那几条不重复列。 */
+export function openNotes(page: Pick<DocPage, "comments" | "requests" | "blocks">): { id: number; who: string; where: string; text: string; block: string | null }[] {
+  const asked = new Set((page.requests ?? []).map((r) => r.text.trim()));
+  return (page.comments ?? []).filter((c) => !c.resolved && c.text.trim() !== "" && !asked.has(c.text.trim())).map((c) => {
+    const no = page.blocks.find((b) => b.key === c.block)?.no ?? null;
+    return { id: c.id, who: c.origin === "self" ? "我" : c.author.replace(/（Word 导入）$/, ""), where: no !== null ? `第 ${no} 段` : "", text: c.text.trim(), block: c.block };
+  });
+}
+
 const q = (s: string, n = 120): string => `“${[...s].length > n ? `${[...s].slice(0, n).join("")}…` : s}”`;
 /** 一处修改说的是什么。 */
 export function changeText(c: Pick<DocChange, "kind" | "before" | "after">): string {
   switch (c.kind) {
     case "insert_block":
-      return `加了一段：${q(c.after)}`;
+      return c.after.trim() ? `加了一段：${q(c.after)}` : "加了一个空段";
     case "delete_block":
-      return `删掉这一段：${q(c.before)}`;
+      return c.before.trim() ? `删掉这一段：${q(c.before)}` : "删掉一个空段";
     case "insert_row":
       return `表格加了一行${c.after ? `：${q(c.after)}` : ""}`;
     case "delete_row":
@@ -217,6 +255,9 @@ export function changeText(c: Pick<DocChange, "kind" | "before" | "after">): str
       return !c.after ? `删去${q(c.before)}` : !c.before ? `加入${q(c.after)}` : `${q(c.before)}改为${q(c.after)}`;
   }
 }
+
+/** 意见点到的字稿子里已经没有了：多半改过了，由他看一眼再收。 */
+export const movedLine = (word: string): string => `稿子里已经没有“${word}”了，可能改过了，请看一眼。`;
 
 /** 意见是谁提的；别人替他录入的写“代录”。 */
 export function raisedBy(r: Pick<DocRequest, "source" | "raised_by" | "raised_name" | "entered_by">, names: Record<string, string>, me: string): { who: string; proxy: string | null } {
@@ -274,13 +315,10 @@ export function changeSpan(b: DocBlock, changeId: string): { from: number; to: n
   }
   return from < 0 ? null : { from, to: Math.max(from, to) };
 }
-/** 改后接受：先接受这一处，再把它换成律师写的字。返回接受之后这一段应有的全文。 */
-export function acceptedText(b: DocBlock, changeId: string, next: string): string | null {
-  const s = changeSpan(b, changeId);
-  return s ? b.text.slice(0, s.from) + squash(next) + b.text.slice(s.to) : null;
-}
-
 // ─── 状态文字 ───
+
+/** 句子里的时间：“刚刚保存”，其余“在 5 分钟前保存”。 */
+export const whenOf = (iso: string | null | undefined, now = Date.now()): string => ((t) => (t === "刚刚" || t === "" ? t : `在${t}`))(ago(iso, now));
 
 const min = (iso: string, now: number): number => Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000));
 export function ago(iso: string | null | undefined, now = Date.now()): string {
@@ -295,18 +333,41 @@ export function secondsText(since: string, now = Date.now()): string {
 export function runningText(r: DocRunning, now = Date.now()): string {
   return `正在按意见修改… 已 ${secondsText(r.started_at, now)}${r.queue.length > 0 ? `，后面还排着 ${r.queue.length} 条` : ""}`;
 }
-export const HOW: Readonly<Record<string, string>> = { "draft.ai_edit": "让 AI 按意见改", "draft.choose": "选定了一版", "draft.merge": "合并了两版", "word.import": "从 Word 导入" };
-export function versionNote(v: DocVersion, names: Record<string, string>, me: string): string {
+export const HOW: Readonly<Record<string, string>> = { "draft.ai_edit": "让 AI 按意见改", "draft.aside": "在别处也改过，另存的一版", "draft.choose": "选定了一版", "draft.restore": "恢复成以前的一版", "draft.merge": "合并了两版", "word.import": "从 Word 导入" };
+/** 这一版是谁写的：任务里写出来的是 AI 生成，不能记成发起人写的（P2-4：版本比较里第 1、2 版标成“我”）。 */
+export function versionWho(v: Pick<DocVersion, "by" | "ai">, names: Record<string, string>, me: string): string {
   const person = v.by === me ? "我" : (names[v.by] ?? "同事");
-  // 任务里写出来的版本是 AI 写的，不能记成发起人写的
-  const who = v.ai ? `AI 写的（${person}发起）` : person;
+  return v.ai ? `AI 生成 · ${person}发起` : person;
+}
+/** 合并时两边怎么叫：一边是助手写的、或者两边都是同一个人的，按版本叫，不说成“同事”（V57 产品负责人第二轮）。 */
+export function sideNames(ids: readonly string[], versions: readonly Pick<DocVersion, "artifact_version_id" | "version" | "by" | "ai">[], names: Record<string, string>, me: string): Map<string, string> {
+  const vs = ids.map((id) => versions.find((v) => v.artifact_version_id === id));
+  const person = (v: (typeof vs)[number]): string => (!v ? "同事" : v.ai ? "AI" : v.by === me ? "我" : (names[v.by] ?? "同事"));
+  return new Map(ids.map((id, i) => [id, vs.some((v, k) => k !== i && person(v) === person(vs[i])) && vs[i] ? `${person(vs[i])}（第 ${vs[i]!.version} 版）` : person(vs[i])]));
+}
+export function versionNote(v: DocVersion, names: Record<string, string>, me: string): string {
+  const who = versionWho(v, names, me);
   const how = v.imported ? `导入《${v.imported}》` : v.how ? HOW[v.how] : undefined;
   return [who, ago(v.at), how, v.status === "approved" ? "已签发" : v.status === "issued" ? "已发出" : null, v.unadopted ? "未采用" : null].filter(Boolean).join(" · ");
 }
-export function diffSummary(rows: readonly Pick<DiffRow, "kind">[]): string {
-  const n = (k: DiffRow["kind"]): number => rows.filter((r) => r.kind === k).length;
-  const parts = [n("changed") ? `改了 ${n("changed")} 段` : "", n("added") ? `加了 ${n("added")} 段` : "", n("removed") ? `删了 ${n("removed")} 段` : ""].filter(Boolean);
-  return parts.join("，") || "文字没有变化";
+/** “改了 2 段、表格删了 1 行（6 律师费发票及付款凭证）”：表格按行数，不按格子数（第十轮界面评审 U2）。没有差别返回空。 */
+export function diffCounts(all: readonly { kind: string; cells?: readonly string[]; ref?: string; computed?: true }[]): string[] {
+  // 公式算出来的跟着变：不是谁改的，另说一句
+  const rows = all.filter((r) => !r.computed);
+  const moved = all.length - rows.length;
+  const of = (k: string, table: boolean) => rows.filter((r) => r.kind === k && !!r.cells === table);
+  const line = (k: string, verb: string): string => {
+    const r = of(k, true);
+    if (r.length === 0) return "";
+    const name = (r[0]!.cells ?? []).slice(0, 2).join(" ");
+    return `表格${verb}了 ${r.length} 行${r.length <= 2 && name ? `（${name.length > 22 ? `${name.slice(0, 21)}…` : name}${r.length > 1 ? "等" : ""}）` : ""}`;
+  };
+  const n = (k: string): number => of(k, false).length;
+  const cells = rows.filter((r) => r.kind === "changed" && r.ref).length;
+  return [cells ? `改了 ${cells} 格` : "", n("changed") > cells ? `改了 ${n("changed") - cells} 段` : "", n("added") ? `加了 ${n("added")} 段` : "", n("removed") ? `删了 ${n("removed")} 段` : "", line("added", "加"), line("removed", "删"), moved ? `算出来的数跟着变了 ${moved} 格` : ""].filter(Boolean);
+}
+export function diffSummary(rows: readonly Pick<DiffRow, "kind" | "cells" | "ref" | "computed">[]): string {
+  return diffCounts(rows).join("，") || "文字没有变化";
 }
 /** 同步状态（与事项页同一来源）：个人事项只在本机。 */
 export function syncText(s: { team: boolean; held: boolean; blocked: boolean; pending: number; at: string | null }, now = Date.now()): string {
@@ -392,6 +453,59 @@ export function blockOfMark(blocks: readonly Pick<DocBlock, "key" | "text">[], m
   return first;
 }
 
+const CITE = /^(《.+》|[^第《》]{2,})([（(][^（）()]*[）)])?\s*(第.+)$/s;
+/**
+ * 一处引用写在哪一段。连着写的照原文找；核对结果里的“《某法》第几条”常常是拼起来的：同一段里法名只写一次、后面跟着几个条号，
+ * 或者依据表里法名一格、条号一格——这时找同一段（表格里同一行）里既有法名又有条号的那一处，落在写着条号的那一段或那一格
+ * （V57 第六轮界面评审该改 3：原先 47 处里 24 处点了跳不过去）。
+ */
+export function blockOfCite(blocks: readonly Pick<DocBlock, "key" | "text" | "cell">[], m: Mark, claim = ""): string | null {
+  const parts = CITE.exec(m.raw);
+  if (!parts) return blockOfMark(blocks, m) ?? inClaim(blocks, claim, articleIn(m.raw));
+  // 带着施行日期的先按带日期的找：正文里另写过不带日期的同一条，那是另一处
+  return splitCite(blocks, m, `${parts[1]!}${parts[2] ?? ""}`, parts[3]!, claim) ?? (parts[2] ? splitCite(blocks, m, parts[1]!, parts[3]!, claim) : null) ?? inClaim(blocks, claim, parts[3]!);
+}
+/** 一处引用里的条号那几个字（“第一百零三条第二款”）；跳过去时选中它。 */
+export function articleIn(raw: string): string {
+  return CITE.exec(raw)?.[3] ?? /第[^第]{1,16}条[^条]{0,12}$/.exec(raw)?.[0] ?? raw;
+}
+/** 法名在正文里用的是简称，照原文对不上：看引它的那句话在哪一段 */
+function inClaim(blocks: readonly Pick<DocBlock, "key" | "text">[], claim: string, no: string): string | null {
+  const head = claim.trim().slice(0, 16);
+  return head.length < 8 ? null : (blocks.find((b) => b.text.includes(head) && b.text.includes(no))?.key ?? null);
+}
+function splitCite(blocks: readonly Pick<DocBlock, "key" | "text" | "cell">[], m: Mark, law: string, no: string, claim: string): string | null {
+  const rowText = new Map<string, string>();
+  const rowOf = (b: Pick<DocBlock, "cell">): string => `${b.cell!.table}:${b.cell!.row}`;
+  for (const b of blocks) if (b.cell) rowText.set(rowOf(b), `${rowText.get(rowOf(b)) ?? ""}${b.text}\n`);
+  // 不带书名号的简称（“民法典第…条”）不能对到书名号里的那个名字上
+  const named = (t: string, from = 0): number => {
+    let i = t.indexOf(law, from);
+    while (i > 0 && !law.startsWith("《") && /[《〈国]/.test(t[i - 1]!)) i = t.indexOf(law, i + 1);
+    return i;
+  };
+  // 这句话全文只在一段里出现的才算数；几段开头一样（“主要法律依据：……”“依《某法》第……”）的照旧数第几处
+  const flat = (t: string): string => t.replace(/\s+/g, " ");
+  const said = claim.trim().replace(/…$/, "");
+  const holds = said.length > 7 ? blocks.filter((b) => flat(b.cell ? rowText.get(rowOf(b))! : b.text).includes(said) && b.text.includes(no)) : [];
+  const only = holds.length === 1 ? holds[0]!.key : null;
+  let left = Math.max(1, m.nth);
+  let first: string | null = null;
+  let hit: string | null = null;
+  for (const b of blocks) {
+    const whole = b.text.split(m.raw).length - 1;
+    const from = b.cell ? 0 : named(b.text);
+    const split = whole === 0 && b.text.indexOf(no, Math.max(0, from)) >= 0 && named(b.cell ? rowText.get(rowOf(b))! : b.text) >= 0 ? 1 : 0;
+    if (whole + split === 0) continue;
+    // 引它的那句话就在这一段，不用数第几处
+    if (only !== null && b.key === only) return b.key;
+    first ??= b.key;
+    left -= whole + split;
+    if (left <= 0) hit ??= b.key;
+  }
+  return hit ?? first;
+}
+
 const ISSUE_TYPE: Readonly<Record<string, string>> = { opponent: "对方主张", ours: "我方主张", procedural: "程序性事项" };
 export interface IssueLite {
   issue_id: string;
@@ -420,7 +534,7 @@ export function sourcesOf(blocks: readonly DocBlock[], cites: readonly CitationI
     const raw = plain(c.raw);
     const nth = Number(/#(\d+)$/.exec(c.key ?? "")?.[1] ?? 1);
     const bad = c.kind === "wrong" || c.decision === "unsupported";
-    add(blockOfMark(blocks, { raw, nth }), { key: `l:${c.key ?? raw}`, kind: "law", title: raw, detail: plain(c.article_text ?? c.reason ?? ""), state: c.kind === "wrong" ? "核对没通过" : c.kind === "case" ? "案号没法在本机核对" : c.kind === "outside" ? "法规库里没有，须人工核对" : c.decision === "supported" ? "律师已确认支持" : c.decision === "unsupported" ? "律师标为不支持" : "条文已核对，是否支持待你判断", tone: bad ? "warn" : c.kind === "ok" ? "ok" : "warn" });
+    add(blockOfCite(blocks, { raw, nth }, plain(c.claim ?? "")), { key: `l:${c.key ?? raw}`, kind: "law", title: raw, detail: plain(c.article_text ?? c.reason ?? ""), state: c.kind === "wrong" ? "不合用" : c.kind === "case" ? "案号没法在本机核对" : c.kind === "outside" ? "法规库里没有，须人工核对" : c.decision === "supported" ? "律师定了合用" : c.decision === "unsupported" ? "律师标为不合用" : "条文已核对，合不合用待你定", tone: bad ? "warn" : c.kind === "ok" ? "ok" : "warn" });
   }
   for (const m of facts) {
     const key = blockOfMark(blocks, { raw: plain(m.raw), nth: m.nth });
@@ -442,4 +556,11 @@ export function holesOf(blocks: readonly Pick<DocBlock, "text" | "key">[]): { op
       }
     }
   return { open, decided, firstOpen };
+}
+
+/** 说这一段在哪：段首写着条号的说条号（“第 1.1 条”），没有的说第几段（V57 第四轮界面评审该改 6）。 */
+export function placeOf(b: { text: string; no: number | null }): string {
+  const m = /^\s*(?:第\s*([零〇一二两三四五六七八九十百\d]{1,6})\s*条|(\d{1,2}(?:\.\d{1,2}){1,3})(?![\d.]*\s*[%％元]))/.exec(b.text);
+  if (m) return m[1] ? `第${/^\d/.test(m[1]) ? ` ${m[1]} ` : m[1]}条` : `第 ${m[2]} 条`;
+  return b.no !== null ? `第 ${b.no} 段` : "";
 }

@@ -13,12 +13,13 @@
  * 律所管理：控制面下发本所允许的自有订阅库（用量视图 research.prodb；缺省允许）——不允许的数据源不能连接、已连接的不能查询。
  */
 import { createHash, randomBytes } from "node:crypto";
-import { request } from "node:http";
 import { DomainError } from "@zr-legal/domain";
 import { PRODB_SOURCE_IDS, PRODB_SOURCES, type ProdbQuery, type ProdbResult, type ProdbSource } from "@zr-legal/research-contract/prodb";
 import { errFields, slog } from "@zr-legal/safe-log";
 import type { KernelDb } from "../db.ts";
+import { gateCall } from "../egress/gate-call.ts";
 import type { GateProdbRequest, GateProdbResult } from "../egress/gate-host.ts";
+import { recordProdbCases } from "./external-cases.ts";
 import { startOAuthCallback, type OAuthCallbackHandle } from "./prodb-callback.ts";
 
 export interface ProdbTask {
@@ -397,7 +398,14 @@ export class ProdbService {
       }
       if (r.status === 200 && r.json?.result) {
         this.d.db.run(`UPDATE prodb_connections SET last_used_at = ?, calls = calls + 1, last_error = NULL WHERE source = ?`, [iso(this.now()), q.source]);
-        return r.json.result as ProdbResult;
+        const result = r.json.result as ProdbResult;
+        // 案例先登记再交给助手（D-490）：登记不成也照样给结果，只是引用时会被提示找不到出处
+        try {
+          recordProdbCases(this.d.db, task, q, result);
+        } catch (e) {
+          slog.event("KERNEL_EXTERNAL_CASES_FAILED", errFields(e));
+        }
+        return result;
       }
       const code = String(r.json?.error?.code ?? `prodb_http_${r.status}`).slice(0, 60);
       if (code === "prodb_auth_expired" && attempt === 0) {
@@ -421,50 +429,15 @@ export class ProdbService {
 
 /** 本机套接字上的闸门查询（POST /m/<事项>/prodb；响应 ≤ 2 MiB）。 */
 export function socketProdbPort(o: { socket: () => Promise<string>; token: (task: ProdbTask) => string; timeoutMs?: number }): ProdbDeps["query"] {
-  return async (task, body, toolCallId) => {
-    const socketPath = await o.socket();
-    const payload = Buffer.from(JSON.stringify(body));
-    return new Promise((resolve, reject) => {
-      const req = request(
-        {
-          socketPath,
-          path: `/m/${encodeURIComponent(task.mid)}/prodb`,
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "content-length": payload.byteLength,
-            authorization: `Bearer ${o.token(task)}`,
-            host: "gate.kwl",
-            ...(toolCallId && /^[A-Za-z0-9_:.-]{1,128}$/.test(toolCallId) ? { "x-kwl-tool-call": toolCallId } : {}),
-          },
-          timeout: o.timeoutMs ?? 90_000,
-        },
-        (res) => {
-          const chunks: Buffer[] = [];
-          let size = 0;
-          res.on("data", (c: Buffer) => {
-            size += c.byteLength;
-            if (size > 2 * 1024 * 1024) {
-              req.destroy(new Error("prodb_response_too_large"));
-              return;
-            }
-            chunks.push(c);
-          });
-          res.on("end", () => {
-            let json: any = {};
-            try {
-              json = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-            } catch {
-              json = {};
-            }
-            resolve({ status: res.statusCode ?? 0, json });
-          });
-          res.on("error", reject);
-        },
-      );
-      req.on("timeout", () => req.destroy(new Error("gate_timeout")));
-      req.on("error", reject);
-      req.end(payload);
+  return (task, body, toolCallId) =>
+    gateCall({
+      socket: o.socket,
+      name: "prodb",
+      path: `/m/${encodeURIComponent(task.mid)}/prodb`,
+      token: o.token(task),
+      body,
+      timeoutMs: o.timeoutMs ?? 90_000,
+      maxMiB: 2,
+      headers: toolCallId && /^[A-Za-z0-9_:.-]{1,128}$/.test(toolCallId) ? { "x-kwl-tool-call": toolCallId } : {},
     });
-  };
 }

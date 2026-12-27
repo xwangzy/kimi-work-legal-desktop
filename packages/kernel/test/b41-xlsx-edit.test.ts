@@ -166,10 +166,10 @@ test("定位不到的逐条退回、其余照改；全部定位不到不登记�
     const otherMatter = await c.raw("xlsx.edit_cells", { artifact_version_id: t1.artifact_version_id, edits: [{ sheet: "要件矩阵", row: 1, column: "要件", value: "x" }] });
     assert.equal(otherMatter.result?.isError, true);
     assert.match(JSON.stringify(otherMatter), /not_found/, "别的事项的成果按不存在处理（端点不透露是否存在）");
-    const empty = await a.raw("xlsx.edit_cells", { artifact_version_id: t1.artifact_version_id });
+    const empty = await a.raw("xlsx.edit_cells", { artifact_version_id: r.artifact_version_id });
     assert.equal(empty.result?.isError, true, "四类操作至少给一类");
     // 第 61 批真实复测 m25-r2：传了空数组（replace: []）的，报错写明是空数组并给出每类的写法，不再只说“至少给一类”
-    const emptyArr = await a.raw("xlsx.edit_cells", { artifact_version_id: t1.artifact_version_id, replace: [] });
+    const emptyArr = await a.raw("xlsx.edit_cells", { artifact_version_id: r.artifact_version_id, replace: [] });
     assert.equal(emptyArr.result?.isError, true);
     const emptyText = JSON.stringify(emptyArr.result);
     assert.match(emptyText, /replace 是空数组/);
@@ -217,8 +217,7 @@ test("facts.list 的事实序号（no / ref）稳定：新增、驳回事实后�
   }
 });
 
-test("表格最多 12 张工作表（V16 第 41 批：“管辖与时效核查”要 6 张，上限 5 张时助手改用脚本自己拼 xlsx）：12 张照常生成、改第 12 张、预览全部显示；13 张退回", { timeout: 120_000 }, async () => {
-  const { renderXlsxHtml } = await import("@zr-legal/docx-engine");
+test("表格最多 12 张工作表（V16 第 41 批：“管辖与时效核查”要 6 张，上限 5 张时助手改用脚本自己拼 xlsx）：12 张照常生成、改第 12 张；13 张退回", { timeout: 120_000 }, async () => {
   const { matter } = await tk.inv("matters.create", { title: "管辖与时效核查", stance: "原告", consent_status: "agreed" });
   const a = await agentFor(matter.matter_id, "sheets12");
   try {
@@ -231,10 +230,6 @@ test("表格最多 12 张工作表（V16 第 41 批：“管辖与时效核查�
     const back = sheetsOf(e.artifact_version_id);
     assert.equal(back.length, 12);
     assert.ok(JSON.stringify(back[11]).includes("改过的第12张"), JSON.stringify(back[11]));
-    const row = tk.kernel.db.get<{ storage_uri: string }>(`SELECT storage_uri FROM artifact_versions WHERE artifact_version_id = ?`, [e.artifact_version_id])!;
-    const prev = renderXlsxHtml(tk.kernel.blobs.read(row.storage_uri));
-    assert.equal(prev.sheets, 12);
-    assert.match(prev.html, /改过的第12张/);
     const over = await a.raw("xlsx.render_table", { title: "过多", sheets: [...sheets, { name: "第13表", columns: ["序号"], rows: [[1]] }] });
     assert.match(JSON.stringify(over), /1–12/);
   } finally {

@@ -1,0 +1,12 @@
+/* Chat 空白页（V56，对照 Kimi 首页）：字标 → 输入框 → 办公胶囊 → 示例问题。 */
+.chat-blank .home-wordmark { margin-bottom: 0; }
+.chat-starters { display: flex; flex-direction: column; align-items: center; gap: var(--sp-4); margin-top: var(--sp-4); }
+.chat-modes { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-2); }
+.chat-mode { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px; border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-full); background: var(--bg-surface); color: var(--text-primary); font-size: var(--fs-body); }
+.chat-mode span { display: inline-flex; color: var(--text-label); }
+.chat-mode svg { width: 15px; height: 15px; }
+.chat-mode:hover { border-color: var(--border-hover); background: var(--bg-hover-soft); }
+.chat-tries { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-2); font-size: var(--fs-caption); color: var(--text-secondary); }
+.chat-try { height: 30px; padding: 0 12px; border: 0; border-radius: var(--r-full); background: var(--bg-subtle); color: var(--text-label); font-size: var(--fs-caption); }
+.chat-try:hover { background: var(--bg-hover); color: var(--text-primary); }
+.chat-mode:focus-visible, .chat-try:focus-visible { outline: 2px solid transparent; box-shadow: var(--ring); }

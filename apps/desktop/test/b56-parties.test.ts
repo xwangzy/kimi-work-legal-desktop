@@ -166,7 +166,7 @@ test("勾选口径与案情说明一致：勾了别的材料时一并勾上；�
 test("needsParties：清单与卡片一致，都是存在的卡；起诉状、仲裁申请书不再有“当事人信息”文字栏，任务说明里也没有", () => {
   const marked = SCENARIOS.filter((c) => c.needsParties).map((c) => c.id).sort();
   assert.deepEqual(marked, [...NEEDS_PARTIES_CARDS].sort());
-  assert.equal(marked.length, 14);
+  assert.equal(marked.length, 15);
   for (const c of SCENARIOS) {
     assert.equal(c.fields.some((f) => f.key === "party_info"), false, c.id);
     assert.equal(c.goal.includes("{party_info}") || c.goal.includes("当事人信息："), false, c.id);
@@ -178,7 +178,7 @@ test("needsParties：清单与卡片一致，都是存在的卡；起诉状、�
 test("界面接线：开始面板显示已填 / 未填并按同一口径带入；概览有入口；内核按同一前缀认材料", () => {
   const src = (p: string) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), "utf8");
   const start = src("../src/components/ScenarioStart.tsx");
-  assert.ok(start.includes("withPartiesDoc(v.documentIds") && start.includes("还没填：起草首部会写【待填】。"));
+  assert.ok(start.includes("withPartiesDoc(v.documentIds") && start.includes("还没填：首部按材料里的记载写"));
   // 第 66 批：开始面板两栏，段标题前加序号（ss-n），段落仍是独立的“当事人”段；第 67 批：单栏、段标题不再带序号（段序随业务形态）
   // 第 64 批：开始面板里“当事人”单独成段（段标题与其他段一致），对话框按卡给称谓建议
   assert.ok(start.includes('<section className="ss-sec ss-step ss-parties" aria-label="当事人">') && start.includes('<div className="ss-h">当事人</div>') && start.includes("cardId={card.id}"));
@@ -187,7 +187,7 @@ test("界面接线：开始面板显示已填 / 未填并按同一口径带入�
   assert.ok(pi.includes("importMaterialText(matter.matter_id, PARTIES_FILENAME, text, prev)"), "新版本取代上一版");
   assert.ok(pi.includes("for (const a of namedAgents(p)) if (!people.has(a.name.trim())) people.set(a.name.trim(), label);"), "代理人姓名也登记进当事人词典");
   assert.ok(pi.includes('aria-label="称谓"') && pi.includes("pi-add") && pi.includes("pi-group"), "评测驱动（eval/driver.js）认的称谓框、再加一方与每方一组");
-  assert.ok(src("../../../packages/kernel/src/executor/executor.ts").includes(`PARTIES_MATERIAL_PREFIX = "${PARTIES_PREFIX}"`));
+  assert.ok(src("../../../packages/kernel/src/executor/prompt-text.ts").includes(`PARTIES_MATERIAL_PREFIX = "${PARTIES_PREFIX}"`));
 });
 
 

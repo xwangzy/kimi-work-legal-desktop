@@ -7,10 +7,16 @@
  * - 占位案号（“（20××）……号”“XX号”“某中院”）报回：案号不知道的按工作准则写“【待填】”。
  * - 紧跟案号、以“认为 / 指出 / 裁判要旨 / 载明”引出的引号内文字，须能在材料里逐字找到（标点与空白不计），对不上的报回。
  *
+ * V56（D-490）：专业数据库（平台库、本所订阅库）真实取回并登记在本事项的案号也算有出处（external-cases.ts），但与材料分开——
+ * 只有检索要旨，没有判决原文：能写案号与概括，加引号的一律报回。别的事项查到的、没登记过的照旧算“找不到”。
+ *
  * 只读、纯函数为主；materialCaseIndex 读本事项材料的最新解析文字。签发门禁的语义不变（D-98：案号仍须律师勾选“已逐个核对”），
  * 这里只让律师知道每个案号该对照哪份文书、哪些在材料里根本没有。
  */
+import { SOURCE_LABELS, type ResearchSource } from "@zr-legal/research-contract";
 import type { KernelDb } from "../db.ts";
+import { externalLawLookup, type ExternalLawLookup } from "./external-laws.ts";
+import { LAWYER_WORDS } from "./run-answers.ts";
 
 /** 法院案号：（2026）苏0505民初4417号、(2015)民二终字第123号；年份 19xx～20xx。 */
 // 第 65 批（V39，外部评估 R1）：年份写在六角括号“〔2024〕沪01民终…号”的案号原先整条不被提取、不溯源（文号“法释〔2020〕17号”无类型代字，仍不算）
@@ -35,6 +41,14 @@ export interface CaseIndex {
   byKey: Map<string, string>;
   /** 各份材料的归一化全文（引文比对用）。 */
   texts: { filename: string; norm: string }[];
+  /** 只在外部检索记录里见到的案号 → 出处（库名与查询日）；材料里也有的以材料为准。 */
+  external?: Map<string, string>;
+  /** 本事项从专业数据库取回过的法条（V57 D-692）；一条都没有时不带。 */
+  laws?: ExternalLawLookup;
+  /** 拿去公开案例库核过、没有查到的案号 → 库名与查询日（D-693） */
+  missing?: ReadonlyMap<string, string>;
+  /** 只含外部查过的结果（核对的是材料自己的引用） */
+  lookupOnly?: boolean;
 }
 
 function toHalfWidth(s: string): string {
@@ -91,7 +105,7 @@ export function normalizeQuoteText(s: string): string {
 }
 
 /** 由材料文字（和任务说明、律师作答）建索引。纯函数。 */
-export function buildCaseIndex(materials: readonly { filename: string; text: string }[], extra: readonly string[] = []): CaseIndex {
+export function buildCaseIndex(materials: readonly { filename: string; text: string }[], extra: readonly string[] = [], external: ReadonlyMap<string, string> = new Map()): CaseIndex {
   const byKey = new Map<string, string>();
   const texts: CaseIndex["texts"] = [];
   for (const m of materials) {
@@ -99,27 +113,38 @@ export function buildCaseIndex(materials: readonly { filename: string; text: str
     texts.push({ filename: m.filename, norm: normalizeQuoteText(m.text) });
   }
   for (const t of extra) for (const r of caseRefsIn(t)) if (!byKey.has(r.key)) byKey.set(r.key, "任务说明或你的回答");
-  return { byKey, texts };
+  const ext = new Map([...external].filter(([k]) => !byKey.has(k)));
+  return { byKey, texts, ...(ext.size > 0 ? { external: ext } : {}) };
 }
 
 export interface CaseProvenanceItem extends CaseRef {
   /** 在哪份材料里找到；null = 本事项材料、任务说明与作答里都没有。 */
   source: string | null;
+  /** 只在外部检索记录里有（没有判决原文）。 */
+  external?: boolean;
 }
 
 /** 一个案号（任意写法）在索引里的出处；null = 找不到。 */
 export function caseSource(raw: string, index: CaseIndex): string | null {
-  return index.byKey.get(caseKey(raw)) ?? null;
+  const k = caseKey(raw);
+  return index.byKey.get(k) ?? index.external?.get(k) ?? null;
+}
+
+/** 这个案号只有外部检索记录、没有判决原文。 */
+export function caseExternalOnly(raw: string, index: CaseIndex): boolean {
+  return index.external?.has(caseKey(raw)) ?? false;
 }
 
 export function caseProvenance(text: string, index: CaseIndex): CaseProvenanceItem[] {
-  return caseRefsIn(text).map((r) => ({ ...r, source: index.byKey.get(r.key) ?? null }));
+  return caseRefsIn(text).map((r) => ({ ...r, source: index.byKey.get(r.key) ?? index.external?.get(r.key) ?? null, ...(index.external?.has(r.key) ? { external: true } : {}) }));
 }
 
 export interface CaseQuoteIssue {
   caseNo: string;
   quote: string;
   offset: number;
+  /** 这件案子只有检索要旨，没有判决原文可对。 */
+  external?: boolean;
 }
 
 /**
@@ -128,14 +153,21 @@ export interface CaseQuoteIssue {
  */
 export function caseQuoteIssues(text: string, index: CaseIndex): CaseQuoteIssue[] {
   const out: CaseQuoteIssue[] = [];
-  if (index.texts.length === 0) return out;
+  if (index.texts.length === 0 && !index.external) return out;
   for (const r of caseRefsIn(text)) {
-    if (!index.byKey.has(r.key)) continue;
+    const external = index.external?.has(r.key) ?? false;
+    if (!external && (!index.byKey.has(r.key) || index.texts.length === 0)) continue;
     const after = text.slice(r.offset + r.raw.length, r.offset + r.raw.length + 80);
     const q = /[“「"]([^”」"]{12,600})[”」"]/.exec(after);
     if (!q || q.index === undefined) continue;
     const lead = after.slice(0, q.index);
-    if (!QUOTE_CUE_RE.test(lead) || /[。；]/.test(lead)) continue;
+    if (/[。；]/.test(lead)) continue;
+    // 没有判决原文：不管引得对不对都不能加引号；引的是法条（前面写着法规名或条号）的不算
+    if (external) {
+      if (!/《[^》]+》|第[^，,]{1,12}条/.test(lead)) out.push({ caseNo: r.raw, quote: q[1]!.slice(0, 60), offset: r.offset + r.raw.length + q.index, external: true });
+      continue;
+    }
+    if (!QUOTE_CUE_RE.test(lead)) continue;
       if (!quoteInMaterials(q[1]!, index)) out.push({ caseNo: r.raw, quote: q[1]!.slice(0, 60), offset: r.offset + r.raw.length + q.index });
   }
   return out;
@@ -167,7 +199,7 @@ export function quoteInMaterials(quote: string, index: CaseIndex): boolean {
 
 /** 归到法院、仲裁庭或裁判文书名下的引文（“本院认为：‘……’”“一审判决认定‘……’”）须能在本事项材料里逐字找到。 */
 export function courtQuoteIssues(text: string, index: CaseIndex): QuoteIssue[] {
-  if (index.texts.length === 0) return [];
+  if (index.texts.length === 0 && !index.external) return [];
   const out: QuoteIssue[] = [];
   COURT_CUE_RE.lastIndex = 0;
   for (const m of text.matchAll(COURT_CUE_RE)) {
@@ -227,6 +259,7 @@ export const QUOTE_COLUMN_FIX = "这一格放在“原文摘录”类列里，�
 
 /**
  * 本事项材料的案号索引：每份未隔离材料的最新解析文字；再加上本任务（及其追问链）的任务说明与律师作答。
+ * 外加本事项登记过的外部检索案例（只认真实取回的，见 external-cases.ts）。
  * 读不到任何材料时返回空索引（调用方据 texts.length 判断是否核对）。
  */
 export function materialCaseIndex(db: KernelDb, matterId: string, runId?: string | null): CaseIndex {
@@ -253,7 +286,7 @@ export function materialCaseIndex(db: KernelDb, matterId: string, runId?: string
       // 任务快照读不出不影响材料比对
     }
     for (const r of db.all<{ payload: string }>(
-      `SELECT payload FROM run_events WHERE run_id = ? AND type IN ('agent.question_answered','agent.approval_decided')`,
+      `SELECT payload FROM run_events WHERE run_id = ? AND type IN (${LAWYER_WORDS})`,
       [runId],
     )) {
       try {
@@ -264,11 +297,63 @@ export function materialCaseIndex(db: KernelDb, matterId: string, runId?: string
       }
     }
   }
-  return buildCaseIndex(materials, extra);
+  return withLookups(db, matterId, buildCaseIndex(materials, extra, externalCaseSources(db, matterId)));
+}
+
+/** 只含外部查过的结果、不含本事项材料：核对某一份材料自己的引用时用——案号在它自己里面出现，不能当成出处。 */
+export function lookupIndex(db: KernelDb, matterId: string): CaseIndex {
+  return { ...withLookups(db, matterId, buildCaseIndex([], [], externalCaseSources(db, matterId))), lookupOnly: true };
+}
+
+function withLookups(db: KernelDb, matterId: string, base: CaseIndex): CaseIndex {
+  const missing = missingCases(db, matterId);
+  const index = missing.size > 0 ? { ...base, missing } : base;
+  return db.get(`SELECT 1 AS x FROM external_laws WHERE matter_id = ? LIMIT 1`, [matterId]) ? { ...index, laws: externalLawLookup(db, matterId) } : index;
+}
+
+/** 专业数据库按案号核过、几个案例库都没有的。 */
+function missingCases(db: KernelDb, matterId: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const j of db.all<{ result: string | null; finished_at: string | null }>(`SELECT result, finished_at FROM research_jobs WHERE matter_id = ? AND status = 'done' AND request LIKE '%"case_numbers":[%' ORDER BY created_at`, [matterId])) {
+    let recs: { source: string; status: string; params: Record<string, unknown>; retrieved_at: string }[] = [];
+    try {
+      recs = JSON.parse(j.result ?? "null")?.records ?? [];
+    } catch {
+      continue;
+    }
+    const mine = recs.filter((r) => typeof r.params?.案号 === "string");
+    for (const no of new Set(mine.map((r) => String(r.params.案号)))) {
+      const same = mine.filter((r) => r.params.案号 === no);
+      const key = caseKey(no);
+      if (same.every((r) => r.status === "empty")) out.set(key, `${SOURCE_NAME(same[0]!.source)}，${bjDay(same[0]!.retrieved_at || j.finished_at || "")} 查询`);
+      else out.delete(key);
+    }
+  }
+  return out;
+}
+
+/** 查询日，按北京时间 */
+const bjDay = (at: string): string => {
+  const t = Date.parse(at);
+  return Number.isFinite(t) ? new Date(t + 8 * 3600_000).toISOString().slice(0, 10) : at.slice(0, 10);
+};
+/** 这个案号拿去公开案例库核过、没有查到：库名与查询日；没核过为 null。 */
+export const caseMissing = (raw: string, index: CaseIndex): string | null => index.missing?.get(caseKey(raw)) ?? null;
+
+const SOURCE_NAME = (s: string): string => SOURCE_LABELS[s as ResearchSource] ?? s;
+
+/** 本事项登记过的外部检索案例 → 归一化案号与出处（同一案号取最近一次查询，查询日按北京日期）。 */
+export function externalCaseSources(db: KernelDb, matterId: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const r of db.all<{ case_key: string; source: string; queried_at: string }>(`SELECT case_key, source, queried_at FROM external_cases WHERE matter_id = ? ORDER BY queried_at`, [matterId])) {
+    out.set(r.case_key, `外部检索记录（${SOURCE_NAME(r.source)}，${bjDay(r.queried_at)} 查询）`);
+  }
+  return out;
 }
 
 /** 交付前检查与签发页共用的说法。 */
 export const CASE_NOT_IN_MATERIALS_FIX =
-  "本事项材料里找不到这个案号，系统无法核实它是否存在（凭记忆写出的案号最容易出错或根本不存在）：只引用律师提供的裁判文书里的案号；确有其案而律师没有提供的，删去案号，把要找的案例写进最终答复的“待检索”事项，请律师补充判决后再引用";
+  "本事项材料和外部检索记录里都找不到这个案号，系统无法核实它是否存在（凭记忆写出的案号最容易出错或根本不存在）：只引用律师提供的裁判文书、或本事项专业数据库检索真实取回的案号；确有其案而律师没有提供的，删去案号，把要找的案例写进最终答复的“待检索”事项，请律师补充判决后再引用";
 export const CASE_PLACEHOLDER_FIX = "案号用了占位写法：不知道的案号按工作准则写“【待填】”，不要写“20××”“XX号”“某中院”这类看起来像案号的占位";
 export const CASE_QUOTE_FIX = "引号里的话归在这个判决名下，但在本事项材料里逐字找不到（标点与空白已不计）：照判决原文改正，或去掉引号改为概括并写明出处段落";
+export const CASE_EXTERNAL_QUOTE_FIX = "这个案例只有外部检索取回的要旨，没有判决原文，不能加引号当作判决原话：去掉引号改为概括，写明来源库与查询日；要逐字引用的，请律师下载判决原文放进材料后再引";

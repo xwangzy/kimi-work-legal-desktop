@@ -24,7 +24,12 @@ class ScriptedGate implements ResearchGatePort {
   calls: { op: string; task: ResearchTask; background: boolean }[] = [];
   poll: { status: number; json: any } = { status: 200, json: { status: "running" } };
   startReply: { status: number; json: any } = { status: 202, json: { job_id: RJ, status: "running", sources: ["tianyancha"] } };
-  async call(task: ResearchTask, body: { op: "start" | "poll" | "ack" }, o?: { background?: boolean }) {
+  keys: (string | undefined)[] = [];
+  /** 发起时断线：请求也许已经到了云端 */
+  cut: Error | null = null;
+  async call(task: ResearchTask, body: { op: "start" | "poll" | "ack"; key?: string }, o?: { background?: boolean }) {
+    if (body.op === "start") this.keys.push(body.key);
+    if (body.op === "start" && this.cut) throw this.cut;
     this.calls.push({ op: body.op, task, background: !!o?.background });
     if (body.op === "start") return this.startReply;
     if (body.op === "poll") return this.poll;
@@ -126,4 +131,70 @@ test("云端丢了任务（404）→ 记失败并请重新发起；取消 → �
   const c = await jobs.cancel("mat_x", k.job_id, TASK);
   assert.equal(c!.status, "cancelled");
   assert.deepEqual(changes, ["failed", "cancelled"]);
+});
+
+test("V56 D-495：等待时带上云端给的步骤和次数，文字本机重写；做完就没有了", async () => {
+  const { gate, jobs } = setup();
+  const j = await jobs.start(TASK, REQ);
+  await idle();
+  assert.equal(jobs.get("mat_x", j.job_id)!.progress, null, "云端没给就是空");
+  gate.poll = { status: 200, json: { status: "running", progress: { step: "company", text: "甲科技有限公司", counts: { company: 2 }, updated_at: "2026-12-18T02:00:00Z" } } };
+  await jobs.pollOne(j.job_id);
+  assert.equal(jobs.list("mat_x")[0]!.progress!.text, "正在查天眼查（天眼查 2 次）");
+  gate.poll = { status: 200, json: { status: "failed", error: { code: "x", message: "y" } } };
+  await jobs.pollOne(j.job_id);
+  assert.equal(jobs.get("mat_x", j.job_id)!.progress, null);
+});
+
+const other = (n: number) => `rj_${String(n).repeat(32)}`;
+
+test("发起后没收到答复：不说“没有发出”，写明不确定；同样的检索再发起用同一个编号，云端接得上；接上之后再发起是新的一次", async () => {
+  const { db, gate, jobs } = setup();
+  gate.cut = new Error("gate_timeout");
+  await assert.rejects(jobs.start(TASK, REQ), /不确定这次检索开始了没有.*不重复计费/);
+  assert.equal(jobs.list("mat_x")[0]!.error!.code, "research_start_unknown");
+  gate.cut = null;
+  gate.startReply = { status: 502, json: { error: { code: "research_upstream_unreachable", message: "专业数据库检索服务不可达" } } };
+  await assert.rejects(jobs.start(TASK, REQ), /不确定/);
+  gate.startReply = { status: 202, json: { job_id: RJ, status: "running", sources: ["tianyancha"] } };
+  await jobs.start(TASK, REQ);
+  assert.deepEqual(jobs.list("mat_x").map((x) => x.error?.code ?? x.status).sort(), ["research_start_resumed", "research_start_unknown", "running"].sort());
+  db.run(`UPDATE research_jobs SET error_code = 'x' WHERE error_code = 'research_start_unknown'`, []);
+  gate.startReply = { status: 202, json: { job_id: other(1), status: "running", sources: ["tianyancha"] } };
+  await jobs.start(TASK, REQ);
+  assert.match(gate.keys[0]!, /^lrj_[0-9a-f]{32}$/);
+  assert.deepEqual([gate.keys[1], gate.keys[2]], [gate.keys[0], gate.keys[0]]);
+  assert.notEqual(gate.keys[3], gate.keys[0]);
+  // 闸门没起来：确定没发出，照旧这样说
+  gate.cut = Object.assign(new Error("connect"), { code: "ECONNREFUSED" });
+  db.run(`UPDATE research_jobs SET status = 'done'`, []);
+  await assert.rejects(jobs.start(TASK, { ...REQ, checks: ["abnormal"] }), /没有发出/);
+});
+
+test("发起到一半程序关了：重开后不一直显示排队、不占名额；排队的也能取消", async () => {
+  const { db, jobs, changes } = setup();
+  const add = (id: string, min: number): void => void db.run(`INSERT INTO research_jobs (job_id, tenant_id, matter_id, user_id, request, summary, status, created_at) VALUES (?, 'ten_x', 'mat_x', 'usr_x', ?, 's', 'queued', ?)`, [id, JSON.stringify(REQ), new Date(Date.now() - min * 60_000).toISOString()]);
+  add("lrj_1", 10);
+  add("lrj_2", 1);
+  await jobs.tick();
+  assert.deepEqual(["lrj_1", "lrj_2"].map((id) => jobs.get("mat_x", id)!.status), ["failed", "queued"]);
+  assert.equal((await jobs.cancel("mat_x", "lrj_2", TASK))!.status, "cancelled");
+  assert.deepEqual(changes, ["failed", "cancelled"]);
+});
+
+test("结果大到取不回来：当场记失败，不再一轮一轮重取；半小时前还挂着的不占名额", async () => {
+  const { db, gate, jobs } = setup();
+  const j = await jobs.start(TASK, REQ);
+  await idle();
+  gate.poll = { status: 502, json: { error: { code: "research_response_too_large" } } };
+  await jobs.pollOne(j.job_id);
+  assert.deepEqual([jobs.get("mat_x", j.job_id)!.status, jobs.get("mat_x", j.job_id)!.error!.code], ["failed", "research_response_too_large"]);
+  assert.equal(gate.calls.at(-1)!.op, "ack", "通知云端删掉");
+  gate.poll = { status: 502, json: {} };
+  const next = (n: number) => ((gate.startReply = { status: 202, json: { job_id: other(n), status: "running", sources: ["tianyancha"] } }), jobs.start(TASK, REQ));
+  await next(1);
+  await next(2);
+  await assert.rejects(jobs.start(TASK, REQ), /已有 2 个/);
+  db.run(`UPDATE research_jobs SET created_at = ? WHERE status = 'running'`, [new Date(Date.now() - 31 * 60_000).toISOString()]);
+  await next(3);
 });

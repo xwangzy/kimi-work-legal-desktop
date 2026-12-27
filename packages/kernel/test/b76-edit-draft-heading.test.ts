@@ -38,8 +38,8 @@ test("锚点在标题里、新文字是一大段：退回 heading_overflow，不
 
   const title = await call("docx.edit_draft", { artifact_version_id: id, patches: [{ anchor: "第二期增资款支付条件", proposed_text: "第二期增资款支付条件与暂扣安排" }] });
   assert.equal(title.status, "applied", JSON.stringify(title));
-  const body = await call("docx.edit_draft", { artifact_version_id: id, patches: [{ anchor: "首选修改：第二期增资款于变更登记完成之日起10个工作日内支付。", proposed_text: LONG.replace(/^复核后首选修改（[^）]*）：/, "首选修改：") }] });
+  const body = await call("docx.edit_draft", { artifact_version_id: title.artifact_version_id, patches: [{ anchor: "首选修改：第二期增资款于变更登记完成之日起10个工作日内支付。", proposed_text: LONG.replace(/^复核后首选修改（[^）]*）：/, "首选修改：") }] });
   assert.equal(body.status, "applied", JSON.stringify(body));
-  const ins = await call("docx.edit_draft", { artifact_version_id: id, patches: [{ anchor: "问题2 第二期增资款支付条件", insert_after: true, proposed_text: "补充说明：对方回稿删去了暂扣安排。" }] });
+  const ins = await call("docx.edit_draft", { artifact_version_id: body.artifact_version_id, patches: [{ anchor: "问题2 第二期增资款支付条件", insert_after: true, proposed_text: "补充说明：对方回稿删去了暂扣安排。" }] });
   assert.equal(ins.status, "applied", JSON.stringify(ins));
 });

@@ -1,7 +1,7 @@
 /**
  * 左侧栏（第 47 批对照 Kimi Work 桌面端重做信息架构）：
- * 顶部品牌 + 搜索 + 收起 → Work / Chat 切换 → Work：新建任务（⌘K）、成果、期限提醒、方法库，下面“事项”“任务”两个可折叠分组
- * （对应 Kimi 的“项目”“任务”）；Chat：新建问答与问答记录（问答页不再自带左侧列表）→ 底部用户卡（头像、姓名、套餐标识），点开是用户菜单
+ * 顶部品牌 + 搜索 + 收起 → Work / Chat 切换 → Work：新建任务（⌘N）、成果、期限、方法，下面是“事项”，每个事项点开看它的任务
+ * （对应 Kimi 的“项目”；V56 起任务不再另列一组——脱离事项的任务名分不清是哪件案子）；Chat：新建问答与问答记录（问答页不再自带左侧列表）→ 底部用户卡（头像、姓名、套餐标识），点开是用户菜单
  * （额度一行、套餐与用量、设置、上手指南、退出登录），与 Kimi 头像菜单同位。
  * 未开放的入口不占一级导航（远程控制、应用等不做）；状态用律师语言，只在异常时变色（UIUX P0-6）。
  * 第 72 批（V46，D-305 第 4 条）：用户卡姓名下一行是当前工作空间（“王律师的工作室 · 个人”“某某律师事务所 · 团队”）；
@@ -11,36 +11,36 @@
  * 同事之间同步到期前 7 天在用户卡状态行提醒管理员续期（D-309）。
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useNarrow } from "../lib/use-narrow.ts";
 import { createPortal } from "react-dom";
 import { modKeyLabel } from "../lib/platform.ts";
 import { LOGOUT_CONFIRM } from "../lib/account.ts";
 import { newTaskHref } from "../lib/nav-target.ts";
+import { toast } from "../lib/toast.ts";
 import { account, api, members, onKernelEvent, recovery, workspaces, type Matter, type OfficeJob, type OfficeMode, type QuotaStatus } from "../api.ts";
 import { firmRootOf, firmRootPromptDue, RECOVERY_CHANGED } from "../lib/firm-root.ts";
+import { libraryApi } from "../api-learned.ts";
+import { waitingForMe } from "../lib/learned-page.ts";
 import { nav, OPEN_GUIDE, requestNewMatter, SHELL_NOTICE_SLOT, type Route } from "../App.tsx";
 import { Icon } from "./Icons.tsx";
 import { BrandLockup, KimiMark } from "./Brand.tsx";
 import { notifyAccountChanged } from "./AccountPanel.tsx";
-import { onDataChanged } from "../lib/events.ts";
+import { KERNEL_BACK, onDataChanged } from "../lib/events.ts";
 import { sidebarFoot, userCardText } from "../lib/user-card.ts";
 import { KIND_LABEL, leftNoticeShort, leftNoticeText, parseLeftNotice, workspaceLabel, workspaceMenuMeta, workspaceRoleTag } from "../lib/workspace.ts";
 import { useSwitchFlow, useWorkspace, type WorkspaceState } from "./WorkspaceSwitch.tsx";
 import { openJoinTeam } from "./TeamSpace.tsx";
 import { planBadge, quotaMenuLine } from "../lib/quota-notice.ts";
-import { runName } from "../lib/labels.ts";
-import { NARROW_QUERY, OFFICE_VIEWER_QUERY, sidebarState } from "../lib/sidebar-state.ts";
+import { oneRowEach, taskName } from "../lib/tasks-page.ts";
+import { OFFICE_GETS, OFFICE_MODE_ORDER } from "../lib/office-modes.ts";
+import { OFFICE_VIEWER_QUERY, sidebarState } from "../lib/sidebar-state.ts";
+import { settingsGroups } from "../lib/settings-nav.ts";
 import { matterMark } from "../lib/team-matters.ts";
 import { MatterMarkBadge } from "./TeamMatter.tsx";
 import { currentProfileScope, scopedKey } from "../lib/profile-scope.ts";
 
 /** Chat 侧的通用办公入口（第 78 批 D-379；与 Kimi Chat 的 PPT、文档、表格、深度研究、设计对齐）。 */
-const OFFICE_NAV: { mode: OfficeMode; label: string; title: string; icon: () => ReactNode }[] = [
-  { mode: "ppt", label: "PPT", title: "做一份可编辑的 PPT（不挂事项）", icon: Icon.slides },
-  { mode: "doc", label: "文档", title: "写一份 Word 文档（不挂事项）", icon: Icon.file },
-  { mode: "sheet", label: "表格", title: "做一份 Excel 表格（不挂事项）", icon: Icon.table },
-  { mode: "research", label: "深度研究", title: "联网深度研究，出研究报告（不挂事项）", icon: Icon.compass },
-  { mode: "design", label: "设计", title: "做海报、配图等设计稿（不挂事项）", icon: Icon.image },
-];
+const OFFICE_NAV = OFFICE_MODE_ORDER.map((mode) => ({ mode, label: OFFICE_GETS[mode].label, title: `${OFFICE_GETS[mode].gets}（不挂事项）`, icon: Icon[OFFICE_GETS[mode].icon] }));
 /**
  * 第 72 批（C16）：被移出 / 退出团队后在另一个工作空间提示一次（登记在 docs/privacy/residency.json；键须是本文件里的字面量）。
  * 第 76 批：按档案分键（lib/workspace.ts rememberLeftNotice 写给切换到的那个档案）——没有档案标识时不读，免得把别的账号的提示显示出来。
@@ -54,12 +54,15 @@ interface Item {
   href: string;
 }
 
-// Work 模式一级入口（Kimi：看板 / 插件 / 任务中心 …）：成果（待复核）、期限提醒、方法库（法律方法与模板，对应 Kimi“插件”的位置）。
-// 事项、任务改为下面的分组（对应 Kimi 的“项目”“任务”）；问答移到顶部 Work / Chat 切换。
+// Work 模式一级入口（V56）：先是“要办的”（任务、期限、成果），再是“拿来用的”（技能、知识库），两段之间留一道空。
+// 事项是下面的分组（对应 Kimi 的“项目”）；问答在顶部 Work / Chat 切换。
 const WORK_NAV: Item[] = [
-  { key: "deliverables", label: "成果", icon: Icon.file, href: "/deliverables" },
+  { key: "tasks", label: "任务", icon: Icon.task, href: "/tasks" },
   { key: "reminders", label: "期限", icon: Icon.bell, href: "/reminders" },
-  { key: "methods", label: "方法", icon: Icon.plug, href: "/methods" },
+  { key: "deliverables", label: "成果", icon: Icon.file, href: "/deliverables" },
+  { key: "methods", label: "技能", icon: Icon.plug, href: "/methods" },
+  { key: "databases", label: "数据库", icon: Icon.database, href: "/databases" },
+  { key: "library", label: "知识库", icon: Icon.book, href: "/kb" },
 ];
 
 /** 侧栏收起（对齐 Kimi：头部右侧的收起按钮；收起后点品牌标识展开）记在本机偏好。 */
@@ -73,38 +76,18 @@ function savedCollapsed(): boolean {
     return false;
   }
 }
-function savedSections(): { matters: boolean; tasks: boolean } {
+function savedSections(): { matters: boolean } {
   try {
-    const v = JSON.parse(localStorage.getItem(SECTIONS_KEY) ?? "{}");
-    return { matters: v.matters !== false, tasks: v.tasks !== false };
+    return { matters: JSON.parse(localStorage.getItem(SECTIONS_KEY) ?? "{}").matters !== false };
   } catch {
-    return { matters: true, tasks: true };
+    return { matters: true };
   }
 }
-/** 窗口是否窄于 900px（侧栏自动收起）；随窗口缩放更新。 */
-function useNarrow(q: string = NARROW_QUERY): boolean {
-  const query = (): boolean => {
-    try {
-      return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(q).matches;
-    } catch {
-      return false;
-    }
-  };
-  const [narrow, setNarrow] = useState(query);
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia(q);
-    const on = () => setNarrow(mq.matches);
-    on();
-    mq.addEventListener?.("change", on);
-    return () => mq.removeEventListener?.("change", on);
-  }, [q]);
-  return narrow;
-}
+/** 每个事项下面最多列几件最近任务，其余进事项页看。 */
+const TASKS_PER_MATTER = 4;
+type RecentRun = { run_id: string; matter_id: string; matter_title: string; scenario: string; status: string; updated_at: string; goal: string; title?: string | null; thread?: string; about?: string };
 
-type RecentRun = { run_id: string; matter_id: string; matter_title: string; scenario: string; status: string; updated_at: string; goal: string; title?: string | null };
-
-export function Sidebar({ route }: { route: Route }) {
+export function Sidebar({ route, packageNoticeShown = false }: { route: Route; packageNoticeShown?: boolean }) {
   // 第 72 批：⌘ / Ctrl 写法读 preload 的平台（lib/platform.ts），渲染时取（不在模块加载时定死）
   const MOD = modKeyLabel();
   const [collapsed, setCollapsed] = useState(savedCollapsed);
@@ -118,7 +101,7 @@ export function Sidebar({ route }: { route: Route }) {
       return !c;
     });
   const [sections, setSections] = useState(savedSections);
-  const toggleSection = (k: "matters" | "tasks") =>
+  const toggleSection = (k: "matters") =>
     setSections((s) => {
       const next = { ...s, [k]: !s[k] };
       try {
@@ -139,10 +122,22 @@ export function Sidebar({ route }: { route: Route }) {
   const [officeJobs, setOfficeJobs] = useState<OfficeJob[] | null>(null);
   const [pending, setPending] = useState(0);
   const [unreadReminders, setUnreadReminders] = useState(0);
-  const [status, setStatus] = useState<{ gate: boolean | null; unresolved: number }>({ gate: null, unresolved: 0 });
+  const [status, setStatus] = useState<{ gate: boolean | null; unresolved: number; lost?: boolean }>({ gate: null, unresolved: 0 });
   // 执行域标注由能力账本推出（复核 S5-A10：W 不可用时如实写“未隔离：不运行代码”）
   const [execOk, setExecOk] = useState<boolean | null>(true);
   const [tick, setTick] = useState(0);
+  // 知识库里等我批准的条数（原来只在“知识库”分页上看得到）
+  const [toApprove, setToApprove] = useState(0);
+  useEffect(() => {
+    const load = (): void => void libraryApi.list().then((r) => setToApprove(r.libraries.reduce((n, l) => n + waitingForMe(l).length, 0))).catch(() => undefined);
+    load();
+    const off = onKernelEvent((m) => (m?.type === "sync.applied" ? load() : undefined));
+    window.addEventListener("kwl:library", load);
+    return () => {
+      off();
+      window.removeEventListener("kwl:library", load);
+    };
+  }, []);
   const [me, setMe] = useState<{ name: string | null; firm: string | null; admin: boolean; email: string | null; edition?: "trial" | "release" | "dev" | null } | null>(null);
   // 有入组申请等这台电脑批准（B-3 余项）：只问管理员电脑；内核 60 秒内复用上次结果
   const [joins, setJoins] = useState(0);
@@ -175,6 +170,7 @@ export function Sidebar({ route }: { route: Route }) {
   }, []);
   useEffect(() => onDataChanged(() => setTick((t) => t + 1)), []);
   // 任务状态变化（开始等待、结束）时刷新侧栏状态点；运行中另每 5 秒刷新一次
+  useEffect(() => onKernelEvent((m) => (m?.type === "library.source_stopped" ? toast(`你交给团队的 ${m.count} 条内容，来源事项现在不能往外带，已停用。同事同步之前发出去的收不回来`, { label: "查看", run: () => nav("/library") }) : undefined)), []);
   useEffect(() => onKernelEvent((m) => (m?.type === "run.updated" || m?.type === "run.settled" || m?.type === "reminder.due" ? setTick((t) => t + 1) : undefined)), []);
   const anyActive = matters.some((m) => (m.activity?.waiting ?? 0) + (m.activity?.running ?? 0) > 0);
   useEffect(() => {
@@ -205,7 +201,7 @@ export function Sidebar({ route }: { route: Route }) {
       })
       .catch(() => setListState((s) => ({ ...s, matters: "error" })));
     api
-      .recentRuns(8)
+      .recentRuns(60)
       .then((r) => {
         setRuns(r.runs);
         setWaitingRuns(new Set(r.waiting.map((w) => w.run_id)));
@@ -250,12 +246,18 @@ export function Sidebar({ route }: { route: Route }) {
             .catch(() => setJoins(0));
         else setJoins(0);
       })
-      .catch(() => setStatus({ gate: null, unresolved: 0 }));
+      .catch(() => setStatus((s) => ({ gate: null, unresolved: 0, lost: s.gate !== null || s.lost === true })));
     api
       .capabilities()
       .then((c) => setExecOk(c.execution_domain.available === false ? false : c.execution_domain.available === null ? null : true))
       .catch(() => {});
   }, [route.page, tick]);
+  // 断开后每 4 秒自己试一次，连上就整栏重读（V57 界面评审第二轮第 12 条：原来只在换页面时才读，恢复后还写“没连上”）
+  useEffect(() => {
+    if (!status.lost) return;
+    const t = setInterval(() => void api.kernelStatus().then(() => (setTick((n) => n + 1), window.dispatchEvent(new Event(KERNEL_BACK))), () => {}), 4000);
+    return () => clearInterval(t);
+  }, [status.lost]);
   // Chat 模式的问答记录（问答页发送、删除后经 notifyDataChanged 刷新）
   useEffect(() => {
     if (mode !== "chat") return;
@@ -271,9 +273,11 @@ export function Sidebar({ route }: { route: Route }) {
   }, [mode]);
   // 底部状态：正常时不占位（Kimi 用户卡只有头像、姓名、套餐）；出问题时变色并说明（技术细节在“设置 · 备份与安全”）
   const ws = useWorkspace();
-  const firmRootUnbacked = ws.ready && firmRootPromptDue(ws.kind, firmRootRaw);
+  // 顶部胶囊正在说缺恢复包时，导出一份两样都解决，底部不再重复（V56 产品评审 P3-4）
+  const firmRootUnbacked = ws.ready && firmRootPromptDue(ws.kind, firmRootRaw) && !packageNoticeShown;
   const foot = sidebarFoot({
     gate: status.gate,
+    lost: status.lost === true,
     unresolved: status.unresolved,
     execOk,
     pendingJoins: joins,
@@ -282,11 +286,18 @@ export function Sidebar({ route }: { route: Route }) {
     relayMember: !!relayRemind?.member,
     relayPending: relayRemind?.pending ?? null,
     firmRootUnbacked,
+    teamPage: ws.features.teamTab,
   });
   const { title: footTitle, note: footNote, tone: footTone } = foot;
   const card = userCardText(me, { title: footTitle, note: footNote });
   const activeMatter = route.page === "matter" || route.page === "run" ? route.matterId : null;
   const activeRun = route.page === "run" ? route.runId : null;
+  // V56：任务跟着事项走（原厂“项目”同款，点开看里面的任务）；正在看的事项自动展开，律师收起的照收起
+  const [openMatters, setOpenMatters] = useState<Record<string, boolean>>({});
+  const tasksOf = (id: string) => oneRowEach(runs.filter((r) => r.matter_id === id));
+  const threadOf = (r: RecentRun | undefined) => r?.thread ?? r?.run_id;
+  const activeThread = activeRun ? threadOf(runs.find((r) => r.run_id === activeRun)) ?? activeRun : null;
+  const isOpen = (id: string) => openMatters[id] ?? activeMatter === id;
   const activeChat = route.page === "chat" ? (route.conversationId ?? null) : null;
   const activeOffice = route.page === "office" ? (route.jobId ?? `new:${route.mode ?? ""}`) : null;
   // 收起状态只在这里算（第 49 批，lib/sidebar-state.ts 写明根因）：手动收起记偏好；执行态三栏页与窄窗口自动收起，
@@ -294,12 +305,24 @@ export function Sidebar({ route }: { route: Route }) {
   const narrow = useNarrow();
   // 第 79 批：通用办公任务页窄于 1180px 时同样自动收起（对话 + 查看栏两栏要宽度）
   const officeNarrow = useNarrow(OFFICE_VIEWER_QUERY);
-  const forced = route.page === "run" || (route.page === "office" && !!route.jobId && officeNarrow);
+  // V57：文书页同样收起，宽度留给正文
+  const forced = route.page === "run" || route.page === "doc" || (route.page === "office" && !!route.jobId && officeNarrow);
   const [peek, setPeek] = useState(false);
   useEffect(() => setPeek(false), [route.page, narrow, forced]);
   const { compact, auto } = sidebarState({ collapsedPref: collapsed, forced, narrow, peek });
   const toggle = () => (auto ? setPeek((p) => !p) : toggleCollapsed());
   const badge = planBadge(quota);
+  // 等签发的稿子和等确认的任务都列在“任务 › 等我处理”，数字就挂在那里
+  const toDecide = waitingTotal + pending;
+  const toDecideText = [waitingTotal > 0 ? `${waitingTotal} 个任务等你确认` : "", pending > 0 ? `${pending} 份等你签发` : ""].filter(Boolean).join("，");
+  // V56：进设置后侧栏换成设置目录；“返回”回到进设置前的那一页
+  const inSettings = route.page === "connections";
+  const back = useRef("/");
+  useEffect(() => {
+    if (!inSettings) back.current = window.location.hash.slice(1) || "/";
+  }, [inSettings, route]);
+  // 正在看的事项排不进前 8 时也列出来，否则侧栏里找不到自己在哪
+  const shownMatters = [...matters.slice(0, 8), ...matters.slice(8).filter((m) => m.matter_id === activeMatter)];
   return (
     <aside className={`sidebar${compact ? " compact" : ""}`} data-tour="sidebar">
       <div className="brand">
@@ -318,7 +341,7 @@ export function Sidebar({ route }: { route: Route }) {
         )}
         {!compact && (
           <>
-            <button className="sidebar-toggle" onClick={() => window.dispatchEvent(new Event("kwl:search"))} title={`搜索事项、任务、成果（${MOD} F）`} aria-label="搜索">
+            <button className="sidebar-toggle" onClick={() => window.dispatchEvent(new Event("kwl:search"))} title={`搜索事项、任务、成果、材料（${MOD} K）`} aria-label="搜索">
               {Icon.search()}
             </button>
             <button className="sidebar-toggle" onClick={toggle} title="收起侧栏" aria-label="收起侧栏" aria-expanded={true}>
@@ -329,10 +352,14 @@ export function Sidebar({ route }: { route: Route }) {
       </div>
       {/* 收起时搜索移到图标栏里（展开时在品牌行右侧），两种状态都能直接搜 */}
       {compact && (
-        <button className="nav-item nav-rail-only nav-rail-search" onClick={() => window.dispatchEvent(new Event("kwl:search"))} title={`搜索事项、任务、成果（${MOD} F）`} aria-label="搜索">
+        <button className="nav-item nav-rail-only nav-rail-search" onClick={() => window.dispatchEvent(new Event("kwl:search"))} title={`搜索事项、任务、成果、材料（${MOD} K）`} aria-label="搜索">
           <span className="nav-icon">{Icon.search()}</span>
         </button>
       )}
+      {inSettings ? (
+        <SettingsNav tab={route.tab} groups={settingsGroups(ws.features)} compact={compact} onBack={() => nav(back.current)} />
+      ) : (
+      <>
       {/* Work / Chat（Kimi Work 同款分段切换）：Work = 在事项里发起任务；Chat = 不读事项材料的法律问答 */}
       <div className="mode-switch" role="tablist" aria-label="工作模式">
         <button role="tab" aria-selected={mode === "work"} className={`mode-tab${mode === "work" ? " active" : ""}`} onClick={() => mode !== "work" && nav("/")} title="Work：在事项里发起任务">
@@ -347,21 +374,23 @@ export function Sidebar({ route }: { route: Route }) {
       {mode === "work" ? (
         <>
           <nav className="nav">
-            <button className={`nav-item nav-new${route.page === "home" ? " active" : ""}`} onClick={() => nav(newTaskHref("/", route))} title={`新建任务（${MOD} K）`}>
+            <button className={`nav-item nav-new${route.page === "home" ? " active" : ""}`} onClick={() => nav(newTaskHref("/", route))} title={`新建任务（${MOD} N）`}>
               <span className="nav-icon">{Icon.plus()}</span>
               <span className="nav-label">新建任务</span>
               <span className="nav-kbd" aria-hidden="true">
                 <kbd>{MOD}</kbd>
-                <kbd>K</kbd>
+                <kbd>N</kbd>
               </span>
             </button>
             {WORK_NAV.map((it) => {
-              const active = route.page === it.key || (it.key === "deliverables" && (route.page === "review" || route.page === "doc"));
+              // 知识条目、我的写法与要点都是知识库里的一页
+              const active = route.page === it.key || (it.key === "deliverables" && (route.page === "review" || route.page === "doc")) || (it.key === "library" && (route.page === "learned" || route.page === "kb"));
               return (
-                <button key={it.key} className={`nav-item${active ? " active" : ""}`} onClick={() => nav(it.href)} title={it.label} data-tour={`nav-${it.key}`}>
+                <button key={it.key} className={`nav-item${active ? " active" : ""}${it.key === "methods" ? " nav-gap" : ""}`} onClick={() => nav(it.href)} title={it.label} data-tour={`nav-${it.key}`}>
                   <span className="nav-icon">{it.icon()}</span>
                   <span className="nav-label">{it.label}</span>
-                  {it.key === "deliverables" && pending > 0 && <span className="badge" aria-label={`${pending} 份等签发`}>{pending}</span>}
+                  {it.key === "tasks" && toDecide > 0 && <span className="badge" aria-label={toDecideText}>{toDecide}</span>}
+                  {it.key === "library" && toApprove > 0 && <span className="badge" aria-label={`${toApprove} 条等你批准`}>{toApprove}</span>}
                   {it.key === "reminders" && unreadReminders > 0 && <span className="badge" aria-label={`${unreadReminders} 条未读提醒`}>{unreadReminders}</span>}
                 </button>
               );
@@ -393,29 +422,56 @@ export function Sidebar({ route }: { route: Route }) {
                     还没有事项，新建一个
                   </button>
                 )}
-                {matters.slice(0, 8).map((m) => (
-                  <button
-                    key={m.matter_id}
-                    className={`sidebar-link sidebar-link-row${activeMatter === m.matter_id ? " active" : ""}`}
-                    onClick={() => nav(m.activity?.waiting_run_id ? `/run/${m.activity.waiting_run_id}/${m.matter_id}` : `/matter/${m.matter_id}`)}
-                    title={m.activity?.waiting ? `${m.title}（有任务等你确认）` : m.activity?.running ? `${m.title}（有任务进行中）` : m.title}
-                  >
-                    {/* 状态点：视觉圆点 + 读屏文字（复核 B4-B18：无角色的 span 上的 aria-label 多数读屏不朗读） */}
-                    {m.activity?.waiting ? (
-                      <>
-                        <span className="act-dot act-wait" aria-hidden="true" />
-                        <span className="sr-only">等你确认：</span>
-                      </>
-                    ) : m.activity?.running ? (
-                      <>
-                        <span className="act-dot act-run" aria-hidden="true" />
-                        <span className="sr-only">进行中：</span>
-                      </>
-                    ) : null}
-                    <span className="sidebar-link-text">{m.title}</span>
-                    <MatterMarkBadge mark={matterMark(m, ws.kind)} />
-                  </button>
-                ))}
+                {shownMatters.map((m) => {
+                  const tasks = tasksOf(m.matter_id);
+                  const open = tasks.length > 0 && isOpen(m.matter_id);
+                  return (
+                    <div key={m.matter_id} className="side-matter">
+                      <div className={`side-matter-row${activeMatter === m.matter_id && !activeRun ? " active" : ""}`}>
+                        <button
+                          className={`side-matter-caret${open ? " open" : ""}`}
+                          onClick={() => setOpenMatters((o) => ({ ...o, [m.matter_id]: !open }))}
+                          disabled={tasks.length === 0}
+                          aria-expanded={open}
+                          aria-label={`${open ? "收起" : "展开"}「${m.title}」的任务`}
+                          title={tasks.length === 0 ? "还没有任务" : open ? "收起任务" : "展开任务"}
+                        >
+                          <span className="side-matter-ico">{Icon.folder()}</span>
+                          <span className="side-matter-chev">{Icon.down()}</span>
+                        </button>
+                        <button
+                          className="sidebar-link sidebar-link-row"
+                          onClick={() => nav(m.activity?.waiting_run_id ? `/run/${m.activity.waiting_run_id}/${m.matter_id}` : `/matter/${m.matter_id}`)}
+                          title={m.activity?.waiting ? `${m.title}（有任务等你确认）` : m.activity?.running ? `${m.title}（有任务进行中）` : m.title}
+                        >
+                          <span className="sidebar-link-text">{m.title}</span>
+                          <MatterMarkBadge mark={matterMark(m, ws.kind)} />
+                          {/* 状态点：视觉圆点 + 读屏文字（复核 B4-B18：无角色的 span 上的 aria-label 多数读屏不朗读） */}
+                          {!open && m.activity?.waiting ? <StateDot state="wait" /> : !open && m.activity?.running ? <StateDot state="run" /> : null}
+                        </button>
+                      </div>
+                      {open && (
+                        <div className="side-tasks">
+                          {tasks.slice(0, TASKS_PER_MATTER).map((r) => {
+                            const wait = waitingRuns.has(r.run_id) || r.status.startsWith("waiting");
+                            const live = !wait && (r.status === "running" || r.status === "queued");
+                            return (
+                              <button key={r.run_id} className={`sidebar-link sidebar-link-row side-task${activeThread === threadOf(r) ? " active" : ""}`} onClick={() => nav(`/run/${r.run_id}/${r.matter_id}`)} title={taskName(r, 60)}>
+                                <span className="sidebar-link-text">{taskName(r)}</span>
+                                {wait ? <StateDot state="wait" /> : live ? <StateDot state="run" /> : null}
+                              </button>
+                            );
+                          })}
+                          {tasks.length > TASKS_PER_MATTER && (
+                            <button className="sidebar-more side-task-more" onClick={() => nav(`/matter/${m.matter_id}`)}>
+                              全部 {tasks.length} 件任务
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
                 {matters.length > 8 && (
                   <button className="sidebar-more" onClick={() => nav("/matters")}>
                     查看全部 {matters.length} 个事项
@@ -424,35 +480,7 @@ export function Sidebar({ route }: { route: Route }) {
               </div>
             )}
             </div>
-            <SectionHead label="任务" open={sections.tasks} onToggle={() => toggleSection("tasks")} />
-            {sections.tasks && (
-              <div className="sidebar-list">
-                {listState.runs === "error" && runs.length === 0 && <div className="sidebar-empty-text">没有读到任务，稍后会重新读取</div>}
-                {listState.runs === "ready" && runs.length === 0 && <div className="sidebar-empty-text">还没有任务</div>}
-                {runs.map((r) => {
-                  const wait = waitingRuns.has(r.run_id) || r.status === "waiting";
-                  const live = !wait && (r.status === "running" || r.status === "queued");
-                  return (
-                    <button key={r.run_id} className={`sidebar-link${activeRun === r.run_id ? " active" : ""}`} onClick={() => nav(`/run/${r.run_id}/${r.matter_id}`)} title={`${runName(r, 60)} · ${r.matter_title}`}>
-                      {wait ? (
-                        <>
-                          <span className="act-dot act-wait" aria-hidden="true" />
-                          <span className="sr-only">等你确认：</span>
-                        </>
-                      ) : live ? (
-                        <>
-                          <span className="act-dot act-run" aria-hidden="true" />
-                          <span className="sr-only">进行中：</span>
-                        </>
-                      ) : null}
-                      {runName(r)}
-                      {/* 几件事都叫“代理词”时，光看名字分不清是哪一件 */}
-                      {runs.some((x) => x.run_id !== r.run_id && x.matter_id !== r.matter_id && runName(x) === runName(r)) && <span className="muted"> · {r.matter_title}</span>}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            {listState.runs === "error" && runs.length === 0 && <div className="sidebar-empty-text">没有读到任务，稍后会重新读取</div>}
           </div>
         </>
       ) : (
@@ -496,6 +524,8 @@ export function Sidebar({ route }: { route: Route }) {
           </div>
         </>
       )}
+      </>
+      )}
       <UserCard
         card={card}
         badge={badge}
@@ -510,6 +540,42 @@ export function Sidebar({ route }: { route: Route }) {
         }}
       />
     </aside>
+  );
+}
+
+/** 设置目录（原厂设置窗口左侧目录的样子：图标 + 名称，按组分开）。 */
+function SettingsNav({ tab, groups, compact, onBack }: { tab: string; groups: ReturnType<typeof settingsGroups>; compact: boolean; onBack: () => void }) {
+  return (
+    <>
+      <nav className="nav">
+        <button className="nav-item" onClick={onBack} title="返回" aria-label="返回">
+          <span className="nav-icon nav-back">{Icon.right()}</span>
+          <span className="nav-label">返回</span>
+        </button>
+      </nav>
+      <div className="sidebar-scroll side-settings" role="navigation" aria-label="设置">
+        {groups.map((g) => (
+          <div key={g.label} className="side-set-group" role="group" aria-label={g.label}>
+            {!compact && <div className="side-set-h">{g.label}</div>}
+            {g.items.map((i) => (
+              <button key={i.key} className={`nav-item${tab === i.key ? " active" : ""}`} aria-current={tab === i.key ? "page" : undefined} onClick={() => nav(`/connections/${i.key}`)} title={i.label}>
+                <span className="nav-icon">{Icon[i.icon]()}</span>
+                <span className="nav-label">{i.label}</span>
+              </button>
+            ))}
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function StateDot({ state }: { state: "wait" | "run" }) {
+  return (
+    <>
+      <span className={`act-dot act-${state}`} aria-hidden="true" />
+      <span className="sr-only">{state === "wait" ? "：等你确认" : "：进行中"}</span>
+    </>
   );
 }
 
@@ -751,8 +817,9 @@ function UserCard(props: {
             <span className="nav-icon">{Icon.compass()}</span>
             <span className="menu-row-text">上手指南</span>
           </button>
-          <div className="menu-sep" role="separator" />
-          {confirmLogout ? (
+          {/* 没有连接中软账号的工作区没有可退出的（和“设置 · 账号”同一口径） */}
+          {props.quota && props.quota.mode !== "control_plane" ? null : <div className="menu-sep" role="separator" />}
+          {props.quota && props.quota.mode !== "control_plane" ? null : confirmLogout ? (
             <div className="user-menu-confirm" role="alertdialog" aria-label="退出登录">
               <p>{LOGOUT_CONFIRM}</p>
               <div className="user-menu-confirm-acts">

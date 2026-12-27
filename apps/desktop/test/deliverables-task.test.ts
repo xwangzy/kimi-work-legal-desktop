@@ -39,3 +39,9 @@ test("组头份数：筛选后只显示一部分时说清本次一共几份（�
   assert.equal(taskCountText(1, 3), "本次 3 份，此处显示 1 份");
   assert.equal(taskCountText(2, 2), "2 份");
 });
+
+test("任务组按实际交出的主文书命名（V56 产品评审 P2-10）", () => {
+  const fmt = (iso: string) => iso.slice(5, 10);
+  assert.equal(taskGroupLabel({ run_id: "run_y", scenario: "a1.agent_task", skill: "labor_arb", started_at: null, primary_output: "劳动仲裁答辩书.docx" }, fmt), "劳动仲裁答辩书");
+  assert.equal(taskGroupLabel({ run_id: "run_y", scenario: "unknown", skill: null, started_at: null, primary_output: "draft.md" }, fmt), "任务", "英文文件名不拿来当标题");
+});

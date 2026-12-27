@@ -19,6 +19,7 @@
     "build:skills": "node content/skills/build-skills.mjs",
     "build:runtime": "node scripts/build-runtime.mjs",
     "fetch:ocr-models": "node scripts/fetch-ocr-models.mjs",
+    "fetch:office-engine": "node scripts/fetch-office-engine.mjs",
     "pretest": "npm run build:lawdb && npm run build:agent-profile && npm run build:tool-manifest && npm run build:skills",
     "test": "node --test --test-concurrency=1 --test-reporter=spec \"packages/*/test/*.test.ts\" \"apps/desktop/test/*.test.ts\"",
     "typecheck": "tsc -b tsconfig.check.json",

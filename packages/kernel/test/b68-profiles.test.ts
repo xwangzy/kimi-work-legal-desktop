@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validActivation, type ActivationFile } from "../src/config.ts";
-import { allocateWorkspace, findProfile, hasOtherWorkspaces, listProfiles, profileScopeId, validHandoff, writeProfile } from "../src/profiles.ts";
+import { allocateWorkspace, findProfile, listProfiles, profileScopeId, validHandoff, writeProfile } from "../src/profiles.ts";
 
 const act = (o: Partial<ActivationFile> = {}): ActivationFile => ({ v: 1, tid: "ten_firma", firm_slug: "firma", firm_name: "甲所", member_slug: "zhang", member_name: "张律师", role: "lawyer", kind: "member", activated_at: new Date().toISOString(), ...o });
 
@@ -31,8 +31,6 @@ test("工作区分配：第一个档案用律所标识；同所另一位成员�
   assert.equal(listProfiles(root).length, 2);
   assert.equal(findProfile(root, "ten_firma", "li")?.workspace, "firma.li");
   assert.equal(findProfile(root, "ten_firmb", "zhang"), null);
-  assert.equal(hasOtherWorkspaces(root), true);
-  assert.equal(hasOtherWorkspaces(mkdtempSync(join(tmpdir(), "kwl-b68e-"))), false);
 });
 
 test("激活记录：workspace 只许本律所的目录、key_slot 须与目录名相同；档案标识是摘要", () => {

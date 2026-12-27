@@ -3,6 +3,7 @@
  * v4 agent-runtime 的 HTTP 客户端已删除（v9 阶段 4 出网面：内核不保留任何直连外部地址的路径）。
  */
 import type { AgentOutcome } from "@zr-legal/domain";
+import type { QuestionNotes } from "../services/question-check.ts";
 
 export interface AgentClient {
   /**
@@ -27,6 +28,8 @@ export interface AgentClient {
       model?: string;
       model_spec?: { capabilities: string[]; max_context: number | null; thinking: "effort" | "toggle" | "none" };
     },
+    /** 助手提问时，给律师看之前先过这一道（D-918）：返回各题要补的话；抛错或超时照原样问。 */
+    hooks?: { questionNotes?: (questions: readonly unknown[]) => Promise<ReadonlyMap<number, QuestionNotes>> },
   ): Promise<string>;
   poll(id: { tid: string; uid: string }, taskId: string, cursor: number): Promise<AgentTaskPoll>;
   /** 取消；kap-host 适配器返回取消结果（复核 B4-B07：执行器据此直接记入事项账本），SDK 宿主不返回。 */

@@ -70,7 +70,7 @@ export interface CatalogRouteSpec {
   available: boolean;
 }
 
-/** 内置别名（旧客户端与子 Agent 写死；云端不可删）。 */
+/** 内置别名（旧客户端写死；云端不可删）。 */
 export const BUILTIN_ROUTE_ALIASES: readonly string[] = ["legal/k3", "legal/k2.6"];
 
 export class ModelBroker {
@@ -94,7 +94,7 @@ export class ModelBroker {
   }
 
   /**
-   * 按云端目录补别名（第 66 批）：只收 available 的非内置项；内置两项始终在（子 Agent、独立复核与旧调用写死了它们）。
+   * 按云端目录补别名（第 66 批）：只收 available 的非内置项；内置两项始终在（独立复核与旧调用写死了它们）。
    * 思考控制取目录（effort / toggle / none），替代按别名写死；提供方随内置 K3（mock 形态仍在本机模拟）。
    */
   setCatalog(list: readonly CatalogRouteSpec[]): void {

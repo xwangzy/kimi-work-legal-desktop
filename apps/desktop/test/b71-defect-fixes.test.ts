@@ -4,12 +4,12 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
 import { citationsCheck, materialsCheck, systemChecks } from "../src/lib/system-checks.ts";
 import { clipByWidth, whereView, WHERE_TITLE_WIDTH } from "../src/lib/personal-usage.ts";
 import { clientKindOf, deliverableSubtitle, materialsShort, preselectDocs, SCENARIOS, sideOptionFor, stanceChipText } from "../src/lib/scenarios.ts";
-import { cnDateLabel, normalizeDateInput } from "../src/lib/date-input.ts";
+import { cnDateLabel, dateWrong, normalizeDateInput, settleDate, timeWrong } from "../src/lib/date-input.ts";
 import { materialsLine } from "../src/lib/labels.ts";
 import { stanceMismatchText } from "../src/lib/card-layout.ts";
 
@@ -50,7 +50,7 @@ test("D2：引用核验与下方“论断与依据”、签发门禁同源（成
   const bad = citationsCheck({ ...ac, verified: 7, wrong: 1, outside_registry: 2, support_pending: 0 }, null);
   assert.equal(bad.ok, false);
   assert.equal(bad.fix, "citations");
-  assert.equal(bad.text, "共 10 处，来源与版本已核 7 处，1 处核对不通过，2 处不在本机法规库、须人工核对");
+  assert.equal(bad.text, "共 10 处，来源与版本已核 7 处，1 处原文对不上，2 处不在本机法规库、须人工核对");
   // 系统没核对这份文件
   const unchecked = citationsCheck({ checked: false, unchecked_reason: "format", total: 0, items: [] }, null);
   assert.equal(unchecked.ok, false);
@@ -100,14 +100,13 @@ test("D7：劳动仲裁答辩卡在“原告”事项上——按委托人推断
   assert.match(ss, /stanceChipText\(sideField\?\.options, stanceLabel\(matter\.stance\), matter\.stance, matter\.client_name\)/);
 });
 
-test("D10：任务页“接着做”胶囊（.pill-link）不再用蓝色强调色，与其他胶囊同为中性色", () => {
+test("D10：胶囊链接（.pill-link）不再用蓝色强调色，与其他胶囊同为中性色", () => {
   const css = src("styles.css");
   const rule = css.match(/\n\.pill-link \{([^}]*)\}/)?.[1] ?? "";
   assert.ok(rule, "找得到 .pill-link 规则");
   assert.doesNotMatch(rule, /accent/);
   assert.match(rule, /color: var\(--text-primary\)/);
   assert.match(rule, /border-color: var\(--border-subtle\)/);
-  assert.match(src("pages/RunView.tsx"), /className="pill pill-link" onClick=\{\(\) => nav\(`\/start\//);
 });
 
 test("D11：问答标题按显示宽度截断、去掉末尾标点、加省略号，悬停给全称", () => {
@@ -178,10 +177,10 @@ test("区域 6：日期栏中文写法（不出现 mm/dd/yyyy），“我方地�
   // 副标题
   const budget = SCENARIOS.find((c) => c.id === "litigation-budget")!;
   const sub = deliverableSubtitle(budget);
-  assert.match(sub, /^诉讼仲裁 · 交付：/);
+  assert.match(sub, /^交付：/);
   assert.ok(!sub.includes(`、${budget.title}`) && !sub.endsWith(budget.title), sub);
-  assert.match(deliverableSubtitle({ line: "litigation", title: "X", gets: ["劳动仲裁答辩书（草稿）.docx", "证据目录.xlsx（附件）"] }), /^诉讼仲裁 · 交付：劳动仲裁答辩书（Word）、证据目录（Excel）$/);
-  assert.match(src("styles-start.css"), /\.modal-card \.modal-actions-sticky::before \{[^}]*linear-gradient/);
+  assert.match(deliverableSubtitle({ title: "X", gets: ["劳动仲裁答辩书（草稿）.docx", "证据目录.xlsx（附件）"] }), /^交付：劳动仲裁答辩书（Word）、证据目录（Excel）$/);
+  assert.match(src("styles-start.css"), /\.modal-card \.modal-actions-sticky, [^{]*::before \{[^}]*linear-gradient/);
 });
 
 test("区域 6 / 8：“全部材料”只用一种表示——全勾与一份不勾都写“全部 n 份”，确认框、任务页、复核页同一口径；不需要材料的卡仍不预选（不改读取行为，主 Agent 拍板）", () => {
@@ -194,7 +193,6 @@ test("区域 6 / 8：“全部材料”只用一种表示——全勾与一份�
   assert.equal(materialsShort(0, 3), "全部 3 份", "一份不勾（D-183）也是全部");
   assert.equal(materialsShort(2, 3), "已选 2/3 份");
   assert.equal(materialsLine(0), "全部（没有勾选：本事项的材料都可读）");
-  assert.match(src("pages/RunView.tsx"), /"材料：全部 ▾"/);
   assert.equal(materialsCheck({ loaded: 3, requested: 3, failed: 0 }).text, "已读 3/3 份");
   assert.match(materialsCheck({ on_demand: true, tracked: true, total: 3, read: 3, unread_files: [] }).text, /^已读 3\/3 份/);
 });
@@ -239,7 +237,6 @@ test("区域 8：结论摘要截到句末（不在关键数字前截断）；事
   assert.equal(summaryClip("短句。"), "短句。");
   const noStop = "甲".repeat(200);
   assert.equal([...summaryClip(noStop)].length, 181);
-  assert.match(src("pages/RunView.tsx"), /summaryClip\(spaceDigitsCjk\(l\)\)/);
   assert.doesNotMatch(src("components/MaterialFolderBar.tsx"), /开发调试/);
   const review = src("pages/Review.tsx");
   assert.match(review, /去签发/);
@@ -264,19 +261,10 @@ test("第二轮 区域 2：有序列表项之间隔空行仍是同一个列表�
   assert.match(src("components/Markdown.tsx"), /<ol key=\{key\} start=\{b\.start !== 1 \? b\.start : undefined\}>/);
 });
 
-test("第二轮 区域 8：运行中不能提交复核；摘要第一行给含金额的句子、数字与汉字间加空格；复核页右栏两栏改上下排、状态标签不折行", async () => {
-  const { leadWithAmount, spaceDigitsCjk } = await import("../src/lib/summary-clip.ts");
-  const lines = ["已完整读取本事项3份材料，无排除或无法读取的材料。已生成主文书及测算附件。", "交付成果", "全部支持并足额执行时净回收514,335.00元；全部驳回时净支出8,943.35元。"];
-  const out = leadWithAmount(lines);
-  assert.equal(out[0], "全部支持并足额执行时净回收514,335.00元。");
-  assert.equal(out[1], lines[0]);
-  assert.deepEqual(leadWithAmount(["结论：净回收 514,335.00 元。", "其他"]), ["结论：净回收 514,335.00 元。", "其他"], "第一行已有金额的不动");
-  assert.deepEqual(leadWithAmount(["没有金额的一句。", "第二句。"]), ["没有金额的一句。", "第二句。"]);
-  assert.equal(spaceDigitsCjk("本事项3份材料，合计514,335.00元"), "本事项 3 份材料，合计 514,335.00 元");
+test("第二轮 区域 8：运行中不能送签发；复核页右栏两栏改上下排、状态标签不折行", async () => {
   const run = src("pages/RunView.tsx");
   assert.match(run, /running=\{!terminal\}/);
-  assert.match(run, /<span className="muted art-submit-why">\{word \? "完成后可打开" : "完成后可提交"\}<\/span>/);
-  assert.match(run, /return leadWithAmount\(all\)\.map\(\(l\) => summaryClip\(spaceDigitsCjk\(l\)\)\);/);
+  assert.match(run, /<span className="muted art-submit-why">\{editable \? "完成后可打开" : "完成后可送签发"\}<\/span>/);
   const css = src("styles.css");
   assert.match(css, /\.claim-tone \{[^}]*white-space: nowrap;/);
   assert.match(css, /\.review-checks \.claim-cols \{ grid-template-columns: 1fr; \}/);
@@ -286,9 +274,8 @@ test("第三轮 区域 2：生成中发送键换成“停止”（同一位置�
   const chat = src("pages/Chat.tsx");
   // 按钮切换：busy 时是停止，否则是发送
   // 第 72 批（D-303）：发送 / 停止改由共用 SendButton 画——同一个 36px 圆键，生成中换方块图标，悬停“停止（Esc）”
-  assert.match(chat, /send=\{<SendButton busy=\{busy\} onStop=\{stop\} disabled=\{!text\.trim\(\)\} onSend=\{\(\) => void send\(\)\} \/>\}/);
-  const frame = src("components/ComposerFrame.tsx");
-  assert.match(frame, /if \(busy && onStop\)\s*return \(\s*<button type="button" className="send send-stop" onClick=\{onStop\} aria-label="停止生成" title="停止（Esc）">/);
+  // V56：原厂输入框自带停止键，接到同一个 stop
+  assert.match(chat, /running=\{busy\}\s*onStop=\{stop\}/);
   assert.match(chat, /if \(id\) void api\.chatStop\(id\)/);
   // Esc：只在生成中挂监听
   assert.match(chat, /if \(!busy\) return;\s*const onKey = \(e: KeyboardEvent\) => \{\s*if \(e\.key === "Escape" && !e\.isComposing\) stop\(\);/);
@@ -301,4 +288,21 @@ test("第三轮 区域 2：生成中发送键换成“停止”（同一位置�
   const css = src("styles.css");
   assert.match(css, /\.is-streaming \.md > :is\(ol, ul\):last-child > li:last-child::after/);
   assert.match(src("api.ts"), /chatStop: \(streamId: string\) => invoke<\{ ok: boolean \}>\("chat\.stop", \{ stream_id: streamId \}\)/);
+});
+
+test("日期没写年份的补离得最近的那年；写错的原样留着并说明，不会照旧日期存（V56 第四轮界面评审 N3）", () => {
+  const today = "2026-12-23";
+  assert.equal(settleDate("12-10", today, { max: today }), "2026-12-10");
+  assert.equal(settleDate("1月5日", today, { min: today }), "2027-01-05", "往后的期限补下一年");
+  assert.equal(settleDate("1月5日", today, { max: today }), "2026-01-05", "收到日期不会补到将来");
+  assert.equal(settleDate("1-5", today), "2027-01-05");
+  for (const x of ["上周五", "2027-13-40", "12/40"]) {
+    assert.equal(settleDate(x, today), x, "认不出的字原样留着");
+    assert.match(dateWrong(x), /日期没写对/);
+  }
+  assert.equal(dateWrong(""), "");
+  assert.equal(dateWrong("2026-12-24", { max: today }), "不能晚于 2026-12-23");
+  assert.equal(dateWrong("2026-12-10", { max: today }), "");
+  assert.match(timeWrong("9点"), /时间没写对/);
+  assert.equal(timeWrong("09:30"), "");
 });

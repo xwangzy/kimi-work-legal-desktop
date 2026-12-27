@@ -18,7 +18,7 @@ import { useRelayState } from "./TeamMatter.tsx";
 import { BasisEditor } from "./MatterHeader.tsx";
 import "../styles-authz.css";
 import "../styles-motion.css";
-import { BASIS_KIND_LABELS, BASIS_REF_MAX, basisForChoice, type AuthRecord, type BasisKind } from "../lib/authorization.ts";
+import { BASIS_KIND_LABELS, BASIS_REF_MAX, basisForChoice, OTHERS_TEXT, type AuthRecord, type BasisKind } from "../lib/authorization.ts";
 export { authorizationLine, basisAfterConfirm, basisForChoice, confirmNeeds, initialRecord, needsReconfirm, recordReady, type AuthChoice, type AuthRecord, type BasisKind, type BasisSource } from "../lib/authorization.ts";
 
 /** 次处理者清单读不到时（旧内核）的写法，与数据去向页口径一致。 */
@@ -89,10 +89,24 @@ export function AuthorizationRecord({
   // 第二段的标题：所内已开通同步时是“已发生”，没开通时如实说“开通后发生”
   const teamHead = team && relay.ready === false ? "选团队共享后、所内开通同事之间同步时发生" : "选团队共享时已发生（律所已开通同事之间同步）";
   const basisLine = team ? shareBasisLine(shareBasis, isOwner) : null;
-  const pick = (k: BasisKind) => onChange({ ...value, kind: k, ref: value.kind === k ? value.ref : k === "engagement_terms" && value.kind === null ? value.ref : "" });
+  const change = (v: AuthRecord): void => {
+    // 动过手的就不再收成一行：出处打第一个字，整块收起、光标丢掉、记下来的只有一个“2”（V56 第六轮界面评审 Q1）
+    setOpen(true);
+    onChange(v);
+  };
+  const pick = (k: BasisKind) => change({ ...value, kind: k, ref: value.kind === k ? value.ref : k === "engagement_terms" && value.kind === null ? value.ref : "" });
   // 第 78 批（简化授权确认）：律师设了常用条款、已预选预填好时，整张卡收成一行——“按委托合同第 X 条记录本案授权”，点“改”才展开；
   // 补记出处、清单变化的重新确认、敏感事项的单独同意、团队共享的数据去向都要律师看清，照旧完整显示
   const [open, setOpen] = useState(false);
+  const othersBox = (
+    <label className="authz-sensitive">
+      <input type="checkbox" checked={value.others} onChange={(e) => onChange({ ...value, others: e.target.checked })} />
+      <span>
+        {OTHERS_TEXT}
+        <small>客户同意管不到他们，要你自己核过，例如为办理委托、诉讼所必需。{sensitive ? "" : "这个事项没有标成敏感事项，敏感信息按“不适用”记；有的话先改成敏感事项。"}</small>
+      </span>
+    </label>
+  );
   const compact = !open && !detail && !needsRef && !reconfirm && !sensitive && !split && !!value.kind && value.ref.trim().length > 0;
   if (compact) {
     return (
@@ -106,6 +120,7 @@ export function AuthorizationRecord({
             改
           </button>
         </p>
+        {othersBox}
       </section>
     );
   }
@@ -134,7 +149,7 @@ export function AuthorizationRecord({
               value={value.ref}
               maxLength={BASIS_REF_MAX}
               placeholder="委托合同名称或编号、条款号；或客户书面同意的日期与方式"
-              onChange={(e) => onChange({ ...value, ref: e.target.value })}
+              onChange={(e) => change({ ...value, ref: e.target.value })}
               aria-label="授权依据的出处"
             />
           </label>
@@ -159,7 +174,7 @@ export function AuthorizationRecord({
                 value={value.ref}
                 maxLength={BASIS_REF_MAX}
                 placeholder={BASIS_KIND_LABELS[value.kind].placeholder}
-                onChange={(e) => onChange({ ...value, ref: e.target.value })}
+                onChange={(e) => change({ ...value, ref: e.target.value })}
                 aria-label="授权依据的出处"
                 autoFocus={!value.ref}
               />
@@ -180,7 +195,11 @@ export function AuthorizationRecord({
                 授权要覆盖
                 {(split || aiForward) && <small className="authz-dt-when">（AI 使用时）</small>}
               </dt>
-              <dd>使用 AI 辅助处理本案材料；次处理者：{list.map((p) => (aiForward ? p.name : `${p.name}（${aiRoleOf(p.role, split)}）`)).join("、")}</dd>
+              <dd>
+                使用 AI 辅助处理本案材料；次处理者：{list.map((p) => (aiForward ? p.name : `${p.name}（${aiRoleOf(p.role, split)}）`)).join("、")}
+                {/* V56（D-513）：这台电脑没接入专业数据库，只列真会收到本案内容的几家；以后接入了，第一次检索前再补记 */}
+                {processors?.version.endsWith("-core") && <span className="muted">。这台电脑没有接入专业数据库，没列它们；以后接入了，第一次检索前会请你按新清单补记。</span>}
+              </dd>
             </div>
             {!aiForward && (
               <div>
@@ -221,6 +240,7 @@ export function AuthorizationRecord({
           )}
           {/* D-312：总是如此的（只有我的事项：案卷只存这台电脑）放卡片底部一行 */}
           {flows.always.length > 0 && <p className="authz-always">{flows.always.join("；")}。</p>}
+          {othersBox}
           {sensitive && (
             <label className="authz-sensitive">
               <input type="checkbox" checked={value.sensitive} onChange={(e) => onChange({ ...value, sensitive: e.target.checked })} />

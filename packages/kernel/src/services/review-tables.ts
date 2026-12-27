@@ -153,6 +153,12 @@ function unreadable(db: KernelDb, documentVersionId: string): boolean {
 }
 
 /** 新建表：选模板（可选用其中几列）与材料；读不出文字的材料整行先标“读取差”。 */
+function checkTableDoc(db: KernelDb, matterId: string, id: string): void {
+  const d = db.get<{ matter_id: string; quarantined_at: string | null }>(`SELECT matter_id, quarantined_at FROM document_versions WHERE document_version_id = ?`, [id]);
+  if (!d || d.matter_id !== matterId) throw notFound("材料");
+  if (d.quarantined_at) throw new DomainError("conflict", "所选材料中有已隔离的材料（带国家秘密标志），不能用于表格审阅", 409);
+}
+
 export function createTable(db: KernelDb, input: { tenant_id: string; matter_id: string; template?: unknown; columns?: unknown; document_version_ids?: unknown; title?: unknown; created_by: string }): TableRow {
   const t = templateOf(input.template);
   const pick = Array.isArray(input.columns) ? new Set(input.columns.map(String)) : null;
@@ -161,11 +167,7 @@ export function createTable(db: KernelDb, input: { tenant_id: string; matter_id:
   const ids = Array.isArray(input.document_version_ids) ? [...new Set(input.document_version_ids.map(String))] : [];
   if (ids.length === 0) throw new DomainError("validation", "至少选一份材料", 422);
   if (ids.length > TABLE_LIMITS.docs) throw new DomainError("validation", `一张表至多 ${TABLE_LIMITS.docs} 份材料，请分表`, 422);
-  for (const id of ids) {
-    const d = db.get<{ matter_id: string; quarantined_at: string | null }>(`SELECT matter_id, quarantined_at FROM document_versions WHERE document_version_id = ?`, [id]);
-    if (!d || d.matter_id !== input.matter_id) throw notFound("材料");
-    if (d.quarantined_at) throw new DomainError("conflict", "所选材料中有已隔离的材料（带国家秘密标志），不能用于表格审阅", 409);
-  }
+  for (const id of ids) checkTableDoc(db, input.matter_id, id);
   const n = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM review_tables WHERE matter_id = ?`, [input.matter_id])!.n;
   if (n >= TABLE_LIMITS.tablesPerMatter) throw new DomainError("validation", `一个事项至多 ${TABLE_LIMITS.tablesPerMatter} 张表`, 422);
   const id = newId("reviewTable");
@@ -198,7 +200,7 @@ export function listTables(db: KernelDb, matterId: string): (TableRow & { cells:
     .map((r) => ({ ...tableOut(r), cells: r.n_cells, verified: r.n_ver }));
 }
 
-export function getTable(db: KernelDb, matterId: string, tableId: string): { table: TableRow; cells: CellRow[]; docs: { document_version_id: string; filename: string }[] } {
+export function getTable(db: KernelDb, matterId: string, tableId: string): { table: TableRow; cells: CellRow[]; docs: { document_version_id: string; filename: string; internal?: true }[] } {
   const r = db.get<any>(`SELECT * FROM review_tables WHERE table_id = ?`, [tableId]);
   if (!r || r.matter_id !== matterId) throw notFound("表格");
   const table = tableOut(r);
@@ -208,7 +210,10 @@ export function getTable(db: KernelDb, matterId: string, tableId: string): { tab
     .map((id) => db.get<{ document_version_id: string; filename: string; quarantined_at: string | null }>(`SELECT document_version_id, filename, quarantined_at FROM document_versions WHERE document_version_id = ?`, [id]))
     .filter((d): d is { document_version_id: string; filename: string; quarantined_at: string | null } => !!d && !d.quarantined_at)
     .map((d) => ({ document_version_id: d.document_version_id, filename: d.filename }));
-  return { table, cells, docs };
+  // 标了“内部，不提交”的（P1-7）：证据清单里不列；别的表照列、标出来，试填排在最后，导出不带
+  const internal = new Set(db.all<{ id: string }>(`SELECT document_version_id AS id FROM document_roles WHERE matter_id = ? AND role = 'internal'`, [matterId]).map((x) => x.id));
+  const marked = docs.filter((d) => !(table.template === "evidence_list" && internal.has(d.document_version_id))).map((d) => (internal.has(d.document_version_id) ? { ...d, internal: true as const } : d));
+  return { table, cells, docs: marked };
 }
 
 /** 材料的令牌化视图（与风险卡同一口径：DOCX 用段落文本，其他用最新解析文本）。 */
@@ -226,6 +231,25 @@ function viewOf(deps: { db: KernelDb; blobs: BlobStore; tokens?: MatterTokenStor
     deps.db.get<{ content: string }>(`SELECT pt.content FROM parse_versions pv JOIN parse_texts pt ON pt.parse_version_id = pv.parse_version_id WHERE pv.document_version_id = ? ORDER BY pv.created_at DESC LIMIT 1`, [documentVersionId])?.content ??
     "";
   return deps.tokens ? deps.tokens.tokenizer(matterId).tokenize(plain).text : plain;
+}
+
+/**
+ * 整张审阅表连着列头先认一遍（隐私第八轮 N1）：两个字的人名单独一格认不出来，“负责人：樊青”要看列头。
+ * 助手读表、律师改格子、导出、推为事实、据此起草之前都先认；认出来的名字之后就按已知名单换。
+ */
+export function learnTable(deps: { db: KernelDb; tokens?: MatterTokenStore | undefined }, matterId: string, tableId: string): void {
+  if (deps.tokens) deps.tokens.tokenizeAll(matterId, [tableText(getTable(deps.db, matterId, tableId))]);
+}
+export function tableText(t: ReturnType<typeof getTable>): string {
+  const flat = (s: string): string => s.replace(/\s+/g, " ").trim();
+  const at = new Map(t.cells.map((c) => [`${c.document_version_id}\u0000${c.col_key}`, c]));
+  const row = (d: { document_version_id: string; filename: string }): string[] => t.table.columns.map((c) => { const cell = at.get(`${d.document_version_id}\u0000${c.key}`); return flat((cell?.state === "edited" ? cell.lawyer_value : cell?.value) ?? ""); });
+  return [["材料", ...t.table.columns.map((c) => flat(c.label))], ...t.docs.map((d) => [flat(d.filename), ...row(d)])].map((r) => r.join("\t")).join("\n");
+}
+/** 律师改过格子的审阅表：开工前再认一遍（早先按一格一格认的，两个字的人名没认出来）。 */
+export function editedReviewTables(db: KernelDb, matterId: string): string[] {
+  const ids = db.all<{ id: string }>(`SELECT DISTINCT t.table_id AS id FROM review_tables t JOIN review_cells c ON c.table_id = t.table_id WHERE t.matter_id = ? AND c.lawyer_value IS NOT NULL ORDER BY t.table_id DESC LIMIT 30`, [matterId]);
+  return ids.flatMap((r) => { try { return [tableText(getTable(db, matterId, r.id))]; } catch { return []; } });
 }
 
 /** 格子的有效值：律师改过的用律师的值，已核用 AI 值，没找到、读取差没有值。 */
@@ -277,7 +301,7 @@ function checkFormat(c: TableColumn, value: string): string | null {
  */
 export function fillCells(
   deps: { db: KernelDb; blobs: BlobStore; tokens?: MatterTokenStore },
-  scope: { matterId: string; runId: string | null },
+  scope: { matterId: string; runId: string | null; only?: ReadonlySet<string> | null },
   input: { table_id?: unknown; cells?: unknown },
 ): { written: number; locked: number; rejected: { document_version_id: string; column: string; reason: string }[]; quote_not_found: number; note: string } {
   const tableId = str(input.table_id, 80);
@@ -286,7 +310,7 @@ export function fillCells(
   if (cells.length === 0) throw new DomainError("validation", "cells 不能为空", 422);
   if (cells.length > TABLE_LIMITS.cellsPerCall) throw new DomainError("validation", `一次至多 ${TABLE_LIMITS.cellsPerCall} 格，请分批`, 422);
   const cols = new Map(table.columns.map((c) => [c.key, c]));
-  const docs = new Set(liveDocs.map((d) => d.document_version_id));
+  const docs = new Set(liveDocs.map((d) => d.document_version_id).filter((d) => !scope.only || scope.only.has(d)));
   const views = new Map<string, string>();
   const rejected: { document_version_id: string; column: string; reason: string }[] = [];
   let written = 0;
@@ -419,8 +443,12 @@ export function decideCell(db: KernelDb, matterId: string, userId: string, input
 }
 
 /** Agent 读表：列与填写说明、材料、每格状态（锁定的给出律师的值，便于综合时引用）。 */
-export function tableForAgent(db: KernelDb, matterId: string, tableId: string) {
-  const { table, cells, docs } = getTable(db, matterId, tableId);
+export function tableForAgent(db: KernelDb, matterId: string, tableId: string, only: ReadonlySet<string> | null = null) {
+  const all = getTable(db, matterId, tableId);
+  const { table } = all;
+  // 试填、只填新行（V56）：这次没勾的那几份不给，也填不进去
+  const docs = only ? all.docs.filter((d) => only.has(d.document_version_id)) : all.docs;
+  const cells = only ? all.cells.filter((c) => only.has(c.document_version_id)) : all.cells;
   return {
     table_id: table.table_id,
     title: table.title,
@@ -443,7 +471,9 @@ const STATE_TEXT: Readonly<Record<CellState, string>> = { ai: "【待核】", no
 
 /** 导出 Excel（草稿成果，下载时还原代号）：律师已核、已改的照写；AI 值标“【待核】”。 */
 export function exportTable(deps: { db: KernelDb; blobs: BlobStore; tokens: MatterTokenStore }, matterId: string, tableId: string, createdBy: string): { artifact_version_id: string; filename: string; rows: number } {
-  const { table, cells, docs } = getTable(deps.db, matterId, tableId);
+  learnTable(deps, matterId, tableId);
+  const { table, cells, docs: all } = getTable(deps.db, matterId, tableId);
+  const docs = all.filter((d) => !d.internal);
   const at = new Map(cells.map((c) => [`${c.document_version_id}\u0000${c.col_key}`, c]));
   const header = ["材料", ...table.columns.map((c) => c.label)];
   const rows = docs.map((d) => [
@@ -518,6 +548,22 @@ export function addColumn(db: KernelDb, matterId: string, tableId: string, input
   return getTable(db, matterId, tableId).table;
 }
 
+/** 往已有的表里加材料（V56）：原有的格子不动，新行是空格；读不出文字的整行标“读取差”。 */
+export function addDocuments(db: KernelDb, matterId: string, tableId: string, documentIds: unknown): TableRow {
+  const { table } = getTable(db, matterId, tableId);
+  const add = (Array.isArray(documentIds) ? [...new Set(documentIds.map(String))] : []).filter((id) => !table.document_version_ids.includes(id));
+  if (add.length === 0) throw new DomainError("validation", "没有选新的材料", 422);
+  if (table.document_version_ids.length + add.length > TABLE_LIMITS.docs) throw new DomainError("validation", `一张表至多 ${TABLE_LIMITS.docs} 份材料，请分表`, 422);
+  for (const id of add) checkTableDoc(db, matterId, id);
+  db.tx(() => {
+    db.run(`UPDATE review_tables SET document_version_ids = ? WHERE table_id = ?`, [JSON.stringify([...table.document_version_ids, ...add]), tableId]);
+    for (const doc of add.filter((d) => unreadable(db, d)))
+      for (const c of table.columns)
+        db.run(`INSERT OR IGNORE INTO review_cells (cell_id, table_id, document_version_id, col_key, state, note) VALUES (?,?,?,?, 'unreadable', '这份材料读不出文字，未读取')`, [newId("reviewCell"), tableId, doc, c.key]);
+  });
+  return getTable(db, matterId, tableId).table;
+}
+
 /** 去掉律师自己加的列（模板列不能去）；这一列已核、已改的格子一并删除——须明确确认。 */
 export function removeColumn(db: KernelDb, matterId: string, tableId: string, key: string, confirm: boolean): TableRow {
   const { table } = getTable(db, matterId, tableId);
@@ -563,6 +609,7 @@ function cellStatement(deps: { tokens?: MatterTokenStore }, matterId: string, co
  * 日期列的值写进事实日期（只到月的照写）；已推过的不重复推。返回新推的条数与跳过的原因。
  */
 export function pushCellsToFacts(deps: { db: KernelDb; blobs: BlobStore; tokens?: MatterTokenStore }, scope: { tenantId: string; matterId: string; userId: string }, tableId: string, cellIds?: unknown): { pushed: number; already: number; not_verified: number } {
+  learnTable(deps, scope.matterId, tableId);
   const { table, cells, docs } = getTable(deps.db, scope.matterId, tableId);
   const want = Array.isArray(cellIds) ? new Set(cellIds.map(String)) : null;
   // 不适用的格子（条件不满足）不推（复核 Q3-05）
@@ -608,6 +655,7 @@ export function pushCellsToFacts(deps: { db: KernelDb; blobs: BlobStore; tokens?
  * 没核的照写但标“【待核】”，没找到、读取差如实写；成果是草稿，按普通成果复核签发。合同台账见 ledgerReminderCandidates。
  */
 export function draftFromTable(deps: { db: KernelDb; blobs: BlobStore; tokens: MatterTokenStore }, matterId: string, tableId: string, createdBy: string): { artifact_version_id: string; filename: string; open: number } {
+  learnTable(deps, matterId, tableId);
   const { table, cells, docs } = getTable(deps.db, matterId, tableId);
   if (table.template === "contract_ledger") throw new DomainError("validation", "合同台账用“据此设提醒”：逐条确认后创建期限提醒", 422);
   const at = new Map(cells.map((c) => [`${c.document_version_id}\u0000${c.col_key}`, c]));

@@ -6,10 +6,13 @@ import { useCallback, useEffect, useState } from "react";
 import { nav } from "../App.tsx";
 import { matterMembers, onKernelEvent, type MatterMembersView } from "../api.ts";
 import { learnedApi, libraryApi, type LearnedItem, type LibraryEntry, type LibraryVersion, type LibraryView, type UsedIn } from "../api-learned.ts";
-import { approverGap, BASIS_TEXT, canMust, canSubmitTo, LIB_SCOPE, libTitle, methodRows, methodStart, mySubmissions, scopeText, versionState, waitingForMe, whoSees } from "../lib/learned-page.ts";
+import { approverGap, BASIS_TEXT, canMust, canSubmitTo, LIB_SCOPE, libTitle, methodRows, methodStart, mySubmissions, scopeText, sharedEffect, versionState, waitingForMe, whoSees } from "../lib/learned-page.ts";
 import { ago } from "../lib/doc-page.ts";
+import { KIND_TEXT, noteRows } from "../lib/kb-page.ts";
+import type { NoteKind } from "../api-kb.ts";
 import { memberErrorText, syncNotice, teamFaultText } from "../lib/team-matters.ts";
 import { ConfirmButton } from "../components/ConfirmButton.tsx";
+import { FilterChips } from "../components/FilterChips.tsx";
 import { KnowledgeTabs } from "../components/KnowledgeTabs.tsx";
 import { SubmitDialog } from "../components/LearnedEditors.tsx";
 import { BusyLabel, ListSkeleton, LoadError } from "../components/Loading.tsx";
@@ -21,11 +24,14 @@ import { UsedList } from "./Learned.tsx";
 
 const ROLE: Readonly<Record<string, string>> = { owner: "负责人，可批准", issuer: "可提交、可批准", reviewer: "可提交、可批准", editor: "可提交", viewer: "只看" };
 
+const noteMeta = (v: LibraryVersion): string => [KIND_TEXT[v.content.kind as NoteKind] ?? "", v.content.area ?? "", v.content.basis ? `依据：${v.content.basis}` : "", v.content.checked_on ? `${v.content.checked_on} 核对` : ""].filter(Boolean).join(" · ");
+const TYPE_TEXT: Readonly<Record<LibraryEntry["type"], string>> = { method: "技能", point: "办案要点", note: "知识条目" };
 /** 一版的内容；给了上一版时标出新写的和去掉的。 */
 function Content({ v, was }: { v: LibraryVersion; was?: LibraryVersion | null }) {
   let n = 0;
   // 方法的步骤编上号；去掉的、核对事项不编
-  const rows = methodRows(was?.content ?? null, v.content).map((r) => ({ ...r, no: v.content.steps && r.mark !== "gone" && !r.text.startsWith("核对：") ? ++n : 0 }));
+  const note = v.content.body !== undefined;
+  const rows = (note ? noteRows(was?.content ?? null, v.content) : methodRows(was?.content ?? null, v.content)).map((r) => ({ ...r, no: v.content.steps && r.mark !== "gone" && !r.text.startsWith("核对：") ? ++n : 0 }));
   return (
     <>
       <ul className="lk-rows">
@@ -37,7 +43,7 @@ function Content({ v, was }: { v: LibraryVersion; was?: LibraryVersion | null })
           </li>
         ))}
       </ul>
-      <p className="lk-meta">{[`什么时候用：${scopeText(v.scope) || "都带上"}`, v.content.basis_type ? BASIS_TEXT[v.content.basis_type] : ""].filter(Boolean).join(" · ")}</p>
+      <p className="lk-meta">{note ? noteMeta(v) : [`什么时候用：${scopeText(v.scope) || "都带上"}`, v.content.basis_type ? BASIS_TEXT[v.content.basis_type] : ""].filter(Boolean).join(" · ")}</p>
     </>
   );
 }
@@ -158,7 +164,7 @@ function Pending({ lib, entry, v, busy, onDecide }: { lib: LibraryView; entry: L
   return (
     <li className="lk-item">
       <p className="lk-text">
-        {entry.type === "method" ? `方法〈${libTitle(v)}〉` : "办案要点"} <span className="pill pill-orange">{entry.current ? "改了一版" : "新提交"}</span>
+        {entry.type === "point" ? "办案要点" : `${TYPE_TEXT[entry.type]}〈${libTitle(v)}〉`} <span className="pill pill-orange">{entry.current ? "改了一版" : "新提交"}</span>
       </p>
       {entry.type === "method" && v.content.purpose && <p>{v.content.purpose}</p>}
       <Content v={v} was={entry.current} />
@@ -196,23 +202,27 @@ function Pending({ lib, entry, v, busy, onDecide }: { lib: LibraryView; entry: L
 function Entry({ lib, e, busy, onDecide, onMsg }: { lib: LibraryView; e: LibraryEntry; busy: boolean; onDecide: (p: { submission?: string; action: "approve" | "retire"; must?: boolean }) => void; onMsg: (t: string) => void }) {
   const [open, setOpen] = useState(false);
   const [used, setUsed] = useState<UsedIn[] | null>(null);
-  const v = e.current ?? [...e.versions].filter((x) => x.status === "approved").sort((a, b) => String(a.decided_at).localeCompare(String(b.decided_at))).at(-1) ?? e.versions.at(-1)!;
+  const v = e.current ?? e.paused?.version ?? [...e.versions].filter((x) => x.status === "approved").sort((a, b) => String(a.decided_at).localeCompare(String(b.decided_at))).at(-1) ?? e.versions.at(-1)!;
   useEffect(() => {
     if (open && !used) learnedApi.usedIn(e.entry_id).then((r) => setUsed(r.used_in)).catch(() => setUsed([]));
   }, [open, used, e.entry_id]);
-  const copy = (): void => void libraryApi.copy(e.entry_id).then((r) => onMsg(`已复制成你的方法〈${r.item.body.title}〉，在“方法 · 我的”里改。`)).catch((x) => onMsg((x as Error).message));
+  const copy = (): void => void libraryApi.copy(e.entry_id).then((r) => onMsg(`已复制成你的技能〈${r.item.body.title}〉，在“技能 · 我的”里改。`)).catch((x) => onMsg((x as Error).message));
   return (
     <li className={`lk-item${e.current ? "" : " is-off"}`}>
       <div className="lk-line">
         <div className="lk-body">
           <p className="lk-text">
-            {e.type === "method" ? `方法〈${libTitle(v)}〉` : libTitle(v)} {e.must && <span className="pill pill-blue">必须</span>}
+            {e.type === "point" ? libTitle(v) : `${TYPE_TEXT[e.type]}〈${libTitle(v)}〉`} {(e.must || e.paused?.must) && <span className="pill pill-blue">必须</span>} {e.paused && <span className="pill pill-orange">已停用</span>}
           </p>
-          <p className="lk-meta">{[`什么时候用：${scopeText(v.scope) || "都带上"}`, v.content.basis_type ? BASIS_TEXT[v.content.basis_type] : "", `${lib.names[v.by] ?? "同事"}写`, v.decided_by ? `${lib.names[v.decided_by] ?? "同事"}批准` : "", e.versions.filter((x) => x.status === "approved").length > 1 ? `共 ${e.versions.filter((x) => x.status === "approved").length} 版` : ""].filter(Boolean).join(" · ")}</p>
+          <p className="lk-meta">{[...(e.type === "note" ? [noteMeta(v)] : [`什么时候用：${scopeText(v.scope) || "都带上"}`, v.content.basis_type ? BASIS_TEXT[v.content.basis_type] : ""]), `${lib.names[v.by] ?? "同事"}写`, v.decided_by ? `${lib.names[v.decided_by] ?? "同事"}批准` : "", e.versions.filter((x) => x.status === "approved").length > 1 ? `共 ${e.versions.filter((x) => x.status === "approved").length} 版` : ""].filter(Boolean).join(" · ")}</p>
+          {e.current && sharedEffect(e) && <p className="lk-meta">{sharedEffect(e)}</p>}
+          {e.paused && <p className="lk-warn">它的来源事项现在不能往外带，{v.by === lib.me ? "你" : lib.names[v.by] ?? "提交人"}的电脑已停用：新任务不再带上它。来源事项恢复授权后自动恢复；也可以在“各版”里改用另一版。</p>}
+          {e.current && e.effect?.flag && lib.can_approve && <p className="lk-warn">{e.effect.flag}。改一版，或在“各版”里回到以前那一版。</p>}
         </div>
         <div className="lk-act">
           {e.type === "method" && e.current && <button type="button" className="btn-ghost btn-sm" onClick={() => nav(methodStart(e.entry_id))}>开始</button>}
           {e.type === "method" && e.current && <button type="button" className="btn-link" onClick={copy}>复制成我的</button>}
+          {e.type === "note" && e.current && <button type="button" className="btn-link" onClick={() => nav(`/kb/${e.entry_id}`)}>打开</button>}
           {lib.can_approve && e.current && (!e.must || lib.can_must) && <ConfirmButton label="停用" className="btn-link" danger={false} disabled={busy} question="停用后，成员的新任务不再带上它；已经写好的文书不变。以后可以改回来。" onConfirm={() => onDecide({ action: "retire", submission: e.current!.submission })} />}
           <button type="button" className="btn-link" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "收起" : "各版和用过的任务"}</button>
         </div>
@@ -283,16 +293,21 @@ export function LibraryPage({ matterId }: { matterId?: string }) {
   };
   const wait = lib ? waitingForMe(lib) : [];
   const sent = lib ? mySubmissions(lib) : [];
-  const on = lib?.entries.filter((e) => e.current) ?? [];
+  const on = lib?.entries.filter((e) => e.current || e.paused) ?? [];
   const off = lib?.entries.filter((e) => e.retired) ?? [];
   const gap = lib && lib.can_approve ? approverGap(lib) : null;
   const personal = ws.kind === "personal";
   return (
     <main className="main">
       <div className="main-wide lk-page">
-        <h1 className="page-title">方法</h1>
+        {/* 两页同一标题行，切换分页时页签不跳（V56 UI 评审） */}
+        <header className="mc-head">
+          <div className="mc-head-text">
+            <h1 className="page-title">知识库</h1>
+          </div>
+        </header>
         <KnowledgeTabs at="library" />
-        <p className="lk-lead">团队和本所共用的办案要点与方法。成员交上来，另一位批准后才用到大家的任务里。只有名单里的人看得到。</p>
+        <p className="lk-lead">团队和本所共用的办案要点、技能与知识条目。成员交上来，另一位批准后才用到大家的任务里。只有名单里的人看得到。</p>
         {msg && <p className="lk-msg" role="status">{msg}</p>}
         {err ? (
           <LoadError what="知识库" message={err} onRetry={load} />
@@ -302,12 +317,12 @@ export function LibraryPage({ matterId }: { matterId?: string }) {
           <div className="lk-empty">
             {personal ? (
               <>
-                <p>个人空间只有你自己：写法、要点和方法都已经在“写法与要点”和“方法 · 我的”里。要和同事共用，请切换到团队空间。</p>
+                <p>个人空间只有你自己：写法与要点在旁边的“我的写法与要点”，技能在“技能 · 我的”里。要和同事共用，请切换到团队空间。</p>
                 <button type="button" className="btn-ghost btn-sm" onClick={() => nav("/connections/team")}>看团队</button>
               </>
             ) : (
               <>
-                <p>还没有你能看见的知识库。建一个，把同事加进来，再把用得顺手的要点和方法交上去。</p>
+                <p>还没有你能看见的知识库。建一个，把同事加进来，再把用得顺手的要点和技能交上去。</p>
                 <button type="button" className="btn-primary btn-sm" onClick={() => setDialog("new")}>新建知识库</button>
               </>
             )}
@@ -315,14 +330,12 @@ export function LibraryPage({ matterId }: { matterId?: string }) {
         ) : (
           <>
             <div className="lk-bar">
-              <div className="lk-chips" role="group" aria-label="选知识库">
-                {libs.map((l) => (
-                  <button key={l.matter_id} type="button" aria-pressed={lib === l} className={`scene-chip${lib === l ? " active" : ""}`} onClick={() => { setMsg(""); nav(`/library/${l.matter_id}`); }}>
-                    {l.name}
-                    <span className="mc-chip-n">{LIB_SCOPE[l.scope]}{waitingForMe(l).length > 0 ? ` · ${waitingForMe(l).length} 条等你批准` : ""}</span>
-                  </button>
-                ))}
-              </div>
+              <FilterChips
+                label="选知识库"
+                items={libs.map((l) => ({ key: l.matter_id, label: l.name, n: `${LIB_SCOPE[l.scope]}${waitingForMe(l).length > 0 ? ` · ${waitingForMe(l).length} 条等你批准` : ""}` }))}
+                value={lib?.matter_id ?? null}
+                onChange={(id) => { setMsg(""); nav(`/library/${id}`); }}
+              />
               {!personal && <button type="button" className="btn-link" onClick={() => setDialog("new")}>新建知识库</button>}
             </div>
             {!lib ? (
@@ -340,7 +353,7 @@ export function LibraryPage({ matterId }: { matterId?: string }) {
                 {wait.length > 0 && (
                   <section className="lk-sec" aria-label="等你批准">
                     <h2 className="section-title">等你批准<span className="lk-count">{wait.length} 条</span></h2>
-                    <ul className="lk-list">{wait.map(({ entry, version }) => <Pending key={version.submission} lib={lib} entry={entry} v={version} busy={busy} onDecide={(p) => void decide(entry.entry_id, { submission: version.submission, ...p }, p.action === "approve" ? entry.type === "method" ? "已批准，成员可以用这个方法开始任务。" : "已批准，成员的新任务会带上它。" : "已退回，提交人会看到原因。")} />)}</ul>
+                    <ul className="lk-list">{wait.map(({ entry, version }) => <Pending key={version.submission} lib={lib} entry={entry} v={version} busy={busy} onDecide={(p) => void decide(entry.entry_id, { submission: version.submission, ...p }, p.action === "approve" ? entry.type === "method" ? "已批准，成员可以用这个技能开始任务。" : "已批准，成员的新任务会带上它。" : "已退回，提交人会看到原因。")} />)}</ul>
                   </section>
                 )}
                 {sent.length > 0 && (
@@ -353,10 +366,11 @@ export function LibraryPage({ matterId }: { matterId?: string }) {
                         return (
                           <li key={version.submission} className="lk-item lk-line">
                             <div className="lk-body">
-                              <p className="lk-text">{entry.type === "method" ? `方法〈${libTitle(version)}〉` : libTitle(version)} <span className={`pill pill-${st.tone === "bad" ? "red" : st.tone === "warn" ? "orange" : "gray"}`}>{st.text}</span></p>
+                              <p className="lk-text">{entry.type === "point" ? libTitle(version) : `${TYPE_TEXT[entry.type]}〈${libTitle(version)}〉`} <span className={`pill pill-${st.tone === "bad" ? "red" : st.tone === "warn" ? "orange" : "gray"}`}>{st.text}</span></p>
                               <p className="lk-meta">{ago(version.at)}提交{version.decided_note ? ` · ${lib.names[version.decided_by!] ?? "同事"}退回：${version.decided_note}` : ""}</p>
                             </div>
                             <div className="lk-act">
+                              {version.status !== "pending" && entry.type === "note" && <button type="button" className="btn-link" onClick={() => nav(`/kb/${entry.entry_id}`)}>去改</button>}
                               {version.status !== "pending" && item && <button type="button" className="btn-link" onClick={() => nav(item.kind === "method" ? "/methods/mine" : `/learned/${item.item_id}`)}>去改</button>}
                               {version.status !== "pending" && item && <button type="button" className="btn-ghost btn-sm" onClick={() => setDialog({ again: item })}>再交一次</button>}
                             </div>
@@ -368,7 +382,7 @@ export function LibraryPage({ matterId }: { matterId?: string }) {
                 )}
                 <section className="lk-sec" aria-label="大家在用的">
                   <h2 className="section-title">大家在用的{on.length > 0 && <span className="lk-count">{on.length} 条</span>}</h2>
-                  {on.length === 0 ? <p className="lk-empty">还没有批准过的要点或方法。</p> : <ul className="lk-list">{on.map((e) => <Entry key={e.entry_id} lib={lib} e={e} busy={busy} onMsg={setMsg} onDecide={(p) => void decide(e.entry_id, p, p.action === "retire" ? "已停用，新任务不再带上它。点开它看看你用在了哪些文书里。" : "已改回那一版。")} />)}</ul>}
+                  {on.length === 0 ? <p className="lk-empty">还没有批准过的。</p> : <ul className="lk-list">{on.map((e) => <Entry key={e.entry_id} lib={lib} e={e} busy={busy} onMsg={setMsg} onDecide={(p) => void decide(e.entry_id, p, p.action === "retire" ? "已停用，新任务不再带上它。点开它看看你用在了哪些文书里。" : "已改回那一版。")} />)}</ul>}
                 </section>
                 {off.length > 0 && (
                   <details className="lk-sec lk-more">

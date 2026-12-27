@@ -24,5 +24,5 @@ export function sendPointShort(b: string): string {
 
 /** “做什么”：自由描述的任务写明助手会选方法；先看计划时再说一句。 */
 export function freeTaskWhat(planFirst: boolean): string {
-  return planFirst ? "按你的描述处理（助手会选用合适的方法，开始前先给你看计划）" : "按你的描述处理";
+  return planFirst ? "按你的描述处理（助手会选用合适的技能，开始前先给你看计划）" : "按你的描述处理";
 }

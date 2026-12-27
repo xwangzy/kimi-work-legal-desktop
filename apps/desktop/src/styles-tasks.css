@@ -1,0 +1,61 @@
+/* 任务页（V56）：等我处理、全部任务、定时。行高与成果、期限两页一致。 */
+.tk-page { padding-bottom: var(--sp-6); }
+.tk-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
+.tk-head .btn-primary { display: inline-flex; align-items: center; gap: 6px; }
+.tk-head .btn-primary svg, .tk-timed-head svg { width: 16px; height: 16px; }
+.tk-page .tabs-line { margin: var(--sp-3) 0 var(--sp-4); }
+.tk-n { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: var(--r-full); background: var(--bg-muted); color: var(--text-label); font-size: var(--fs-xs); line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.tk-page .hi { margin: 0; }
+.tk-page .hi-head { justify-content: flex-end; margin-bottom: 0; }
+.tk-search { max-width: 360px; }
+.tk-group { margin-top: var(--sp-5); }
+.tk-h { margin: 0 0 var(--sp-1); font-size: var(--fs-caption); font-weight: var(--fw-regular); color: var(--text-secondary); }
+.tk-row { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto 108px; align-items: center; column-gap: var(--sp-3); width: calc(100% + 2 * var(--sp-3)); min-height: 56px; margin: 0 calc(-1 * var(--sp-3)); padding: var(--sp-2) var(--sp-3); border: 0; border-radius: var(--r-md); background: none; color: inherit; font: inherit; text-align: left; }
+.tk-row:hover { background: var(--bg-hover-soft); }
+.tk-row:focus-visible { outline: 2px solid transparent; box-shadow: var(--ring-in); }
+.tk-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); }
+.tk-dot.is-ok { background: var(--status-success-solid); }
+.tk-dot.is-bad { background: var(--status-danger-text); }
+.tk-dot.is-run { background: var(--accent); }
+.tk-dot.is-wait, .tk-dot.is-part { background: var(--status-warning-solid); }
+.tk-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tk-name, .tk-matter { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-name { color: var(--text-primary); }
+.tk-matter { font-size: var(--fs-caption); color: var(--text-secondary); }
+.tk-status, .tk-when { font-size: var(--fs-caption); color: var(--text-secondary); white-space: nowrap; }
+.tk-status.is-wait { color: var(--text-primary); font-weight: var(--fw-strong); }
+.tk-status.is-part { color: var(--status-warning-text); }
+.tk-status.is-bad, .tk-bad { color: var(--status-danger-text); }
+.tk-when { text-align: right; font-variant-numeric: tabular-nums; }
+.tk-empty { margin: var(--sp-5) 0; color: var(--text-secondary); }
+.tk-foot { margin-top: var(--sp-4); font-size: var(--fs-caption); }
+.tk-timed-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); }
+.tk-timed-head p { margin: 0; max-width: 60ch; }
+.tk-timed-head .btn-ghost { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+.tk-timed { display: grid; grid-template-columns: 32px minmax(0, 1fr) minmax(0, 1fr) auto; align-items: center; column-gap: var(--sp-3); margin: 0 calc(-1 * var(--sp-3)); padding: var(--sp-3); border-radius: var(--r-md); }
+.tk-timed:hover { background: var(--bg-hover-soft); }
+.tk-ico { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: var(--r-sm); background: var(--bg-muted); color: var(--text-label); }
+.tk-ico svg { width: 17px; height: 17px; }
+.tk-ico.is-off { background: transparent; border: var(--hairline) solid var(--border-subtle); }
+.tk-cad { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; font-size: var(--fs-caption); color: var(--text-secondary); }
+.tk-cad b { color: var(--text-primary); font-size: var(--fs-body); font-weight: var(--fw-medium); }
+.tk-acts { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--sp-2); }
+.rc-form { display: flex; flex-direction: column; gap: var(--sp-4); }
+.rc-form .field, .rc-form .field + .field { margin: 0; min-width: 0; }
+.rc-when { display: flex; flex-wrap: wrap; gap: var(--sp-3); }
+.rc-when .field { flex: 1 1 150px; }
+.rc-tip { margin: 0; font-size: var(--fs-caption); }
+@media (max-width: 900px) {
+  .tk-timed { grid-template-columns: 32px minmax(0, 1fr); row-gap: var(--sp-2); }
+  .tk-cad, .tk-acts { grid-column: 2; justify-content: flex-start; }
+}
+/* 等我处理：任务页有整行宽，事由在上、事项在下，补充说明靠右 */
+.tk-page .hi-group { margin-top: var(--sp-5); }
+.tk-page .hi-group:first-of-type { margin-top: 0; }
+.tk-page .hi-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) minmax(0, auto); align-items: center; gap: 2px var(--sp-3); width: calc(100% + 2 * var(--sp-3)); min-height: 56px; margin: 0 calc(-1 * var(--sp-3)); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); }
+.tk-page .hi-group:not(:has(.hi-due)) .hi-row { grid-template-columns: 0 minmax(0, 1fr) minmax(0, auto); column-gap: 0; }
+.tk-page .hi-due { grid-column: 1; grid-row: 1 / span 2; }
+.tk-page .hi-text { grid-column: 2; grid-row: 1; max-width: none; }
+.tk-page .hi-matter { grid-column: 2; grid-row: 2; max-width: none; font-size: var(--fs-caption); color: var(--text-secondary); }
+.tk-page .hi-sub { grid-column: 3; grid-row: 1 / span 2; }
+@media (max-width: 900px) { .tk-page .hi-sub { max-width: 220px; } }

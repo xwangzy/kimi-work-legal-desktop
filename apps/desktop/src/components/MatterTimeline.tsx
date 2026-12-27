@@ -74,8 +74,8 @@ function ThreadRow({ t, matterId, onFollow }: { t: Thread; matterId: string; onF
           〈{t.title}〉前面还有 {hidden} 轮
         </button>
       )}
-      {t.turns.slice(hidden).map((x) => (
-        <TurnRow key={x.id} t={x} matterId={matterId} />
+      {t.turns.slice(hidden).map((x, i) => (
+        <TurnRow key={x.id} t={x} matterId={matterId} about={hidden + i === 0 ? (t.about ?? "") : ""} />
       ))}
       {onFollow && (
         <button type="button" className="btn-link tl-follow" onClick={onFollow}>
@@ -86,7 +86,7 @@ function ThreadRow({ t, matterId, onFollow }: { t: Thread; matterId: string; onF
   );
 }
 
-function TurnRow({ t, matterId }: { t: Turn; matterId: string }) {
+function TurnRow({ t, matterId, about }: { t: Turn; matterId: string; about: string }) {
   const st = turnState(t, RUN_STATUS_LABELS);
   return (
     <div className="tl-turn">
@@ -95,7 +95,8 @@ function TurnRow({ t, matterId }: { t: Turn; matterId: string }) {
       </time>
       <div className="tl-body">
         <a className="tl-ask" href={`#${turnHref(t, matterId)}`}>
-          {t.ask || "（没有写说明）"}
+          {t.title || t.ask || "（没有写说明）"}
+          {about && t.kind !== "edit" && ` · ${about}`}
         </a>
         {(t.by || t.foreign || st) && (
           <span className="tl-meta">
@@ -110,6 +111,7 @@ function TurnRow({ t, matterId }: { t: Turn; matterId: string }) {
               <li key={f.artifact_version_id}>
                 <a href={`#${fileHref(f, t, matterId)}`}>{f.filename}</a>
                 {f.version > 1 && <span className="muted"> 第 {f.version} 版</span>}
+                {about && t.kind === "edit" && !f.filename.includes(about) && <span className="muted"> · {about}</span>}
               </li>
             ))}
           </ul>

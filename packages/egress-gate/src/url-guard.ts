@@ -188,6 +188,7 @@ export function checkUrlStatic(raw: string, tokenizer?: MatterTokenizer, allowed
   if (tokenizer) {
     const r = tokenizer.tokenize(subject);
     if ((r.counts.person ?? 0) > 0) return { ok: false, reason: "person_name_in_url" };
+    if (r.entries.some((e) => e.category === "org" && e.source === "other_matter" && e.value.length >= 4)) return { ok: false, reason: "party_entity_in_url" };
     if (tokenizer.findParties(subject).length > 0) return { ok: false, reason: "party_entity_in_url" };
   }
   if (/[A-Za-z0-9+/_-]{48,}={0,2}/.test(decoded.replace(/\//g, " ")) || /[0-9a-f]{40,}/i.test(decoded)) {

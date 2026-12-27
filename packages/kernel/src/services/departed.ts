@@ -92,9 +92,3 @@ export function departedMembers(db: KernelDb, keysDir: string | undefined, tenan
   }
   return out;
 }
-
-/** 一位成员的离开判定（不是离开为 null）。 */
-export function departedOf(db: KernelDb, keysDir: string | undefined, tenantId: string, uid: string, self?: string | null): DepartedInfo | null {
-  if (uid === self) return null;
-  return departedMembers(db, keysDir, tenantId, { self: self ?? null }).get(uid) ?? null;
-}

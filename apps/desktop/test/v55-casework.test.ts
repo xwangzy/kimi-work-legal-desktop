@@ -1,10 +1,10 @@
 /** V55 争点、签发、对外版、期限四组界面：纯函数与源码约束（06 §2、§4.2、§5.6～§5.8，04 §3.4～§3.6）。 */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { adviceReady, canExplain, choiceButton, decidedLine, countLine, countOpponent, GROUP_MAX, groupable, issueKey, mostlyUndecided, opponentDocs, orderProcedural, proceduralDue, stepId, undecidedLine } from "../src/lib/issues-page.ts";
 import { attention, attentionText, checkLead, confirmCell, dueWords, mergeAgenda, mismatchText, servedReady } from "../src/lib/deadline-page.ts";
-import { baselineWarning, blockerGo, cardsLeftText, checkLine, choiceWords, confirmLabel, pendingLine, splitQuotes, unseenShort } from "../src/lib/signoff-page.ts";
+import { baselineLabel, baselineWarning, blockerGo, cardsLeftText, checkLine, choiceWords, confirmLabel, pendingLine, splitQuotes, unseenShort } from "../src/lib/signoff-page.ts";
 import { decideMatterTab, matterTabOf, matterTabPath } from "../src/lib/matter-tab.ts";
 
 const src = (f: string): string => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
@@ -19,6 +19,9 @@ test("争点数数：已定、AI 有建议、要律师定三档互不重叠；�
   assert.equal(undecidedLine({ total: 2, decided: 2, advised: 0, need: 0 }), null);
   const open = (total: number, decided: number) => mostlyUndecided({ total, decided, advised: 0, need: 0 });
   assert.deepEqual([open(22, 0), open(4, 1), open(4, 2), open(4, 4), open(0, 0)], [true, true, false, false, false], "一半以上没定才把“去争点页定”放成主按钮");
+  assert.deepEqual([open(1, 0), open(2, 0)], [false, false], "只有一两项的不说稿子大半是空的（第十轮界面评审 U6）");
+  assert.equal(mostlyUndecided({ total: 6, decided: 0, advised: 0, need: 6 }, "原告"), false, "我方提请求的，自己的请求照样写得出来");
+  assert.equal(mostlyUndecided({ total: 6, decided: 0, advised: 0, need: 6 }, "被申请人（用人单位）"), true);
 });
 
 test("按键：J/K 移动、A 接受建议、1～4 选回应；回车什么都不接受；连按 A 不会变成批量接受", () => {
@@ -79,7 +82,7 @@ test("导出页：没查过的写不适用、不打勾；和没发出去过的�
   assert.equal(checkLine({ key: "parties", label: "当事人名称与地位", state: "na", detail: null } as any).mark, "–");
   assert.equal(checkLine({ key: "tokens", label: "残留的代号", state: "ok", detail: null } as any).text, "没有残留的代号");
   assert.equal(checkLine({ key: "tokens", label: "残留的代号", state: "bad", detail: "2 处" } as any).text, "残留的代号：2 处");
-  assert.equal(pendingLine({ ai: 3, member: 0, external: 1, self: 0 }), "AI 3 处 · 同事 0 处 · 外部 1 处 · 你自己 0 处");
+  assert.equal(pendingLine({ ai: 3, member: 0, external: 1, self: 0 }), "AI 3 处 · 外部 1 处");
   const v = { baselines: [{ artifact_version_id: "a", exported: true }, { artifact_version_id: "b", exported: false }] } as any;
   assert.equal(baselineWarning(v, "a"), null);
   assert.match(baselineWarning(v, "b")!, /内部删掉的内容会以删除线出现/);
@@ -90,7 +93,8 @@ test("导出页：没查过的写不适用、不打勾；和没发出去过的�
 test("末页那一行标识：标识日志用不了时不给去掉的选项，也不会漏传", () => {
   const p = src("pages/ExternalExport.tsx");
   assert.ok(p.includes("const withLabel = label || !view.label_optional"));
-  assert.equal(p.match(/, withLabel, noteText\)/g)?.length, 2, "预览与导出用同一个选择");
+  assert.equal(p.match(/, withLabel, noteText[,)]/g)?.length, 2, "预览与导出用同一个选择");
+  assert.match(p, /visible_label: withLabel/, "版面预览也是同一个选择");
 });
 
 test("期限行：天数与颜色；算不出的写要人工确定；第二人一栏区分一致、没核对、不一致", () => {
@@ -165,8 +169,8 @@ test("论点确认卡：对方主张还有没定回应的，确认前先说清�
   assert.match(card, /去争点页定/);
   const run = src("pages/RunView.tsx");
   assert.match(run, /undecidedLine\(c\)/);
-  assert.match(run, /most: mostlyUndecided\(c\)/);
-  assert.match(run, /open=\{openIssues \? \{ \.\.\.openIssues, onGo: \(\) => nav\(`\/matter\/\$\{matterId\}\/issues`\) \} : null\}/);
+  assert.match(run, /most: mostlyUndecided\(c, /);
+  assert.match(run, /open=\{openIssues \? \{ \.\.\.openIssues, onGo: \(\) => \{ setReturn\(\{ matterId, path: `\/run\/\$\{runId\}\/\$\{matterId\}`, label: "回到任务" \}\); nav\(`\/matter\/\$\{matterId\}\/issues`\); \} \} : null\}/);
 });
 
 test("承认、否认、不知情定完还能写明怎么答；写过的显示在那一项下面", () => {
@@ -177,4 +181,26 @@ test("承认、否认、不知情定完还能写明怎么答；写过的显示�
   const p = src("components/IssuesPanel.tsx");
   assert.match(p, /写明怎么答/);
   assert.doesNotMatch(p, /maxLength=\{300\}/);
+});
+
+test("接受了、稿子里还没有的审查意见：去这份合同的审查工作台（V57 D-1233）", () => {
+  assert.deepEqual(blockerGo({ code: "card_unwritten", text: "", doc: "docv_1" } as any, null, "av1", "m1"), { to: "nav", path: "/matter/m1/review/docv_1", label: "去审查工作台" });
+  assert.equal((blockerGo({ code: "card_unwritten", text: "" } as any, null, "av1", "m1") as any).path, "/matter/m1/review");
+});
+
+test("对外修订稿和谁比：对方发来的原稿写明文件名；和内部版本比的，说清楚标不全（V57 D-1240）", () => {
+  const src = { artifact_version_id: "docv_1", version: 0, at: "", exported: false, source: "拍摄合同.docx" };
+  const v2 = { artifact_version_id: "a2", version: 2, at: "x", exported: false };
+  const v3 = { artifact_version_id: "a3", version: 3, at: "x", exported: true };
+  assert.equal(baselineLabel(src, () => "昨天"), "对方发来的原稿 · 《拍摄合同》");
+  assert.equal(baselineLabel(v3, () => "昨天"), "第 3 版 · 昨天 导出过对外版");
+  const all = { baselines: [src, v3, v2] };
+  assert.equal(baselineWarning(all, "docv_1"), null);
+  assert.match(baselineWarning(all, "a2")!, /只标出和第 2 版的差别.*内部删掉的内容/);
+  assert.equal(baselineWarning(all, "a3"), "只标出和第 3 版的差别，对原稿的改动不会都标出来。");
+  assert.equal(baselineWarning({ baselines: [v3] }, "a3"), null);
+  // 对方发回过的那一版：和它比最合用，不当成“内部版本”提醒；再和别的版本比才提醒
+  const back = { ...v3, returned: "09-28 拍摄合同（对方回稿）.docx" };
+  assert.match(baselineLabel(back as any, () => "昨天"), /对方/);
+  assert.equal(baselineWarning({ baselines: [back as any, src, v2] }, "a3"), null);
 });

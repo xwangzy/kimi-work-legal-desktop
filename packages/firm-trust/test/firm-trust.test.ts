@@ -18,6 +18,7 @@ import {
   sealEnvelope,
   signDeviceRequest,
   signersStillSufficient,
+  skillImportAllowed,
   stricterBody,
   stricterSummary,
   strictestTemplate,
@@ -225,6 +226,14 @@ test("许可：有效期 ≤ 30 天、租户相符、版本合法", () => {
 test("逐项取更严（复核 S6-A09）：律所选“手动”的策略回退时不会回到“默认”；名单取交集；L3a 任一不放开即不放开", () => {
   const manual: FirmPolicyBody = { ...strictestTemplate(), max_mode: "manual" };
   assert.equal(stricterBody(strictestTemplate(), manual).max_mode, "manual");
+  // V56 R-34：关掉外来技能是收紧——不算放宽，回退时仍关着；没有这一项 = 允许；认不出的取值不收
+  const noImport = { ...strictestTemplate(), skill_import: "off" as const };
+  assert.equal(validatePolicyBody(noImport).ok, true);
+  assert.deepEqual(policyRelaxations(noImport), []);
+  assert.equal(stricterBody(strictestTemplate(), noImport).skill_import, "off");
+  assert.equal(skillImportAllowed(noImport), false);
+  assert.equal(skillImportAllowed(strictestTemplate()), true);
+  assert.equal(validatePolicyBody({ ...noImport, skill_import: "maybe" }).ok, false);
   assert.equal(stricterBody(strictestTemplate(), RELAXED).max_mode, "default");
   assert.deepEqual(stricterBody(RELAXED, { ...RELAXED, fetch_allowlist_extra: [] }).fetch_allowlist_extra, []);
   assert.equal(stricterBody(RELAXED, strictestTemplate()).l3a_standard_model, "deny");

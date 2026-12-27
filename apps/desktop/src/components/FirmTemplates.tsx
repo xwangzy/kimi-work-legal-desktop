@@ -207,19 +207,19 @@ function AddTemplate({ types, onClose, onSaved }: { types: string[]; onClose: ()
               <Select aria-label="合同类型" value={type} onChange={setType} placeholder="请选择" options={types.map((t) => ({ value: t, label: t }))} />
             </label>
             <label className="field">
-              <span>适用立场（可空）</span>
+              <span>适用立场（可选）</span>
               <input value={stance} maxLength={20} placeholder="例如：买方；不填为通用" onChange={(e) => setStance(e.target.value)} aria-label="适用立场" />
             </label>
             <label className="field">
-              <span>说明（可空）</span>
+              <span>说明（可选）</span>
               <input value={note} maxLength={200} placeholder="例如：2025 年合伙人会议定稿" onChange={(e) => setNote(e.target.value)} aria-label="范本说明" />
             </label>
           </div>
-          <div className="settings-choice" role="radiogroup" aria-label="范本来源">
-            <button role="radio" aria-checked={how === "file"} className={`q-option${how === "file" ? " on" : ""}`} onClick={() => setHow("file")}>
+          <div className="seg" role="radiogroup" aria-label="范本来源">
+            <button role="radio" aria-checked={how === "file"} className={`seg-btn${how === "file" ? " on" : ""}`} onClick={() => setHow("file")}>
               选 Word 或文本文件
             </button>
-            <button role="radio" aria-checked={how === "paste"} className={`q-option${how === "paste" ? " on" : ""}`} onClick={() => setHow("paste")}>
+            <button role="radio" aria-checked={how === "paste"} className={`seg-btn${how === "paste" ? " on" : ""}`} onClick={() => setHow("paste")}>
               粘贴正文
             </button>
           </div>

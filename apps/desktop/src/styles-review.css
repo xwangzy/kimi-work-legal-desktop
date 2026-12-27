@@ -6,7 +6,7 @@
 .rv-stage { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); white-space: nowrap; }
 /* 步与步之间一段短线 */
 .rv-stage + .rv-stage::before { content: ""; width: 28px; height: 1px; margin: 0 var(--sp-2); background: var(--border-default); }
-.rv-stage-dot { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--border-default); background: var(--bg-surface); }
+.rv-stage-dot { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; border: var(--hairline) solid var(--border-default); background: var(--bg-surface); }
 .rv-stage-dot svg { width: 10px; height: 10px; }
 .rv-done { color: var(--text-label); }
 .rv-done .rv-stage-dot { border-color: transparent; background: var(--bg-muted); color: var(--text-label); }
@@ -14,7 +14,7 @@
 .rv-now { color: var(--text-primary); font-weight: var(--fw-strong); }
 .rv-now .rv-stage-dot { border-color: var(--status-warning-solid); background: var(--status-warning-bg); }
 .rv-now .rv-stage-dot::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--status-warning-solid); }
-.rv-version { padding-left: var(--sp-4); border-left: 1px solid var(--border-subtle); font-variant-numeric: tabular-nums; }
+.rv-version { padding-left: var(--sp-4); border-left: var(--hairline) solid var(--border-subtle); font-variant-numeric: tabular-nums; }
 .rv-hint { color: var(--text-secondary); }
 
 /* 第 75 批（V49 评审 §4 第 21 条）：两栏时右栏签发清单很长、滚到底部时左侧预览整块空白——预览栏也停在视口里（右栏短时两栏都停；
@@ -22,39 +22,28 @@
    220px = 页面上边距与停靠间距约 48 + 预览上方说明条与下方按钮约 85 + 滚到底时两栏下方的留白约 72，再留一点余量（1417×869 实测：滚到底预览整块在视口里） */
 @media (min-width: 1281px) {
   .review-preview { position: sticky; top: var(--sp-3); }
-  .review-preview .sp-frame { height: calc(100vh - 220px); min-height: 360px; }
 }
 
 /* 右栏：签发前检查 */
 .review-checks { padding: var(--sp-5); border-radius: var(--r-lg); }
 .review-checks > .section-title { margin: 0 0 var(--sp-2); font-size: var(--fs-body); font-weight: var(--fw-strong); }
-.review-checks > .section-title ~ .section-title { margin-top: var(--sp-5); padding-top: var(--sp-5); border-top: 1px solid var(--border-subtle); }
+.review-checks > .section-title ~ .section-title { margin-top: var(--sp-5); padding-top: var(--sp-5); border-top: var(--hairline) solid var(--border-subtle); }
 .check-list li { gap: 10px; padding: 5px 0; align-items: flex-start; }
 .check-mark { flex: 0 0 18px; width: 18px; height: 18px; margin-top: 2px; border-radius: 50%; display: inline-grid; place-items: center; font-size: var(--fs-xs); line-height: 1; background: var(--bg-muted); }
 .check-ok .check-mark { background: var(--status-success-bg); color: var(--status-success-text); }
 .check-bad .check-mark { background: var(--status-danger-bg); color: var(--status-danger-text); }
 .check-info .check-mark { background: transparent; color: var(--border-hover); }
-.review-actions { margin-top: var(--sp-4); padding-top: var(--sp-4); border-top: 1px solid var(--border-subtle); }
+.review-actions { margin-top: var(--sp-4); padding-top: var(--sp-4); border-top: var(--hairline) solid var(--border-subtle); }
 .review-signer { font-size: var(--fs-xs); line-height: 1.6; }
 /* 第 74 批 FX9（设计评分 P11-1）：页头主按钮旁的“交给谁复核” */
 .rv-assignee { min-width: 150px; max-width: 220px; }
 .rv-assignee-k { font-size: var(--fs-caption); color: var(--text-secondary); white-space: nowrap; }
 
-/* 第 74 批 FX9（设计评分第二轮 P11-1）：复核页页头——按钮一律不折行；窄屏把次要动作收进“⋯”，“交给 / 主按钮”整组可换到下一行 */
+/* 第 74 批 FX9（设计评分第二轮 P11-1）：复核页页头——按钮一律不折行，“交给 / 主按钮”整组可换到下一行 */
 .rv-head-actions { flex-wrap: wrap; justify-content: flex-end; row-gap: var(--sp-2); min-width: 0; }
 .rv-head-actions button, .rv-head-actions .btn-ghost, .rv-head-actions .btn-primary, .rv-head-actions .btn-link { white-space: nowrap; flex: none; }
-.rv-secondary, .rv-submit-group { display: inline-flex; align-items: center; gap: var(--sp-3); flex: none; }
+.rv-submit-group { display: inline-flex; align-items: center; flex: none; }
 .rv-submit-group { gap: var(--sp-2); }
-.rv-more { display: none; position: relative; flex: none; }
-.rv-more > summary { list-style: none; display: inline-flex; align-items: center; justify-content: center; min-width: 36px; cursor: pointer; }
-.rv-more > summary::-webkit-details-marker { display: none; }
-details.rv-more[class] > summary.btn-ghost:not(.pill):not(:has(.step-dot))::before { content: none; display: none; }
-.rv-more > summary svg { width: 16px; height: 16px; }
-.rv-more-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 180px; display: flex; flex-direction: column; padding: 4px; border: 1px solid var(--border-default); border-radius: var(--r-md); background: var(--bg-elevated); box-shadow: var(--shadow-md); }
-.rv-more-item { text-align: left; padding: 8px 12px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-primary); font-size: var(--fs-body); white-space: nowrap; cursor: pointer; }
-.rv-more-item:hover:not(:disabled) { background: var(--bg-hover); }
 @media (max-width: 1180px) {
-  .rv-secondary { display: none; }
-  .rv-more { display: inline-flex; }
   .review-page .page-head .page-title { white-space: normal; flex: 1 1 280px; }
 }

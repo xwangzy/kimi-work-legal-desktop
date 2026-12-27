@@ -58,7 +58,7 @@ test("存不上：问一句；选回去看看就不关，选不要了才关", as
   a.win.close();
   await tick();
   assert.equal(a.win.closed, 0);
-  assert.deepEqual(a.asked, ["有 1 段还没有存上"]);
+  assert.deepEqual(a.asked, ["有 1 处还没有存上"]);
   const b = setup(() => 1, 1);
   b.report(1);
   b.win.close();
@@ -74,5 +74,19 @@ test("界面没有应答：限时后按报过的段数问；别的框架报的�
   assert.equal(s.g.any(), false);
   s.report(3);
   assert.equal(await s.g.settle(), false);
-  assert.deepEqual(s.asked, ["有 3 段还没有存上"]);
+  assert.deepEqual(s.asked, ["有 3 处还没有存上"]);
+});
+
+test("界面应了一声“正在存”：多等一会儿，不按没应答的时限去问；存完照走", async () => {
+  const ipc = new EventEmitter();
+  const wc: any = new EventEmitter();
+  wc.id = 7;
+  wc.send = (_ch: string, token: number) => {
+    ipc.emit("kwl:saving", { sender: wc }, token);
+    setTimeout(() => ipc.emit("kwl:saved", { sender: wc }, token, 0), 150);
+  };
+  const win: any = { webContents: wc, on() {}, isDestroyed: () => false };
+  const g = createUnsavedGuard({ ipcMain: ipc, dialog: { showMessageBox: () => assert.fail("不该问") }, windows: () => [win], fromAppMainFrame: () => true, waitMs: 40, savingMs: 2000 });
+  ipc.emit("kwl:unsaved", { sender: wc }, 1);
+  assert.equal(await g.settle(), true);
 });

@@ -13,8 +13,12 @@ import type { AiBlock } from "./ai-block.ts";
 import type { BoardRow } from "./deadline-board.ts";
 import { issueLine, listIssues } from "./matter-record.ts";
 import { localRunSql, runIsLocal } from "./run-ownership.ts";
-import { withFileVersions } from "./artifact-lineage.ts";
+import { parseJson, type KernelDb } from "../db.ts";
+import { runNaming, withFileVersions } from "./artifact-lineage.ts";
 import { LIVE_ARTIFACT } from "./attempt-supersede.ts";
+import { NOT_PDF_NOTES } from "./pdf-notes.ts";
+import { queuedIn } from "./asked-next.ts";
+import { materialTextOf } from "./material-text.ts";
 
 type Handler = (p: any, id: Identity) => unknown;
 
@@ -113,6 +117,10 @@ export interface TimelineTurn {
   at: string;
   /** 律师说的话；从方法卡片发起的是方法名 */
   ask: string;
+  /** 开始时打的那段话存成了一份案情说明，任务说明里只剩它的名字：原话在这里（V57 第六轮界面评审该改 6） */
+  said?: string;
+  /** 卡片的说明模板：界面照它把他打的字和系统拼的分开 */
+  card?: string;
   title: string | null;
   status: string;
   by: string | null;
@@ -127,10 +135,21 @@ export interface TimelineTurn {
 export interface TimelineThread {
   id: string;
   title: string;
+  /** 同一张卡片做过几回时，这一回是哪一笔 */
+  about?: string;
   last_at: string;
   turns: TimelineTurn[];
   /** 可以接着说：接在哪一次后面、沿用哪些材料 */
-  follow: { run_id: string; document_version_ids: string[] } | null;
+  follow: { run_id: string; document_version_ids: string[]; drafts: ThreadDraft[] } | null;
+}
+export interface ThreadDraft {
+  /** 本事项里有几份同名的，后面写明是哪一笔：“律师函 · 2026年10月花材款” */
+  title: string;
+  version: number;
+  artifact_version_id: string;
+  /** 这一份出过的各版：任务页拿它对上“这份后来又改出了新版” */
+  versions: string[];
+  table?: true;
 }
 
 interface RunLite {
@@ -142,13 +161,7 @@ interface RunLite {
   input_snapshot: string | null;
 }
 
-const json = (s: string | null): any => {
-  try {
-    return JSON.parse(s ?? "{}") ?? {};
-  } catch {
-    return {};
-  }
-};
+const json = (s: string | null): any => parseJson<any>(s, null) ?? {};
 
 /** 答复开头几句：去掉标记，给记录里的一行用。纯函数。 */
 export function replyExcerpt(md: string, max = 160): string {
@@ -183,7 +196,7 @@ export function timeline(d: MatterAskDeps, matterId: string, id: Identity, o: { 
     db,
     matterId,
     db.all<{ artifact_version_id: string; run_id: string | null; kind: string; audience: string; version: number; lineage: string | null; filename: string; storage_uri: string; created_at: string; saved_by: string | null; system: number | null }>(
-      `SELECT artifact_version_id, run_id, kind, audience, version, lineage, filename, storage_uri, created_at, json_extract(CASE WHEN json_valid(manifest) THEN manifest ELSE '{}' END, '$.saved_by') AS saved_by, json_extract(CASE WHEN json_valid(manifest) THEN manifest ELSE '{}' END, '$.system_generated') AS system FROM artifact_versions WHERE matter_id = ? AND status NOT IN ('superseded') ORDER BY created_at`,
+      `SELECT artifact_version_id, run_id, kind, audience, version, lineage, filename, storage_uri, created_at, json_extract(CASE WHEN json_valid(manifest) THEN manifest ELSE '{}' END, '$.saved_by') AS saved_by, json_extract(CASE WHEN json_valid(manifest) THEN manifest ELSE '{}' END, '$.system_generated') AS system FROM artifact_versions WHERE matter_id = ? AND ${NOT_PDF_NOTES} AND status NOT IN ('superseded') ORDER BY created_at`,
       [matterId],
     ),
   );
@@ -218,26 +231,37 @@ export function timeline(d: MatterAskDeps, matterId: string, id: Identity, o: { 
   const root = new Map<string, string>();
   const threads = new Map<string, TimelineThread>();
   const snaps = new Map(rows.map((r) => [r.run_id, json(r.input_snapshot)]));
+  const spokenIn = (goal: string): string => {
+    const file = /《(案情说明（律师口述）[^》]+)》/.exec(goal)?.[1];
+    const dv = file ? db.get<{ v: string }>(`SELECT document_version_id AS v FROM document_versions WHERE matter_id = ? AND filename = ? ORDER BY created_at DESC LIMIT 1`, [matterId, file])?.v : undefined;
+    return dv ? (materialTextOf(db, matterId, dv) ?? "").trim().slice(0, 2000) : "";
+  };
   for (const r of rows) {
     const s = snaps.get(r.run_id);
     const prev = typeof s.followup_of === "string" ? s.followup_of : null;
     const key = (prev && root.get(prev)) || r.run_id;
     root.set(r.run_id, key);
     const ask = String(s.goal ?? "").trim();
-    const title = typeof s.title === "string" && s.title ? s.title : null;
-    const turn: TimelineTurn = { kind: "run", id: r.run_id, at: r.created_at, ask: (title && !prev ? title : ask || title || "").slice(0, 400), title, status: r.status, by: r.created_by === id.userId ? null : who(r.created_by), mine: r.created_by === id.userId, foreign: !runIsLocal(db, r.run_id, d.deviceId), scenario: r.scenario, reply: replyOf(r.run_id), files: filesOf(r.run_id), artifact_version_id: null };
+    // 追问带着整件事的名字（threadTitle），时间线上这一轮写的还是当时说的那句
+    const title = !prev && typeof s.title === "string" && s.title ? s.title : null;
+    const said = spokenIn(ask);
+    const turn: TimelineTurn = { ...(said ? { said } : {}), ...(!prev && typeof s.goal_card === "string" ? { card: s.goal_card } : {}), kind: "run", id: r.run_id, at: r.created_at, ask: (ask || title || "").slice(0, 400), title, status: r.status, by: r.created_by === id.userId ? null : who(r.created_by), mine: r.created_by === id.userId, foreign: !runIsLocal(db, r.run_id, d.deviceId), scenario: r.scenario, reply: replyOf(r.run_id), files: filesOf(r.run_id), artifact_version_id: null };
     const t: TimelineThread = threads.get(key) ?? { id: key, title: (title ?? ask.replace(/\s+/g, " ").slice(0, 40)) || "任务", last_at: r.created_at, turns: [], follow: null };
     t.turns.push(turn);
     t.last_at = r.created_at;
     threads.set(key, t);
   }
+  const naming = runNaming(db, matterId, real);
   for (const t of threads.values()) {
+    // 同一张卡片做过几回的，写明是哪一件：“接着〈律师函 / 催告函 · 2026年10月花材款〉”
+    const about = naming(t.id).about;
+    if (about) (t.about = about), (t.title = `${t.title} · ${about}`);
     const last = t.turns[t.turns.length - 1]!;
     if (last.scenario !== "a1.agent_task" || !last.mine || last.foreign || !["succeeded", "partial"].includes(last.status)) continue;
     const ev = db.get<{ payload: string }>(`SELECT payload FROM run_events WHERE run_id = ? AND type = 'agent.started' ORDER BY event_id DESC LIMIT 1`, [last.id]);
     if (typeof json(ev?.payload ?? null).session_id !== "string") continue;
     const docs = snaps.get(last.id)?.document_version_ids;
-    t.follow = { run_id: last.id, document_version_ids: Array.isArray(docs) ? docs.map(String) : [] };
+    t.follow = { run_id: last.id, document_version_ids: Array.isArray(docs) ? docs.map(String) : [], drafts: draftsOf(db, matterId, t) };
   }
   // 在文书上按意见改：一次修改是一轮，意见原话与结果取自意见的状态记录（这些任务只在发起的那台电脑上有）
   const edits = db.all<{ task_id: string; user_id: string; subject_id: string | null; status: string; created_at: string; finished_at: string | null }>(`SELECT task_id, user_id, subject_id, status, created_at, finished_at FROM short_tasks WHERE matter_id = ? AND kind = 'edit' ORDER BY created_at DESC LIMIT 200`, [matterId]);
@@ -251,10 +275,14 @@ export function timeline(d: MatterAskDeps, matterId: string, id: Identity, o: { 
     const said = [...new Set(mine.map((r) => asked.get(r.subject_id)?.text?.trim()).filter((x): x is string => !!x))];
     const done = mine.filter((r) => json(r.payload).body?.status === "done").length;
     const file = real(a.filename);
+    // 三封“律师函”同名时，改的是哪一笔的那一封：看这条线最早是哪次任务出的
+    const from = arts.filter((x) => x.lineage === a.lineage && x.kind === a.kind && x.run_id).sort((x, y) => x.version - y.version)[0]?.run_id;
+    const about = from ? naming(from).about : null;
     const after = arts.find((x) => x.saved_by && x.lineage === a.lineage && x.kind === a.kind && x.created_at >= e.created_at && x.created_at <= (e.finished_at ? new Date(Date.parse(e.finished_at) + 60_000).toISOString() : end));
     threads.set(e.task_id, {
       id: e.task_id,
-      title: `修改《${name(file)}》`,
+      title: `修改《${name(file)}》${about ? ` · ${about}` : ""}`,
+      ...(about ? { about } : {}),
       last_at: e.created_at,
       follow: null,
       turns: [{ kind: "edit", id: e.task_id, at: e.created_at, ask: said.join("；").slice(0, 400) || "按意见修改", title: null, status: e.status === "done" ? "succeeded" : e.status === "stopped" ? "cancelled" : e.status, by: e.user_id === id.userId ? null : who(e.user_id), mine: e.user_id === id.userId, foreign: false, scenario: null, reply: mine.length > 0 ? `处理了 ${mine.length} 条意见，改了 ${done} 条` : null, files: after ? [{ artifact_version_id: after.artifact_version_id, title: name(real(after.filename)), filename: real(after.filename), kind: after.kind, version: after.version, latest: after.is_latest }] : [], artifact_version_id: a.artifact_version_id }],
@@ -264,6 +292,75 @@ export function timeline(d: MatterAskDeps, matterId: string, id: Identity, o: { 
   const limit = Math.min(Math.max(Number(o.limit) || 40, 1), RUNS_MAX);
   return { threads: all.slice(0, limit), more: all.length > limit || cut };
 }
+
+/** 说“改”指得到的：写出来的 Word、表格，在对方稿子上出的修订稿（V57 第九轮界面评审必改 1：只收一种 Word，点了证据目录、修订稿就认成别的）。 */
+const EDITABLE: Readonly<Record<string, RegExp>> = { agent_report: /\.docx$/i, revision_draft: /\.docx$/i, agent_table: /\.xlsx$/i };
+/** 这件事写出来、可以接着改的文书与表格，Word 在前、最近动过的在前；律师自己改出过新版的，版次写新版的（V56 第七轮界面评审 R3：说“照这个改稿”，要写明改的是哪一份）。 */
+function draftsOf(db: KernelDb, matterId: string, t: TimelineThread): ThreadDraft[] {
+  const out = new Map<string, ThreadDraft>();
+  for (const f of [...t.turns].reverse().flatMap((x) => (x.kind === "run" ? x.files : []))) {
+    if (!EDITABLE[f.kind]?.test(f.filename) || out.has(f.filename)) continue;
+    const all = db.all<{ artifact_version_id: string; kind: string; audience: string; version: number; lineage: string | null; live: number }>(
+      `SELECT artifact_version_id, kind, audience, version, lineage, (${LIVE_ARTIFACT}) AS live FROM artifact_versions WHERE matter_id = ? AND lineage = (SELECT lineage FROM artifact_versions WHERE artifact_version_id = ?) AND kind = ? ORDER BY version DESC`,
+      [matterId, f.artifact_version_id, f.kind],
+    );
+    const newest = all.find((x) => x.live === 1);
+    out.set(f.filename, {
+      title: f.title,
+      version: newest ? withFileVersions(db, matterId, [newest])[0]!.version : f.version,
+      artifact_version_id: newest?.artifact_version_id ?? f.artifact_version_id,
+      versions: all.length > 0 ? all.map((x) => x.artifact_version_id) : [f.artifact_version_id],
+      ...(f.kind === "agent_table" ? { table: true as const } : {}),
+    });
+  }
+  return [...out.values()].sort((a, b) => Number(!!a.table) - Number(!!b.table)).slice(0, 12);
+}
+
+/** 给律师自己看的附件：清单、对照表、测算表。说“改这个稿”指的不是它们。 */
+const SIDE_FILE = /核对清单|对照表|目录|明细|测算|一览|提示|清单$/;
+export interface MatterDraft extends ThreadDraft {
+  /** 写出它的那件事能不能接着说；接不上的（在别的电脑上做的、会话已经没了）到文书页改 */
+  follow: { run_id: string; document_version_ids: string[]; title: string } | null;
+  main: boolean;
+  /** 写出它的那件事里的各次任务：任务页上接着说时，前几轮出的也认得 */
+  runs: string[];
+}
+/**
+ * 本事项写出来、能接着改的，主文书在前、最近的在前（V56 第八轮界面评审 S2、D-618）。同名而不是同一份的（三封律师函）都列，名字后面写明哪一笔。
+ * 上一件是问一句、没有稿子时，律师说“照这个改稿”指的是这里面的某一份。
+ */
+export function matterDrafts(db: KernelDb, matterId: string, threads: readonly TimelineThread[]): MatterDraft[] {
+  const seen = threads.flatMap((t) => (t.follow?.drafts ?? draftsOf(db, matterId, t)).map((x) => ({ x, t })));
+  const ids = new Map<string, Set<string>>();
+  for (const { x } of seen) ids.set(x.title, (ids.get(x.title) ?? new Set()).add(x.artifact_version_id));
+  const used = new Set<string>();
+  const out = new Map<string, MatterDraft>();
+  for (const { x, t } of seen) {
+    const first = out.get(x.artifact_version_id);
+    if (first) {
+      x.title = first.title;
+      continue;
+    }
+    const main = !x.table && !SIDE_FILE.test(x.title);
+    if ((ids.get(x.title)?.size ?? 0) > 1) {
+      const day = t.turns[0]!.at.slice(5, 10).replace("-", "月").replace(/^0/, "");
+      const named = `${x.title} · ${t.about ?? `${day}日起草`}`;
+      x.title = used.has(named) ? `${named}（第 ${out.size + 1} 份）` : named;
+      used.add(x.title);
+    }
+    out.set(x.artifact_version_id, { ...x, follow: t.follow ? { run_id: t.follow.run_id, document_version_ids: t.follow.document_version_ids, title: t.title } : null, main, runs: t.turns.filter((x) => x.kind === "run").map((x) => x.id) });
+  }
+  return [...out.values()].sort((a, b) => Number(b.main) - Number(a.main) || Number(!!a.table) - Number(!!b.table)).slice(0, 24);
+}
+
+/** 接着另一件事说、又用得上刚才那次答复：“照这个改稿”的“这个”。原话与答复一起带过去，出站前照常换代号。 */
+export function saidBefore(d: MatterAskDeps, matterId: string, runId: unknown, id: Identity): { text: string } | null {
+  if (typeof runId !== "string" || !runId) return null;
+  const turn = threadOf(d, matterId, runId, id)?.turns.find((x) => x.kind === "run" && x.id === runId);
+  if (!turn?.mine || !turn.reply) return null;
+  return { text: `律师刚才问：${turn.ask.slice(0, 1000)}\n已经给他的答复：\n${turn.reply}` };
+}
+export const saidLine = (v: { text?: unknown } | null | undefined): string => (typeof v?.text === "string" && v.text ? `【律师说的“这个”“刚才”指下面这次问答，按里面的结论和数字做；和材料对不上的照材料，并说明】\n${v.text}\n【问答到此】\n` : "");
 
 /** 一件事里每一轮的完整答复（抽屉里看）；过长的截断，全文在执行页。 */
 export function threadOf(d: MatterAskDeps, matterId: string, runId: string, id: Identity): TimelineThread | null {
@@ -316,6 +413,11 @@ export function createMatterAskApi(d: MatterAskDeps): Record<string, Handler> {
       return {
         viewing: viewing ? { kind: viewing.kind, id: viewing.id, label: viewing.label } : null,
         follow: pick?.follow ? { ...pick.follow, title: pick.title } : null,
+        /** 本事项写出来的 Word：上一件没有稿子、或话里点名别的那份时用 */
+        drafts: matterDrafts(db, mid, threads),
+        /** 上一次说的话是哪一件、有没有答复：接着另一件事改稿时带上 */
+        last_run: threads.find((t) => t.turns[0]!.kind === "run" && t.turns.some((x) => x.mine && x.scenario === "a1.agent_task"))?.turns.findLast((x) => x.kind === "run" && x.mine && !!x.reply)?.id ?? null,
+        queued: queuedIn(db, mid, id.userId),
         live: live ?? null,
         ai_block: d.aiBlock(mid),
       };

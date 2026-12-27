@@ -26,6 +26,8 @@ export interface MatterEgressContext {
   anonMatterId: string;
   dataLevel: DataLevel;
   basisComplete: boolean;
+  /** 客户授权按旧清单记的，没告知案号会发给数据库：按案号查的请求不发。 */
+  noCaseNumbers?: boolean;
   /** 事项允许的模型端点；none = 不使用模型。 */
   modelEndpoint: "standard" | "byok" | "private" | "mock" | "none";
   preauth: { searchGeneralized: boolean; images: boolean };
@@ -64,6 +66,8 @@ export interface MatterEgressContext {
     fullPseudonym: boolean;
     /** 令牌表版本：内核侧有新条目时递增，闸门据此刷新缓存。 */
     tableVersion: number;
+    /** 别的事项的当事人里必须换成代号的（V56，D-561）：不论写在哪里都换。 */
+    others?: readonly { value: string; category: "person" | "org" }[];
   };
 }
 
@@ -128,7 +132,16 @@ export interface GateUsage {
   reasoning: number;
 }
 
+/** 发给模型的一段文字（替换之后，逐字）。 */
+export interface SentText {
+  sha: string;
+  role: string;
+  text: string;
+}
+
 export interface GateAuthority {
+  /** 任务发给模型的文字：同一任务里重发的不再交；内核存在本机，供律师查看（V56，D-529）。 */
+  sentTexts?(p: { runId: string; requestId: string; parts: { seq: number; sha: string; role: string; text: string }[] }): void;
   /** light：只核对活性与归属（在途复核用），内核可不下发令牌化上下文；结果不得用于令牌化。 */
   authorize(req: { token: string; matterId: string; purpose: GatePurpose; light?: boolean }): Promise<AuthorizeResult>;
   record(rec: GateEgressRecord): void;

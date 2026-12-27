@@ -115,11 +115,6 @@ function readSealed<T>(path: string): Sealed<T> {
   }
 }
 
-/** 封装副本在不在（主进程按文件在不在安排核对：它没有数据库主密钥、读不了内容）。 */
-export function hasSealedLock(keysDir: string): boolean {
-  return existsSync(join(keysDir, SEALED_LOCK_FILE));
-}
-
 /**
  * 封装的工作空间类型：team / personal；没有封装副本为 null；封装副本被改动或不是这个账号的 → team（失败即保守：
  * 锁定与清除照旧要签名信号，个人工作室的签名目录不会列出本人“被移出 / 本人退出”）。
@@ -327,9 +322,4 @@ export function purgeWorkspace(o: { dataRoot: string; workspace: string; allowCu
     // 记录写不进去不回滚清除（资料已删）
   }
   return true;
-}
-
-/** 工作区目录是否还在（用例与主进程核对用）。 */
-export function workspaceExists(dataRoot: string, workspace: string): boolean {
-  return WORKSPACE_NAME_PATTERN.test(workspace) && existsSync(join(dataRoot, workspace));
 }

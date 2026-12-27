@@ -51,7 +51,7 @@ export function MatterIsolation({ matterId }: { matterId: string }) {
       </div>
       {asking && (
         <div className="mm-confirm" role="alertdialog" aria-label="申请撤销隔离">
-          <p>撤销要本所风控确认。确认后，名单外的同事可以再被加进来，由这个事项整理的要点和方法也可以提交到团队或本所。</p>
+          <p>撤销要本所风控确认。确认后，名单外的同事可以再被加进来，由这个事项整理的要点和技能也可以提交到团队或本所。</p>
           <span className="mm-confirm-acts">
             <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={() => void ask()}>
               {busy ? "正在提交…" : "请风控确认"}

@@ -58,7 +58,14 @@ async function routeAlias(): Promise<string> {
   return ((await (await fetch(`http://127.0.0.1:${port}/healthz`)).json()) as { routes: string[] }).routes[0]!;
 }
 
-test("N-01 取消：取消之前发出请求头、取消之后才送请求体的预开请求一律 401——读不到材料、不调上游", { timeout: 60_000 }, async () => {
+/** 工具端点：任务已经取消、结束或换了尝试的，回 200＋协议错误、没有结果（回 401 引擎会当成“要登录”，之后不再重连，D-598）。 */
+const refused = (raw: string) => {
+  assert.equal(statusOf(raw), 200, raw.slice(0, 200));
+  assert.match(raw, /"error":\{"code":-32001/);
+  assert.ok(!raw.includes('"result"'), "不给结果");
+};
+
+test("N-01 取消：取消之前发出请求头、取消之后才送请求体的预开请求一律不执行——读不到材料、不调上游", { timeout: 60_000 }, async () => {
   const { matter, doc } = await ownMatter("cancel");
   const live = liveTaskIdentity(tk, matter.matter_id, "pre_cancel");
   const claims = { tid: live.tid, uid: live.uid, mid: live.mid, rid: live.rid, aid: live.aid, fen: live.fence, jti: "agt_pre_cancel" };
@@ -79,7 +86,7 @@ test("N-01 取消：取消之前发出请求头、取消之后才送请求体的
   pChat.send();
   pStream.send();
   const [rTool, rChat, rStream] = await Promise.all([pTool.done, pChat.done, pStream.done]);
-  assert.equal(statusOf(rTool), 401, rTool.slice(0, 200));
+  refused(rTool);
   assert.ok(!rTool.includes("OWN-MATERIAL-cancel"), "取消之后读不到新材料");
   assert.equal(statusOf(rChat), 401, rChat.slice(0, 200));
   assert.equal(statusOf(rStream), 401, rStream.slice(0, 200));
@@ -87,7 +94,7 @@ test("N-01 取消：取消之前发出请求头、取消之后才送请求体的
   assert.equal(eg.n, 0, "取消之后没有任何上游调用（无出网记录）");
 });
 
-test("N-01 取代：被新尝试取代的旧尝试，其预开请求在取代之后送体 → 401", { timeout: 60_000 }, async () => {
+test("N-01 取代：被新尝试取代的旧尝试，其预开请求在取代之后送体 → 不执行", { timeout: 60_000 }, async () => {
   const { matter, doc } = await ownMatter("fence");
   const live = liveTaskIdentity(tk, matter.matter_id, "pre_fence");
   const tok = mintTaskToken({ tid: live.tid, uid: live.uid, mid: live.mid, rid: live.rid, aid: live.aid, fen: 1, scope: ["tool:legal"] }, 600);
@@ -97,7 +104,7 @@ test("N-01 取代：被新尝试取代的旧尝试，其预开请求在取代之
   tk.kernel.db.run(`INSERT INTO attempts (attempt_id, run_id, seq, status, fence_token) VALUES (?,?,2,'running',2)`, [`${live.aid}_2`, live.rid]);
   p.send();
   const r = await p.done;
-  assert.equal(statusOf(r), 401);
+  refused(r);
   assert.ok(!r.includes("OWN-MATERIAL-fence"));
 });
 
@@ -115,7 +122,7 @@ test("N-01 终态 + 写类工具：任务终止之后才送体的写类调用不
     tk.kernel.db.run(`UPDATE attempts SET status = 'failed' WHERE attempt_id = ?`, [live.aid]);
     p.send();
     const r = await p.done;
-    assert.equal(statusOf(r), 401, r.slice(0, 200));
+    refused(r);
     const ops = tk.kernel.db.all(`SELECT status FROM tool_operations WHERE run_id = ?`, [live.rid]);
     assert.deepEqual(ops, [], "终止之后不预留、不执行副作用调用");
   } finally {

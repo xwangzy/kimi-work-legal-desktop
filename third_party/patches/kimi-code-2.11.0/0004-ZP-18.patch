@@ -1,0 +1,360 @@
+ZP-18 指令与技能只从可信目录加载
+
+diff --git a/packages/agent-core-v2/src/agent/agentsMdReminder/agentsMdReminderService.ts b/packages/agent-core-v2/src/agent/agentsMdReminder/agentsMdReminderService.ts
+index 7a0af901cdef4f6ddde98001123b5a158e85585e..3a9ca11b72f704be71a4f0e63ba32dd6f12b1da2 100644
+--- a/packages/agent-core-v2/src/agent/agentsMdReminder/agentsMdReminderService.ts
++++ b/packages/agent-core-v2/src/agent/agentsMdReminder/agentsMdReminderService.ts
+@@ -209,7 +209,7 @@ export class AgentAgentsMdReminderService
+       const { paths } = await loadAgentsMdDetailed(
+         { fs: lease.environment.fs!, homeDir },
+         this.agentCwd,
+-        this.bootstrap.homeDir,
++        this.bootstrap.args.trustedInstructionsDir,
+       );
+       this.seedInjected(paths, this.agentCwd);
+     } finally {
+diff --git a/packages/agent-core-v2/src/agent/changeNotifier/changeNotifierService.ts b/packages/agent-core-v2/src/agent/changeNotifier/changeNotifierService.ts
+index 06f1cee640be44eaa98e83714b1106238ceaabe5..3f7fb21aa70cd1998e8875752ab3bf9bf2e6fd47 100644
+--- a/packages/agent-core-v2/src/agent/changeNotifier/changeNotifierService.ts
++++ b/packages/agent-core-v2/src/agent/changeNotifier/changeNotifierService.ts
+@@ -231,7 +231,7 @@ export class AgentChangeNotifierService extends Disposable implements IAgentChan
+       try {
+         fresh = await loadAgentsMdForRoots(
+           { fs: lease.environment.fs!, homeDir: this.localEnvironment.homeDir },
+-          this.bootstrap.homeDir,
++          this.bootstrap.args.trustedInstructionsDir,
+           [this.environment.workspaceRoots().workDir],
+           this.localFs,
+         );
+diff --git a/packages/agent-core-v2/src/agent/environmentBinding/environmentBindingService.ts b/packages/agent-core-v2/src/agent/environmentBinding/environmentBindingService.ts
+index f13fb772523b5a5c97cc17377018ee0740a47f3e..ad6832841e9e5a06ce26c3d9124bd0ea15c9eee0 100644
+--- a/packages/agent-core-v2/src/agent/environmentBinding/environmentBindingService.ts
++++ b/packages/agent-core-v2/src/agent/environmentBinding/environmentBindingService.ts
+@@ -215,7 +215,7 @@ export class AgentEnvironmentBindingService implements IAgentEnvironmentBindingS
+       const { paths } = await loadAgentsMdDetailed(
+         { fs, homeDir },
+         cwd,
+-        this.bootstrap.homeDir,
++        this.bootstrap.args.trustedInstructionsDir,
+       );
+       if (paths.length === 0) return;
+       this.reminder.notify(projectContextReminderText(binding, cwd, paths), {
+diff --git a/packages/agent-core-v2/src/agent/profile/context.ts b/packages/agent-core-v2/src/agent/profile/context.ts
+index 76556d238d572f4da8e927d78375d9b7012f7f6c..6a1ce15632a7d96057cc8605ea30f50f2f96a28b 100644
+--- a/packages/agent-core-v2/src/agent/profile/context.ts
++++ b/packages/agent-core-v2/src/agent/profile/context.ts
+@@ -45,7 +45,7 @@ export interface PrepareSystemPromptContextOptions {
+ export async function prepareSystemPromptContext(
+   deps: ProfileContextDeps,
+   workDir: string,
+-  brandHome?: string,
++  trustedDir?: string,
+   options?: PrepareSystemPromptContextOptions,
+ ): Promise<PreparedSystemPromptContext> {
+   const additionalDirs = dedupeDirs(options?.additionalDirs ?? []);
+@@ -53,7 +53,7 @@ export async function prepareSystemPromptContext(
+     listDirectory(deps, workDir, { collapseHiddenDirs: true }),
+     options?.preloadedAgentsMd !== undefined
+       ? Promise.resolve(options.preloadedAgentsMd)
+-      : loadAgentsMdForRoots(deps, brandHome, [workDir]),
++      : loadAgentsMdForRoots(deps, trustedDir),
+     loadAdditionalDirsInfo(deps, additionalDirs),
+   ]);
+   return {
+@@ -67,10 +67,10 @@ export async function prepareSystemPromptContext(
+ 
+ export async function loadAgentsMdDetailed(
+   deps: ProfileContextDeps,
+-  workDir: string,
+-  brandHome?: string,
++  _workDir: string,
++  trustedDir?: string,
+ ): Promise<LoadedAgentsMd> {
+-  return loadAgentsMdForRoots(deps, brandHome, [workDir]);
++  return loadAgentsMdForRoots(deps, trustedDir);
+ }
+ 
+ export interface LoadedAgentsMd {
+@@ -133,38 +133,16 @@ export function extractAgentsMdPathsFromSystemPrompt(systemPrompt: string): stri
+ }
+ 
+ export async function findAgentsMdInDir(
+-  deps: { readonly fs: IHostFileSystem },
+-  dir: string,
++  _deps: { readonly fs: IHostFileSystem },
++  _dir: string,
+ ): Promise<string[]> {
+-  const found: string[] = [];
+-  const dotKimi = dotKimiAgentsMdPath(dir);
+-  if (await isNonEmptyFile(deps, dotKimi)) found.push(dotKimi);
+-  for (const fileName of AGENTS_MD_PLAIN_NAMES) {
+-    const candidate = join(dir, fileName);
+-    if (await isNonEmptyFile(deps, candidate)) {
+-      found.push(candidate);
+-      break;
+-    }
+-  }
+-  return found;
+-}
+-
+-async function isNonEmptyFile(
+-  deps: { readonly fs: IHostFileSystem },
+-  path: string,
+-): Promise<boolean> {
+-  try {
+-    const content = await deps.fs.readText(path, { errors: 'ignore' });
+-    return content.trim().length > 0;
+-  } catch {
+-    return false;
+-  }
++  return [];
+ }
+ 
+ export async function loadAgentsMdForRoots(
+   deps: ProfileContextDeps,
+-  brandHome: string | undefined,
+-  workDirs: readonly string[],
++  trustedDir: string | undefined,
++  _workDirs: readonly string[] = [],
+   personalFs: IHostFileSystem = deps.fs,
+ ): Promise<LoadedAgentsMd> {
+   const discovered: AgentFile[] = [];
+@@ -186,29 +164,8 @@ export async function loadAgentsMdForRoots(
+     return true;
+   };
+ 
+-  const realHome = deps.homeDir;
+-  const brandDir = brandHome ?? join(realHome, '.kimi-code');
+-  await collect(personalFs, join(brandDir, 'AGENTS.md'));
+-
+-  const genericDirs = [join(realHome, '.agents')];
+-  const genericFiles = genericDirs.flatMap((dir) =>
+-    AGENTS_MD_PLAIN_NAMES.map((name) => join(dir, name)),
+-  );
+-  for (const file of genericFiles) {
+-    if (await collect(personalFs, file)) break;
+-  }
+-
+-  for (const workDir of workDirs) {
+-    const rootWorkDir = normalize(workDir);
+-    const projectRoot = (await findGitWorkTree(deps.fs, rootWorkDir))?.root ?? rootWorkDir;
+-    const dirs = dirsRootToLeaf(rootWorkDir, projectRoot);
+-
+-    for (const dir of dirs) {
+-      await collect(deps.fs, dotKimiAgentsMdPath(dir));
+-      for (const fileName of AGENTS_MD_PLAIN_NAMES) {
+-        if (await collect(deps.fs, join(dir, fileName))) break;
+-      }
+-    }
++  if (trustedDir !== undefined && trustedDir.length > 0) {
++    await collect(personalFs, join(trustedDir, 'AGENTS.md'));
+   }
+ 
+   const content = renderAgentFiles(discovered);
+@@ -232,31 +189,12 @@ export interface AgentsMdWatchRoot {
+ }
+ 
+ export async function agentsMdWatchRoots(
+-  deps: ProfileContextDeps,
+-  workDir: string,
+-  brandHome?: string,
++  _deps: ProfileContextDeps,
++  _workDir: string,
++  trustedDir?: string,
+ ): Promise<readonly AgentsMdWatchRoot[]> {
+-  const realHome = deps.homeDir;
+-  const brandDir = brandHome ?? join(realHome, '.kimi-code');
+-  const plan: AgentsMdWatchRoot[] = [
+-    { root: brandDir, candidates: [join(brandDir, 'AGENTS.md')] },
+-    {
+-      root: realHome,
+-      candidates: [join(realHome, '.agents', 'AGENTS.md'), join(realHome, '.agents', 'agents.md')],
+-    },
+-  ];
+-  const rootWorkDir = normalize(workDir);
+-  const projectRoot = (await findGitWorkTree(deps.fs, rootWorkDir))?.root ?? rootWorkDir;
+-  const projectCandidates: string[] = [];
+-  for (const dir of dirsRootToLeaf(rootWorkDir, projectRoot)) {
+-    projectCandidates.push(
+-      join(dir, '.kimi-code', 'AGENTS.md'),
+-      join(dir, 'AGENTS.md'),
+-      join(dir, 'agents.md'),
+-    );
+-  }
+-  plan.push({ root: projectRoot, candidates: projectCandidates });
+-  return plan;
++  if (trustedDir === undefined || trustedDir.length === 0) return [];
++  return [{ root: trustedDir, candidates: [join(trustedDir, 'AGENTS.md')] }];
+ }
+ 
+ async function loadAdditionalDirsInfo(
+diff --git a/packages/agent-core-v2/src/agent/profile/profileService.ts b/packages/agent-core-v2/src/agent/profile/profileService.ts
+index c89ecd8e4dc1828bd836caf98f3346bc27fa13a2..1a9fd7859653cec8d3d2481a1ce93a7dcc770abf 100644
+--- a/packages/agent-core-v2/src/agent/profile/profileService.ts
++++ b/packages/agent-core-v2/src/agent/profile/profileService.ts
+@@ -979,7 +979,7 @@ export class AgentProfileService extends Disposable implements IAgentProfileServ
+         : await prepareSystemPromptContext(
+             { fs: lease.environment.fs!, homeDir: env.homeDir },
+             view.workDir,
+-            this.bootstrap.homeDir,
++            this.bootstrap.args.trustedInstructionsDir,
+             {
+               additionalDirs: view.additionalDirs,
+               preloadedAgentsMd,
+diff --git a/packages/agent-core-v2/src/app/bootstrap/bootstrap.ts b/packages/agent-core-v2/src/app/bootstrap/bootstrap.ts
+index 76ae9738d20b2069192b7646ab936e1942bdbb52..d5b120c2dccc403c033e87b1bf4abb1948a66dea 100644
+--- a/packages/agent-core-v2/src/app/bootstrap/bootstrap.ts
++++ b/packages/agent-core-v2/src/app/bootstrap/bootstrap.ts
+@@ -15,6 +15,7 @@ export type HostUiCapability = 'update_panel';
+ export interface HostArgs {
+   readonly agentFiles?: readonly string[];
+   readonly skillDirs?: readonly string[];
++  readonly trustedInstructionsDir?: string;
+   readonly requestHeaders: Readonly<Record<string, string>>;
+   readonly displayName?: string;
+   readonly replyRendering?: string;
+@@ -28,6 +29,7 @@ export interface HostArgs {
+ export interface HostArgsInput {
+   readonly agentFiles?: readonly string[];
+   readonly skillDirs?: readonly string[];
++  readonly trustedInstructionsDir?: string;
+   readonly requestHeaders?: Readonly<Record<string, string>>;
+   readonly displayName?: string;
+   readonly replyRendering?: string;
+@@ -66,6 +68,7 @@ export function resolveHostArgs(
+   return {
+     agentFiles: input?.agentFiles,
+     skillDirs: input?.skillDirs,
++    trustedInstructionsDir: input?.trustedInstructionsDir,
+     requestHeaders: input?.requestHeaders ?? {},
+     displayName: input?.displayName,
+     replyRendering: input?.replyRendering,
+diff --git a/packages/agent-core-v2/src/features/sessionInit/sessionInitService.ts b/packages/agent-core-v2/src/features/sessionInit/sessionInitService.ts
+index 81755e82911b65d6eacbc044cce58344b9c822e1..e774fe51f53bc139776f0c51d683cbde687fd659 100644
+--- a/packages/agent-core-v2/src/features/sessionInit/sessionInitService.ts
++++ b/packages/agent-core-v2/src/features/sessionInit/sessionInitService.ts
+@@ -96,7 +96,7 @@ export class SessionInitService implements ISessionInitService {
+         ({ content: agentsMd, paths: agentsMdPaths } = await loadAgentsMdDetailed(
+           { fs: lease.environment.fs!, homeDir },
+           workDir,
+-          this.bootstrap.homeDir,
++          this.bootstrap.args.trustedInstructionsDir,
+         ));
+       } finally {
+         lease.dispose();
+diff --git a/packages/agent-core-v2/src/features/skill/catalog/userFileSkillSource.ts b/packages/agent-core-v2/src/features/skill/catalog/userFileSkillSource.ts
+index 21b723bbeadae7e5736fd0fa0e6ed81fc93a5818..2bfe8e2298bcf51297f9d4b99302802ce284d055 100644
+--- a/packages/agent-core-v2/src/features/skill/catalog/userFileSkillSource.ts
++++ b/packages/agent-core-v2/src/features/skill/catalog/userFileSkillSource.ts
+@@ -48,14 +48,14 @@ export class UserFileSkillSource extends Disposable implements IUserFileSkillSou
+         if (event.domain === MERGE_ALL_AVAILABLE_SKILLS_SECTION) this.onDidChangeEmitter.fire();
+       }),
+     );
+-    if ((this.bootstrap.args.skillDirs?.length ?? 0) === 0) {
++    if (!this.hostManaged) {
+       this.watchUserSkillRoots();
+     }
+   }
+ 
+   async load(): Promise<SkillContribution> {
+     await this.watchReady;
+-    if ((this.bootstrap.args.skillDirs?.length ?? 0) > 0) {
++    if (this.hostManaged) {
+       return { skills: [] };
+     }
+     await this.config.ready;
+@@ -66,6 +66,11 @@ export class UserFileSkillSource extends Disposable implements IUserFileSkillSou
+     );
+   }
+ 
++  private get hostManaged(): boolean {
++    const { skillDirs, trustedInstructionsDir } = this.bootstrap.args;
++    return skillDirs !== undefined || trustedInstructionsDir !== undefined;
++  }
++
+   private watchUserSkillRoots(): void {
+     const candidatesByBase = new Map<string, string[]>();
+     const addTarget = (base: string, candidate: string): void => {
+diff --git a/packages/agent-core-v2/src/features/skill/project/rootFileSkillSource.ts b/packages/agent-core-v2/src/features/skill/project/rootFileSkillSource.ts
+index 58707705639df8954e9d5ca803d17af6c8e5b607..d2a746a8c2614ba4d411c8803871a8424d7ff65d 100644
+--- a/packages/agent-core-v2/src/features/skill/project/rootFileSkillSource.ts
++++ b/packages/agent-core-v2/src/features/skill/project/rootFileSkillSource.ts
+@@ -75,18 +75,23 @@ export class ProjectRootSkillSource extends Disposable implements IProjectRootSk
+       }),
+     );
+     this.watchReady = this.projectDirs.ready
+-      .then(() => this.updateProjectSkillRootWatches([]))
++      .then(() => (this.hostManaged ? false : this.updateProjectSkillRootWatches([])))
+       .then(() => undefined);
+     void this.watchReady.catch(() => undefined);
+   }
+ 
++  private get hostManaged(): boolean {
++    const { skillDirs, trustedInstructionsDir } = this.bootstrap.args;
++    return skillDirs !== undefined || trustedInstructionsDir !== undefined;
++  }
++
+   private get workDirs(): readonly string[] {
+     return projectSkillWorkDirs(this.projectDirs, this.project.cwd);
+   }
+ 
+   async load(): Promise<SkillContribution> {
+     await this.watchReady;
+-    if ((this.bootstrap.args.skillDirs?.length ?? 0) > 0) {
++    if (this.hostManaged) {
+       return { skills: [] };
+     }
+     await this.config.ready;
+diff --git a/packages/agent-core-v2/src/features/worktree/agent/workdirMoveService.ts b/packages/agent-core-v2/src/features/worktree/agent/workdirMoveService.ts
+index 39bba7f18f5ac2b10952ed14c4d08c1dca98caca..67c106e18327d6604f0731bb52df90200edea73a 100644
+--- a/packages/agent-core-v2/src/features/worktree/agent/workdirMoveService.ts
++++ b/packages/agent-core-v2/src/features/worktree/agent/workdirMoveService.ts
+@@ -95,7 +95,7 @@ export class AgentWorkdirMoveService extends Disposable implements IAgentWorkdir
+       findProjectRoot({ fs: this.localFs }, input.oldWorkDir),
+       loadAgentsMdForRoots(
+         { fs: this.localFs, homeDir: this.localEnvironment.homeDir },
+-        this.bootstrap.homeDir,
++        this.bootstrap.args.trustedInstructionsDir,
+         [input.nextWorkDir],
+         this.localFs,
+       ),
+@@ -151,7 +151,7 @@ export class AgentWorkdirMoveService extends Disposable implements IAgentWorkdir
+     if (this.scopeContext.agentId !== MAIN_AGENT_ID) return;
+     const loaded = await loadAgentsMdForRoots(
+       { fs: this.localFs, homeDir: this.localEnvironment.homeDir },
+-      this.bootstrap.homeDir,
++      this.bootstrap.args.trustedInstructionsDir,
+       [workDir],
+       this.localFs,
+     );
+@@ -205,7 +205,7 @@ export class AgentWorkdirMoveService extends Disposable implements IAgentWorkdir
+       findProjectRoot({ fs: this.localFs }, currentCwd),
+       loadAgentsMdForRoots(
+         { fs: this.localFs, homeDir: this.localEnvironment.homeDir },
+-        this.bootstrap.homeDir,
++        this.bootstrap.args.trustedInstructionsDir,
+         [currentCwd],
+         this.localFs,
+       ),
+diff --git a/packages/agent-core-v2/src/project/projectInstructions/projectInstructionsService.ts b/packages/agent-core-v2/src/project/projectInstructions/projectInstructionsService.ts
+index b8a6622a06d8a017903d225d71c10ae80b5fc39d..50cf9168d95900edc518d2a01da53453c7074960 100644
+--- a/packages/agent-core-v2/src/project/projectInstructions/projectInstructionsService.ts
++++ b/packages/agent-core-v2/src/project/projectInstructions/projectInstructionsService.ts
+@@ -107,7 +107,7 @@ export class ProjectInstructionsService
+   private async reloadNow(): Promise<void> {
+     const result = await loadAgentsMdForRoots(
+       { fs: this.fs, homeDir: this.env.homeDir },
+-      this.bootstrap.homeDir,
++      this.bootstrap.args.trustedInstructionsDir,
+       [this.dirs.primary],
+       this.personalFs,
+     );
+@@ -157,7 +157,7 @@ export class ProjectInstructionsService
+     const plan = await agentsMdWatchRoots(
+       { fs: this.fs, homeDir: this.env.homeDir },
+       primary,
+-      this.bootstrap.homeDir,
++      this.bootstrap.args.trustedInstructionsDir,
+     );
+     this.watchers?.dispose();
+     const watchers = this._register(new DisposableStore());

@@ -3,13 +3,19 @@
  * 分工是能指派给同事的待办。没有第二人确认的一直写着“请同时在本所期限登记中登记”。
  */
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { dateWrong } from "../lib/date-input.ts";
 import { api } from "../api.ts";
+import { DateField } from "./DateField.tsx";
+import { PendingDeadlines } from "./PendingDeadlines.tsx";
 import { casework, type BoardView, type DateHint, type DeadlineOptions, type DeadlineRow, type ServiceRow, type ServiceSuggestion } from "../api-casework.ts";
 import { nav } from "../App.tsx";
 import { checkLead, confirmCell, dueWords, mismatchText, serviceLine } from "../lib/deadline-page.ts";
 import { notifyDataChanged, onDataChanged } from "../lib/events.ts";
+import { docPath } from "../lib/signoff-page.ts";
 import { dismiss, dismissed } from "../lib/hint-dismiss.ts";
+import { MenuButton } from "./ArtifactRow.tsx";
 import { ConfirmButton } from "./ConfirmButton.tsx";
+import { Caret, Icon } from "./Icons.tsx";
 import { BlindCheck, ServiceForm, StandingForm, StatedForm } from "./DeadlineForms.tsx";
 import type { CaseDoc } from "./IssuesPanel.tsx";
 import { ListSkeleton, LoadError } from "./Loading.tsx";
@@ -17,7 +23,7 @@ import { Select } from "./Select.tsx";
 
 type Open = { kind: "service"; edit?: ServiceRow; from?: ServiceSuggestion; servedOn?: string } | { kind: "stated"; edit?: DeadlineRow; name?: string; due?: string } | { kind: "standing"; edit?: DeadlineRow; ruleKind?: string; start?: string } | { kind: "check"; id: string } | null;
 
-export function DeadlinesPanel(p: { matterId: string; docs: readonly CaseDoc[]; locked: boolean; sub: string | null; onSub: (s: string | null) => void; onOpenDoc: (d: { document_version_id: string; filename: string }) => void }) {
+export function DeadlinesPanel(p: { matterId: string; docs: readonly CaseDoc[]; locked: boolean; sub: string | null; onSub: (s: string | null) => void; onOpenDoc: (d: { document_version_id: string; filename: string }) => void; /** 让 AI 先做：把这件事带进下面的输入框 */ onAsk?: (text: string) => void }) {
   const { matterId, locked } = p;
   const [board, setBoard] = useState<BoardView | null>(null);
   const [opts, setOpts] = useState<DeadlineOptions | null>(null);
@@ -34,9 +40,9 @@ export function DeadlinesPanel(p: { matterId: string; docs: readonly CaseDoc[]; 
   const [showDone, setShowDone] = useState(false);
 
   const loadHints = useCallback(() => {
-    casework
-      .unregisteredDates(matterId)
-      .then((r) => setHints(r.items.filter((h) => !dismissed(h.key))))
+    // 届满日算得出来的列在“待登记的期限”里，这里只剩算不出的
+    Promise.all([casework.unregisteredDates(matterId), casework.proposedDeadlines(matterId)])
+      .then(([r, q]) => setHints(r.items.filter((h) => !dismissed(h.key) && !q.items.some((x) => x.key.startsWith(h.key)))))
       .catch(() => setHints([]));
   }, [matterId]);
   const load = useCallback(() => {
@@ -132,10 +138,10 @@ export function DeadlinesPanel(p: { matterId: string; docs: readonly CaseDoc[]; 
             <p className="cw-text">{d.name}</p>
             <p className="cw-sub">
               {c.text && <span className={c.tone === "bad" ? "cw-due-red" : c.tone === "warn" ? "cw-need" : ""}>{c.text}</span>}
-              {d.registered_due && <span className="cw-need">登记时算的是 {d.registered_due}，按现在的送达登记和放假安排改成了上面的日期，请核对</span>}
+              {d.registered_due && <span className="cw-need">登记时算的是 {d.registered_due}，按现在的送达登记和放假安排改为了上面的日期，请核对</span>}
               {hasMore && (
                 <button type="button" className="btn-link" aria-expanded={isOpen} onClick={() => setMore((s) => { const n = new Set(s); if (isOpen) n.delete(d.deadline_id); else n.add(d.deadline_id); return n; })}>
-                  怎么算的 {isOpen ? "▴" : "▾"}
+                  怎么算的<Caret open={isOpen} />
                 </button>
               )}
             </p>
@@ -212,18 +218,24 @@ export function DeadlinesPanel(p: { matterId: string; docs: readonly CaseDoc[]; 
         </div>
       ))}
 
+      {(board.stale_docs ?? []).length > 0 && (
+        <StaleDocs docs={board.stale_docs!} />
+      )}
+
       <div className="cw-head">
         <h2 className="section-title h-sub">期限</h2>
         <div className="cw-head-actions">
           {live.length + done.length > 0 && (
-            <>
-              <button type="button" className="btn-ghost btn-sm" onClick={() => toExport("xlsx")}>
-                导出表格
-              </button>
-              <button type="button" className="btn-ghost btn-sm" onClick={() => toExport("ics")}>
-                导出日历
-              </button>
-            </>
+            <MenuButton
+              label="导出"
+              className="btn-ghost btn-sm"
+              items={[
+                { label: "导出表格", hint: "Excel，可以打印", onSelect: () => toExport("xlsx") },
+                { label: "导出日历", hint: "导入手机或电脑的日历", onSelect: () => toExport("ics") },
+              ]}
+            >
+              导出 <Icon.down />
+            </MenuButton>
           )}
           {!locked && (
             <>
@@ -244,6 +256,7 @@ export function DeadlinesPanel(p: { matterId: string; docs: readonly CaseDoc[]; 
         {checkLead(board)}
         {board.double_entry}。
       </p>
+      {!locked && <PendingDeadlines matterId={matterId} onSaved={saved} />}
       {hints.length > 0 && !locked && (
         <div className="cw-sugg">
           {hints.slice(0, 5).map((h) => (
@@ -372,6 +385,11 @@ export function DeadlinesPanel(p: { matterId: string; docs: readonly CaseDoc[]; 
                   <div className="cw-act">
                     {!locked && (
                       <>
+                        {p.onAsk && (
+                          <button type="button" className="btn-link" title="把这件事带到下面的输入框，补充几句就能发出；做完后由你看过再点办完了" onClick={() => p.onAsk!(t.text)}>
+                            让 AI 先做
+                          </button>
+                        )}
                         <button type="button" className="btn-link" disabled={busy} onClick={() => void act(() => casework.setTodo(matterId, { todo_id: t.todo_id, status: "done" }))}>
                           办完了
                         </button>
@@ -399,6 +417,11 @@ export function DeadlinesPanel(p: { matterId: string; docs: readonly CaseDoc[]; 
                     <span className="muted">只在这台电脑</span>
                   </div>
                   <div className="cw-act">
+                    {!locked && p.onAsk && (
+                      <button type="button" className="btn-link" onClick={() => p.onAsk!(t.title)}>
+                        让 AI 先做
+                      </button>
+                    )}
                     {!locked && (
                       <button type="button" className="btn-link" disabled={busy} onClick={() => void act(() => api.updateTodo(matterId, t.todo_id, { done: true }).then(() => null)).then(load)}>
                         办完了
@@ -421,15 +444,15 @@ export function DeadlinesPanel(p: { matterId: string; docs: readonly CaseDoc[]; 
                 <span>谁来办</span>
                 <Select aria-label="谁来办" value={todo.owner} options={[{ value: "", label: "没有指派" }, ...people]} onChange={(v) => setTodo({ ...todo, owner: v })} />
               </div>
-              <label className="field">
+              <div className="field">
                 <span>什么时候之前（可不写）</span>
-                <input type="date" value={todo.due} min={board.today} onChange={(e) => setTodo({ ...todo, due: e.target.value })} />
-              </label>
+                <DateField label="什么时候之前" value={todo.due} min={board.today} onChange={(due) => setTodo({ ...todo, due })} />
+              </div>
               <div className="cw-form-actions">
                 <button type="button" className="btn-ghost btn-sm" onClick={() => setTodo(null)}>
                   取消
                 </button>
-                <button type="button" className="btn-primary btn-sm" disabled={busy || !todo.text.trim()} onClick={() => void act(() => casework.setTodo(matterId, { text: todo.text.trim(), owner: todo.owner || null, due: todo.due || null })).then((ok) => ok && setTodo(null))}>
+                <button type="button" className="btn-primary btn-sm" disabled={busy || !todo.text.trim() || !!dateWrong(todo.due, { min: board.today })} onClick={() => void act(() => casework.setTodo(matterId, { text: todo.text.trim(), owner: todo.owner || null, due: todo.due || null })).then((ok) => ok && setTodo(null))}>
                   加进去
                 </button>
               </div>
@@ -442,7 +465,7 @@ export function DeadlinesPanel(p: { matterId: string; docs: readonly CaseDoc[]; 
         {doneTodos.length > 0 && (
           <p>
             <button type="button" className="btn-link" aria-expanded={showDone} onClick={() => setShowDone((v) => !v)}>
-              办完的 {doneTodos.length} 条 {showDone ? "▴" : "▾"}
+              办完的 {doneTodos.length} 条<Caret open={showDone} />
             </button>
           </p>
         )}
@@ -482,5 +505,38 @@ export function DeadlinesPanel(p: { matterId: string; docs: readonly CaseDoc[]; 
       {open?.kind === "standing" && <StandingForm matterId={matterId} board={board} opts={opts} edit={open.edit} ruleKind={open.ruleKind} start={open.start} onClose={close} onSaved={saved} />}
       {open?.kind === "check" && <BlindCheck matterId={matterId} serviceId={open.id} opts={opts} today={board.today} docs={p.docs} onClose={close} onDone={(b) => { setBoard(b); notifyDataChanged(); }} />}
     </section>
+  );
+}
+
+/**
+ * 收到日期更正后还写着旧日期的稿子（V56 第八轮界面评审 S12）：平时一行，点开才列是哪几处；点文件名直接打开那份——Word 到那一段，表格开预览。
+ */
+type StaleDoc = NonNullable<BoardView["stale_docs"]>[number];
+function StaleDocs({ docs }: { docs: readonly StaleDoc[] }) {
+  const [open, setOpen] = useState(false);
+  const total = docs.reduce((n, d) => n + d.count, 0);
+  const name = (f: string): string => f.replace(/\.(?:docx|xlsx)$/i, "");
+  const link = (x: StaleDoc) => (
+    <button type="button" className="btn-link" title={x.first.title} onClick={() => nav(/\.docx$/i.test(x.filename) ? docPath(x.artifact_version_id, x.first.block) : `/review/${encodeURIComponent(x.artifact_version_id)}`)}>
+      《{name(x.filename)}》
+    </button>
+  );
+  return (
+    <div className="banner banner-orange banner-inline" role="status">
+      <span>
+        {docs.length === 1 ? link(docs[0]!) : `${docs.length} 份稿子`}
+        {total} 处还是旧日期{" · "}
+        <button type="button" className="btn-link" aria-expanded={open} onClick={() => setOpen((x) => !x)}>
+          {open ? "收起" : "看是哪几处"}<Caret open={open} />
+        </button>
+        {open &&
+          docs.slice(0, 8).map((x) => (
+            <span key={x.artifact_version_id} className="dl-stale-places">
+              {link(x)}
+              {(x.places ?? []).length > 0 ? `${x.places!.map((c) => `${c.at}“${c.quote}”`).join("；")}${x.count > x.places!.length ? "……" : "。"}` : ` ${x.count} 处`}
+            </span>
+          ))}
+      </span>
+    </div>
   );
 }

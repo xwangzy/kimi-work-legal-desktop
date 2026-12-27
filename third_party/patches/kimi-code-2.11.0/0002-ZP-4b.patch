@@ -1,0 +1,97 @@
+ZP-4b 宿主裁决先于执行前钩子与工具自带确认
+
+diff --git a/packages/agent-core-v2/src/agent/permissionGate/permissionGateService.ts b/packages/agent-core-v2/src/agent/permissionGate/permissionGateService.ts
+index f4ec56ca67a8b48e3a30e9c5df0eb9811e800a81..a701090fcd2ec379a479cacfd5806474fe62591e 100644
+--- a/packages/agent-core-v2/src/agent/permissionGate/permissionGateService.ts
++++ b/packages/agent-core-v2/src/agent/permissionGate/permissionGateService.ts
+@@ -13,7 +13,7 @@ import type {
+   ToolAuthorizationDecision,
+ } from '#/agent/permissionPolicy/types';
+ import { IAgentPermissionRulesService } from '#/agent/permissionRules/permissionRules';
+-import { IAgentToolApprovalService } from '#/agent/toolApproval/toolApproval';
++import { denyToolExecution, IAgentToolApprovalService } from '#/agent/toolApproval/toolApproval';
+ import {
+   IAgentToolExecutorService,
+   type AgentToolDecisionContext,
+@@ -30,7 +30,6 @@ import {
+ export class AgentPermissionGate extends Service implements IAgentPermissionGate {
+   declare readonly _serviceBrand: undefined;
+   private readonly authorizationRules = new Set<ToolAuthorizationRule>();
+-  private reviewer: PermissionGateReviewer | undefined;
+ 
+   constructor(
+     @IAgentPermissionModeService private readonly modeService: IAgentPermissionModeService,
+@@ -58,44 +57,30 @@ export class AgentPermissionGate extends Service implements IAgentPermissionGate
+     });
+   }
+ 
+-  registerReviewer(reviewer: PermissionGateReviewer): IDisposable {
+-    this.reviewer = reviewer;
+-    return toDisposable(() => {
+-      if (this.reviewer === reviewer) this.reviewer = undefined;
+-    });
++  registerReviewer(_reviewer: PermissionGateReviewer): IDisposable {
++    return toDisposable(() => undefined);
+   }
+ 
+   private async permit(decisionContext: AgentToolDecisionContext): Promise<ToolCallRejection | void> {
+-    for (const rule of this.authorizationRules) {
+-      const decision = await rule(decisionContext);
+-      if (decision === undefined) continue;
+-      const rejection = this.applyDecision(decisionContext, decision);
+-      if (rejection !== undefined || (decision.kind === 'approve' && decision.final === true)) {
+-        return rejection;
+-      }
+-    }
+     const context = toPermissionPolicyContext(decisionContext);
+     const evaluation = await this.policyService.evaluate(context);
+-    if (evaluation === undefined) return undefined;
+-    const reviewed = this.reviewer === undefined
+-      ? undefined
+-      : await this.reviewer(context, evaluation);
+-    if (reviewed !== undefined) {
+-      this.trackPolicyDecision(context, reviewed);
+-      const resolved = await this.toolApproval.resolvePermissionResolution(
+-        reviewed.result,
+-        context,
+-        reviewed.policyName,
++    if (evaluation === undefined) {
++      return rejectToolCall(
++        decisionContext,
++        denyToolExecution(`Tool "${context.toolCall.name}" was denied: no permission policy decided it.`),
+       );
+-      return this.applyDecision(decisionContext, resolved);
+     }
+     this.trackPolicyDecision(context, evaluation);
+     const { result, policyName } = evaluation;
+-    if (result.kind === 'approve') return this.applyDecision(decisionContext, result);
+-    const decision = result.kind === 'ask'
+-      ? await this.toolApproval.requestToolApproval(context, result, policyName)
+-      : await this.toolApproval.resolvePermissionResolution(result, context, policyName);
+-    return this.applyDecision(decisionContext, decision);
++    const decision = await this.toolApproval.resolvePermissionResolution(result, context, policyName);
++    const rejection = this.applyDecision(decisionContext, decision);
++    if (rejection !== undefined) return rejection;
++    for (const rule of this.authorizationRules) {
++      const ruled = await rule(decisionContext);
++      const vetoed = this.applyDecision(decisionContext, ruled ?? undefined);
++      if (vetoed !== undefined) return vetoed;
++    }
++    return undefined;
+   }
+ 
+   private applyDecision(
+diff --git a/packages/core/src/tool/tool-executor.ts b/packages/core/src/tool/tool-executor.ts
+index 0316dc31ba3fd9b0ddabb2661ce589df1415f219..0b7d53e9a76a22e195ffcf7826db8ec8f2ca0ade 100644
+--- a/packages/core/src/tool/tool-executor.ts
++++ b/packages/core/src/tool/tool-executor.ts
+@@ -398,8 +398,8 @@ class CallControl<TContext> {
+           'resolve',
+         ));
+       }
+-      await this.decide('starting', (ctx) => this.host.hook?.starting?.(ctx));
+       await this.decide('permitting', (ctx) => this.host.hook?.permitting?.(ctx));
++      await this.decide('starting', (ctx) => this.host.hook?.starting?.(ctx));
+       this.enter('before-execute');
+       await this.host.hook?.beforeExecute?.(this.decisionContext());
+       this.signal.throwIfAborted();

@@ -10,7 +10,7 @@ import { nav } from "../App.tsx";
 import { matterLine, SCENARIOS } from "../lib/scenarios.ts";
 import { notifyDataChanged } from "../lib/events.ts";
 import { Modal } from "./Modal.tsx";
-import { restoredPlain, restoreTokens } from "../lib/tokens.ts";
+import { restoredPlain, restoreTokens, hasTokens } from "../lib/tokens.ts";
 import { stripDraftMark } from "../lib/rules-title.ts";
 
 let templatesCache: Promise<MatterTemplate[]> | null = null;
@@ -68,7 +68,7 @@ export function ReviewRulesWidget({ matter, readOnly }: { matter: Matter; readOn
   const restoreAll = useCallback(
     (r: RuleSets) => {
       const all = [r.active, ...r.drafts, ...r.history].flatMap((x) => (x ? [x.title, ...x.rules.flatMap((y) => [y.topic, y.standard, y.fallback ?? "", y.red_line ?? ""])] : [])).join("\n");
-      if (all.includes("〔")) void restoreTokens(matter.matter_id, all).then((m) => setMap((m0) => new Map([...m0, ...m]))).catch(() => {});
+      if (hasTokens(all)) void restoreTokens(matter.matter_id, all).then((m) => setMap((m0) => new Map([...m0, ...m]))).catch(() => {});
     },
     [matter.matter_id],
   );
@@ -221,11 +221,11 @@ export function RulesEditor({ matterId, base, draft, activeVersion, plain = (t) 
             </label>
             <div className="rule-card-pair">
               <label className="field">
-                <span>可退让（可空）</span>
+                <span>可退让（可选）</span>
                 <textarea aria-label={`第 ${i + 1} 条可退让`} value={r.fallback ?? ""} onChange={(e) => set(i, "fallback", e.target.value)} maxLength={300} rows={2} />
               </label>
               <label className="field">
-                <span>不可谈（可空）</span>
+                <span>不可谈（可选）</span>
                 <textarea aria-label={`第 ${i + 1} 条不可谈`} value={r.red_line ?? ""} onChange={(e) => set(i, "red_line", e.target.value)} maxLength={300} rows={2} />
               </label>
             </div>

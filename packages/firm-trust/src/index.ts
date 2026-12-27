@@ -14,3 +14,4 @@ export * from "./device-anchors.ts";
 export * from "./governance.ts";
 export * from "./purposes.ts";
 export * from "./matter-chain.ts";
+export * from "./improve-signals.ts";

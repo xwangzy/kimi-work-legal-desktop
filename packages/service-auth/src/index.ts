@@ -25,6 +25,8 @@ export interface CapabilityClaims {
   pur?: string | undefined;
   scope: string[]; // e.g. ["tool:legal"], ["model:chat"]
   exp: number; // unix seconds
+  /** 签发时刻（unix 秒）：按醒着的时间算有效期时要用。 */
+  iat?: number | undefined;
 }
 
 const PREFIX = "zrt1.";
@@ -37,8 +39,9 @@ function sign(payload: string, secret: string): string {
   return b64url(createHmac("sha256", secret).update(payload).digest());
 }
 
-export function issueToken(claims: Omit<CapabilityClaims, "exp">, secret: string, ttlSeconds = 900): string {
-  const full: CapabilityClaims = { ...claims, exp: Math.floor(Date.now() / 1000) + ttlSeconds };
+export function issueToken(claims: Omit<CapabilityClaims, "exp" | "iat">, secret: string, ttlSeconds = 900): string {
+  const iat = Math.floor(Date.now() / 1000);
+  const full: CapabilityClaims = { ...claims, iat, exp: iat + ttlSeconds };
   const payload = b64url(JSON.stringify(full));
   return `${PREFIX}${payload}.${sign(payload, secret)}`;
 }
@@ -51,7 +54,8 @@ export class AuthError extends Error {
   }
 }
 
-export function verifyToken(token: string, secret: string, requiredScope: string): CapabilityClaims {
+/** sleptSince：从某一刻（毫秒）起电脑睡了多久；给了就从有效期里扣掉（只有本进程签发、每次另核任务死活的令牌才给）。 */
+export function verifyToken(token: string, secret: string, requiredScope: string, sleptSince?: (at: number) => number): CapabilityClaims {
   if (!token.startsWith(PREFIX)) throw new AuthError("bad token prefix");
   const dot = token.lastIndexOf(".");
   if (dot < 0) throw new AuthError("malformed token");
@@ -67,7 +71,8 @@ export function verifyToken(token: string, secret: string, requiredScope: string
   } catch {
     throw new AuthError("bad claims");
   }
-  if (!claims.exp || claims.exp < Math.floor(Date.now() / 1000)) throw new AuthError("token expired");
+  const slept = claims.iat && sleptSince ? sleptSince(claims.iat * 1000) : 0;
+  if (!claims.exp || claims.exp < Math.floor((Date.now() - slept) / 1000)) throw new AuthError("token expired");
   if (!Array.isArray(claims.scope) || !claims.scope.includes(requiredScope)) {
     throw new AuthError(`missing scope ${requiredScope}`);
   }

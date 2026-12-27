@@ -139,14 +139,15 @@ test("多付、晚于截止日的付款、参数错误：如实提示或拒收",
 // ---- calc.labor 扩展：各月工资由工具求平均；未休年休假工资报酬 ----
 import { calcAnnualLeave, calcLabor, wageOf } from "../src/tools/tools/labor.ts";
 
-test("calc.labor：给各月应得工资由工具求平均（418,637.93 ÷ 12 = 34,886.49），与直接给平均数的结果相同", () => {
+test("calc.labor：给各月应得工资由工具求平均（418,637.93 ÷ 12 = 34,886.49）；相乘时用合计，不丢尾数", () => {
   // 第 56 批真实运行的工资台账合计 418,637.93 元：模型手算成 421,948.27 / 425,258.61 两个错数
   const months = [34_886.49, 34_886.49, 34_886.49, 34_886.49, 34_886.49, 34_886.49, 34_886.49, 34_886.49, 34_886.49, 34_886.49, 34_886.49, 34_886.54];
   assert.equal(wageOf({ monthly_wages_yuan: months }).wage, 34_886.49);
   const a = calcLabor({ start_date: "2021-03-01", end_date: "2026-09-04", kind: "unlawful", monthly_wages_yuan: months });
   const b = calcLabor({ start_date: "2021-03-01", end_date: "2026-09-04", kind: "unlawful", avg_monthly_wage_yuan: 34_886.49 });
-  assert.equal(a.compensation_yuan, b.compensation_yuan);
-  assert.equal(a.compensation_yuan, 418_637.88); // 6 × 34,886.49 × 2
+  // 6 个月 × 2 倍正好是 12 个月的合计：用合计乘除，不先把平均数取到分（V56：199,840÷12×6 算成 99,919.98）
+  assert.equal(a.compensation_yuan, 418_637.93);
+  assert.equal(b.compensation_yuan, 418_637.88); // 只给了平均数：6 × 34,886.49 × 2
   assert.match(a.steps[0]!, /12 个月应得工资合计 418637\.93 元 ÷ 12 = 34886\.49 元/);
   assert.throws(() => calcLabor({ start_date: "2021-03-01", end_date: "2026-09-04", kind: "unlawful", monthly_wages_yuan: months, avg_monthly_wage_yuan: 1 }), /只给一个/);
   assert.throws(() => calcLabor({ start_date: "2021-03-01", end_date: "2026-09-04", kind: "unlawful" }), /avg_monthly_wage_yuan/);
@@ -176,7 +177,7 @@ test("calc.labor wage_table：台账只抄一次，各口径只改“计入哪�
   assert.throws(() => calcLabor({ start_date: "2021-03-01", end_date: "2026-09-04", kind: "unlawful", wage_table: { months, include: ["基本工资", "绩效"] } }), /“绩效”不在台账项目里；台账项目有：基本工资、岗位津贴、加班费、旷工扣款/);
   assert.throws(() => calcLabor({ start_date: "2021-03-01", end_date: "2026-09-04", kind: "unlawful", wage_table: { months, include: ["基本工资"] }, avg_monthly_wage_yuan: 1 }), /只给一个/);
   // 年休假工资同样可以用台账（剔除加班费）
-  assert.equal(calcAnnualLeave({ kind: "annual_leave", wage_table: { months, include: ["基本工资", "岗位津贴"] }, unused_days: 3 }).compensation_yuan, 6_620.7); // 24,000 ÷ 21.75 = 1,103.45；× 3 × 2
+  assert.equal(calcAnnualLeave({ kind: "annual_leave", wage_table: { months, include: ["基本工资", "岗位津贴"] }, unused_days: 3 }).compensation_yuan, 6_620.69); // 24,000 ÷ 21.75 = 1,103.45；× 3 × 2
 });
 
 test("calc.labor annual_leave：工资期间不是离职前十二个月的写进提醒；给了离职日且期间对的不提醒（V55 m25）", () => {

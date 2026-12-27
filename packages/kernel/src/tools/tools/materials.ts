@@ -4,6 +4,7 @@
  */
 import { DomainError, notFound, sha256Hex } from "@zr-legal/domain";
 import type { KernelDb } from "../../db.ts";
+import type { MatterTokenStore } from "../../egress/matter-tokens.ts";
 
 export interface MaterialsReadParams {
   parse_version_id: string;
@@ -22,7 +23,7 @@ export interface MaterialsReadResult {
   text_hash: string;
 }
 
-export function materialsReadExcerpt(db: KernelDb, claimsMatterId: string | undefined, params: MaterialsReadParams, inScope?: (documentVersionId: string) => void): MaterialsReadResult {
+export function materialsReadExcerpt(db: KernelDb, claimsMatterId: string | undefined, params: MaterialsReadParams, inScope?: (documentVersionId: string) => void, tokens?: MatterTokenStore): MaterialsReadResult {
   if (!claimsMatterId) throw new DomainError("forbidden", "令牌未绑定事项", 403);
   if (!params.parse_version_id) throw new DomainError("validation", "需要 parse_version_id", 422);
 
@@ -56,7 +57,8 @@ export function materialsReadExcerpt(db: KernelDb, claimsMatterId: string | unde
   return {
     parse_version_id: params.parse_version_id,
     document_version_id: row.document_version_id,
-    text: content.slice(s, e),
+    // 只取中间一段的，代号也按整份认：流水、名册的中间几行没有列头，单看认不出户名和出生年月（隐私第九轮 P2）
+    text: tokens && (s > 0 || e < content.length) ? tokens.tokenizeRanges(claimsMatterId, content, [{ start: s, end: e }], params.parse_version_id)[0]! : content.slice(s, e),
     char_start: s,
     char_end: e,
     total_chars: content.length,

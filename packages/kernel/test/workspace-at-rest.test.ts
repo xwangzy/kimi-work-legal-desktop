@@ -58,7 +58,7 @@ test("取区密钥失败（解包失败、数据库错误）时运行槽位释�
     trustedRgPath: null,
     manifests: () => [],
     legalMcpTools: [],
-    matterPolicy: () => ({ dataLevel: "L2", basisComplete: true, fetchAllowlist: [], allowedPreauthorizations: [], budget: { maxToolCalls: 10, maxSubagents: 0 }, maxMode: "default", purpose: "legal_analysis" }),
+    matterPolicy: () => ({ dataLevel: "L2", basisComplete: true, fetchAllowlist: [], allowedPreauthorizations: [], budget: { maxToolCalls: 10 }, maxMode: "default", purpose: "legal_analysis" }),
     ioMutex: new Semaphore(1),
     atRest: {
       mode: "required",

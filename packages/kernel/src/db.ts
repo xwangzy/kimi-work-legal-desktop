@@ -35,6 +35,8 @@ export class KernelDb {
     this.db.pragma("busy_timeout = 5000");
     // 删除即覆写空闲页（审计 S3：撤权删除的工作区密钥包裹行、令牌表等不在空闲页残留）
     this.db.pragma("secure_delete = ON");
+    // 排序放不下时 SQLite 会写临时文件，那份文件不加密、读得到正文：只放在内存里（D-741）
+    this.db.pragma("temp_store = MEMORY");
   }
 
   /** 已跑过的与还没跑的迁移（按文件名排序）。 */
@@ -178,4 +180,23 @@ export class KernelDb {
 
 export function nowIso(): string {
   return new Date().toISOString();
+}
+
+/** 读库里的 JSON 列：空的、坏的按 fallback。 */
+export function parseJson<T>(s: string | null | undefined, fallback: T): T {
+  try {
+    return s ? (JSON.parse(s) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** 同上，只认对象：不是对象的（数组、数字、坏的）按空对象。 */
+export function safeJson(s: string | null | undefined): Record<string, any> {
+  try {
+    const v = JSON.parse(s ?? "{}") as unknown;
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, any>) : {};
+  } catch {
+    return {};
+  }
 }

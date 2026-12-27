@@ -46,9 +46,11 @@ test("发送视图与估价：职务后拿不准的姓名列为疑似姓名（�
     const doc = await importText(tk.inv, matter.matter_id, "签收记录.txt", "08-21 门卫刘海代签、次日微信确认入库；业务员方明，电话另附。");
     const pv = await tk.inv("materials.send_preview", { matter_id: matter.matter_id, document_version_id: doc.document_version_id });
     const sus = pv.suspects.map((x: any) => pv.sent_text.slice(x.start, x.end)).sort();
-    assert.deepEqual(sus, ["刘海", "方明"].sort(), JSON.stringify(sus));
+    // 职务后面紧跟、后面又断开的两字名（“业务员方明，”）V57 隐私第十一轮起直接换代号；后面还接着字的（“门卫刘海代签”）仍列出来请律师看
+    assert.deepEqual(sus, ["刘海"], JSON.stringify(sus));
+    assert.equal(pv.sent_text.includes("方明"), false, pv.sent_text);
     const est = await tk.inv("runs.estimate", { matter_id: matter.matter_id, scenario: "s1.contract_review", document_version_ids: [doc.document_version_id] });
-    assert.ok(est.data_where.send_summary.suspects.unreviewed >= 2, JSON.stringify(est.data_where.send_summary.suspects));
+    assert.ok(est.data_where.send_summary.suspects.unreviewed >= 1, JSON.stringify(est.data_where.send_summary.suspects));
   } finally {
     await tk.kernel.close();
   }

@@ -1,5 +1,6 @@
 /*
- * 设计令牌（方案 v4.0 第 2 篇 §5.2，基线来自 Kimi Work 3.2 实测；签约设计资产到位后整体替换）。
+ * 设计令牌（V56：灰阶、Kimi 蓝、状态色与阴影取自原厂 Kimi Code Desktop 1.8.0 的 app-ui/src/style.css，即 kimi.com 生产色板；
+ * 原厂用半透明黑的地方这里写成白底上的等值实色，对比度门禁才算得出。原厂组件自己的 --color-* 变量由 @zr-legal/kimi-ui/vendor.css 提供）。
  * 品牌元素集中在本主题包。
  *
  * 三层（Y4 V-2、#30）：
@@ -7,7 +8,7 @@
  *   ② 语义层：--bg-* / --text-* / --border-* / --status-* / --accent* / --shadow-* 等，组件样式只用这一层；
  *   ③ 组件层：按钮、风险分级、引用四态、高亮、字号 7 级、圆角 5 级。
  * 深色模式（Y4 V-10、#32）：:root[data-theme="dark"] 改写语义层，以及组件层里直接取基础色板的几项（主按钮、风险填充色）；
- *   “纸面”类令牌（--bg-paper、--bg-preview、--text-on-paper*、--hl-*、--paper-*）两套相同——文书预览在深色模式下保持纸面白，
+ *   “纸面”类令牌（--bg-paper、--text-on-paper*、--hl-*、--paper-*）两套相同——文书预览在深色模式下保持纸面白，
  *   纸面上的字、焦点环一律用纸面令牌。深色块只对屏幕生效（@media screen）：任何打印路径都按浅色。
  * 文字层级（由深到浅）：--text-primary > --text-strong > --text-label（标签、图标、辅助说明）> --text-secondary（次级说明）。
  * 门禁：packages/design-tokens/test/tokens.test.ts（深浅两套对比度、深色覆盖完整）与 apps/desktop/test/style-tokens.test.ts
@@ -16,22 +17,31 @@
 :root {
   color-scheme: light;
 
+  /* 窗口高宽的百分之一，按字号换算：整个界面用 zoom 放大后，原生 vh / vw 仍按窗口算，再乘一次倍数就会顶出窗口。
+     --ui-zoom 由 lib/ui-prefs.ts 随“字号”设置；组件样式只用这两个，不直接写 vh / vw */
+  --ui-zoom: 1;
+  --vh: calc(1vh / var(--ui-zoom));
+  --vw: calc(1vw / var(--ui-zoom));
+
   /* ── ① 基础色板（暖灰 + 品牌蓝 + 状态色） ── */
   --p-white: #ffffff;
   --p-black: #000000;
-  --p-ink: #0e1219;
-  --p-gray-25: #fdfcfb;
-  --p-gray-50: #fbfaf9;
-  --p-gray-75: #f9f8f7;
-  --p-gray-100: #f4f3f2;
-  --p-gray-150: #f2f0ed;
-  --p-gray-200: #ebe8e4;
-  --p-gray-250: #eeebe7;
-  --p-gray-300: #e3dfda;
-  --p-gray-400: #d0cbc5;
-  --p-gray-500: #8f8a84;
+  --p-ink: #191919;
+  --p-gray-25: #fcfcfc;
+  --p-gray-50: #f9fbfc;
+  --p-gray-75: #f9f9f9;
+  --p-gray-100: #f5f5f5;
+  --p-gray-150: #f2f3f4;
+  --p-gray-200: #ebeced;
+  --p-gray-250: #ececec;
+  --p-gray-300: #dedede;
+  --p-gray-350: #d1d1d1;
+  --p-gray-375: #c2c2c2;
+  --p-gray-400: #c6c6c6;
+  --p-gray-450: #a3a3a3;
+  --p-gray-500: #8a8a8a;
   /* 第 71 批（V45）：禁用主按钮文字（浅灰底上 3.2:1，看得清又明显是不可点） */
-  --p-gray-550: #85807a;
+  --p-gray-550: #808080;
   --p-gray-600: #666666;
   --p-gray-700: #555555;
   --p-gray-800: #333333;
@@ -43,40 +53,40 @@
   --p-slate-400: #98a2b3;
   --p-slate-600: #475467;
   --p-slate-700: #344054;
-  --p-blue-50: #eef5ff;
-  --p-blue-100: #eff4ff;
-  --p-blue-200: #d6e6ff;
-  --p-blue-500: #167ffb;
-  --p-blue-600: #0a66d1;
-  --p-blue-700: #175cd3;
+  --p-blue-50: #e8f3ff;
+  --p-blue-100: #eff6ff;
+  --p-blue-200: #c5e0ff;
+  --p-blue-500: #1783ff;
+  --p-blue-600: #0a5ad0;
+  --p-blue-700: #084aa8;
   /* Kimi 官方标识的蓝点（素材包 Logomark：#1783FF）；只用于品牌标识 */
   --p-kimi-blue: #1783ff;
-  --p-red-50: #fef3f2;
+  --p-red-50: #fbeaea;
   --p-red-100: #fee4e2;
-  --p-red-200: #fecdca;
+  --p-red-200: #f0cccc;
   --p-red-300: #fda29b;
   --p-red-500: #f04438;
-  --p-red-600: #d92d20;
-  --p-red-700: #b42318;
+  --p-red-600: #c0392b;
+  --p-red-700: #b03225;
   --p-red-800: #912018;
-  --p-orange-25: #fffcf5;
-  --p-orange-50: #fffaeb;
+  --p-orange-25: #fdf8ef;
+  --p-orange-50: #fbf1e0;
   --p-orange-100: #fef0c7;
   --p-orange-150: #fff1c2;
-  --p-orange-200: #fedf89;
+  --p-orange-200: #f0d9b8;
   --p-orange-500: #f79009;
   --p-orange-600: #dc6803;
-  --p-orange-700: #b54708;
-  --p-orange-800: #93370d;
-  --p-green-50: #ecfdf3;
-  --p-green-200: #abefc6;
+  --p-orange-700: #8a5209;
+  --p-orange-800: #6f4207;
+  --p-green-50: #e7f6ee;
+  --p-green-200: #bfe3cc;
   --p-green-500: #12b76a;
-  --p-green-700: #067647;
-  --p-green-800: #05603a;
+  --p-green-700: #0e7a38;
+  --p-green-800: #0a5f2b;
   --p-purple-50: #f4f3ff;
   --p-purple-200: #d9d6fe;
   --p-purple-700: #5925dc;
-  --p-paper: #fffdf9;
+  --p-paper: #ffffff;
   --p-paper-ink: #1f1d1a;
 
   /* ── ② 语义层 ── */
@@ -91,23 +101,31 @@
   /* 分段控件里选中的那一段：浅色与面板同色，深色要比托底亮一档才看得出 */
   --bg-seg-on: var(--bg-surface);
   /* 主区底边内边距：贴底的操作条按它贴到窗口底；窄窗与紧凑密度下由 .main 改小 */
+  --main-pad-t: 36px;
   --main-pad-b: 48px;
   --bg-hover: var(--p-gray-150);
   --bg-hover-soft: var(--p-gray-25);
   --bg-active: var(--p-gray-200);
   --bg-code: var(--p-slate-150);
-  --bg-overlay: rgba(14, 18, 25, 0.28);
+  --bg-overlay: rgba(13, 17, 23, 0.28);
+  /* 菜单与浮层：毛玻璃（原厂 --color-menu-bg / --p-menu-backdrop） */
+  --bg-menu: rgba(255, 255, 255, 0.95);
+  --menu-blur: blur(24px) saturate(1.8);
   --bg-fade: rgba(255, 255, 255, 0);
   /* 文字：主 / 次级（#888 在白底仅 3.5:1 → #666 约 5.7:1，选中行底上仍 ≥ 4.5）/ 标签与图标（比次级深）/ 反白 */
   --text-primary: var(--p-ink);
   --text-secondary: var(--p-gray-600);
+  --text-placeholder: #737373;
   --text-label: var(--p-gray-700);
   --text-strong: var(--p-gray-800);
   --text-on-solid: var(--p-white);
   /* 边框：分割线 / 次按钮与卡片悬停 / 表单控件（非文本对比度 ≥ 3:1） */
-  --border-subtle: var(--p-gray-250);
-  --border-default: var(--p-gray-300);
-  --border-hover: var(--p-gray-400);
+  /* 细线（与原厂 --p-hairline 一致：0.5px，Chromium 会对齐到一个物理像素；低分屏为 1px）。线细了一半，颜色相应加深一档，看上去的轻重不变；
+     低分屏的颜色在本文件末尾改回浅一档 */
+  --hairline: 0.5px;
+  --border-subtle: var(--p-gray-350);
+  --border-default: var(--p-gray-375);
+  --border-hover: var(--p-gray-450);
   --border-strong: var(--p-gray-500);
   --border-dashed: var(--p-gray-400);
   /* 交互：--accent 只用于填充与图形；用作文字的 Kimi 蓝 #167ffb 在白底 3.8:1 不达标 → --accent-text #0a66d1（约 5.5:1，悬停底上仍 ≥ 4.5） */
@@ -115,8 +133,16 @@
   --accent-text: var(--p-blue-600);
   --accent-bg: var(--p-blue-50);
   --accent-border: var(--p-blue-200);
-  --focus-ring: var(--p-blue-600);
-  --focus-glow: rgba(22, 127, 251, 0.2);
+  --focus-ring: var(--p-blue-500);
+  --focus-glow: rgba(23, 131, 255, 0.2);
+  /* 焦点环（原厂 --p-focus-ring-strong）：1px 蓝线加 3px 浅蓝晕；贴边的行用内侧的一种 */
+  --ring: 0 0 0 1px var(--focus-ring), 0 0 0 3px var(--focus-glow);
+  --ring-in: inset 0 0 0 1px var(--focus-ring), inset 0 0 0 3px var(--focus-glow);
+  /* 等待小圆环的底圈（原厂 Spinner 的 track） */
+  --spin-track: color-mix(in srgb, currentColor 28%, transparent);
+  /* 开关的圆钮：深浅两套都是白 */
+  --switch-thumb: var(--text-on-accent);
+  --text-on-accent: var(--p-white);
   /* 状态：文字 / 浅底 / 描边 / 实色（图形、圆点、色条） */
   --status-danger-text: var(--p-red-700);
   --status-danger-strong: var(--p-red-800);
@@ -143,31 +169,31 @@
   --status-neutral-solid: var(--p-slate-400);
   --status-purple-text: var(--p-purple-700);
   --status-purple-bg: var(--p-purple-50);
-  /* 第 75 批（D-332）：事实确认状态角标（预览段落右上角、事项 · 事实）。已确认用律师已确认色、未确认用待判色；框架内手抄值见 lib/safe-preview.ts BASE_STYLE */
-  --fact-confirmed-text: var(--p-purple-700);
-  --fact-confirmed-bg: var(--p-purple-50);
-  --fact-confirmed-border: var(--p-purple-200);
+  /* 第 75 批（D-332）：事实确认状态角标（预览段落右上角、事项 · 事实）。已确认用绿色、未确认用待判色（紫色只给 AI，V57 界面评审第二轮第 25 条）；框架内手抄值见 lib/safe-preview.ts BASE_STYLE */
+  --fact-confirmed-text: var(--p-green-700);
+  --fact-confirmed-bg: var(--p-green-50);
+  --fact-confirmed-border: var(--p-green-200);
   --fact-proposed-text: var(--p-orange-700);
   --fact-proposed-bg: var(--p-orange-50);
   --fact-proposed-border: var(--p-orange-200);
   --fact-proposed-underline: var(--p-orange-500);
   /* 阴影 */
-  --shadow-xs: 0 1px 4px rgba(14, 18, 25, 0.04);
-  --shadow-sm: 0 1px 6px rgba(14, 18, 25, 0.06);
-  --shadow-input: 0 2px 10px rgba(14, 18, 25, 0.05);
+  --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.05), 0 1px 3px rgba(16, 24, 40, 0.06);
+  --shadow-input: 0 5px 16px -4px rgba(0, 0, 0, 0.07);
   /* 首页主输入框（Kimi 首页实测 0 5px 16px -4px，7% 黑） */
-  --shadow-composer: 0 5px 16px -4px rgba(14, 18, 25, 0.07);
-  --shadow-md: 0 8px 24px rgba(16, 24, 40, 0.12);
-  --shadow-lg: 0 24px 60px rgba(14, 18, 25, 0.25);
+  --shadow-composer: 0 5px 16px -4px rgba(0, 0, 0, 0.07);
+  /* 菜单与浮层（原厂 --shadow-menu） */
+  --shadow-menu: 0 6px 18px rgba(0, 0, 0, 0.02), 0 3px 9px rgba(0, 0, 0, 0.04), 0 1px 1px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 4px 12px rgba(16, 24, 40, 0.07), 0 2px 4px rgba(16, 24, 40, 0.05);
+  --shadow-lg: 0 24px 64px rgba(16, 24, 40, 0.18), 0 8px 20px rgba(16, 24, 40, 0.1);
   /* 预览画布（V42）：文书纸放在画布上——画布略深于面板、带极淡 20px 点阵（只在纸外），纸面保持纯白、靠三层投影浮起；
      画布随明暗切换（深色为更深的桌面），纸本身仍用纸面令牌。隔离框架内取不到令牌：lib/safe-preview.ts 手抄，style-tokens.test.ts 核对 */
-  --preview-canvas: #efedea;
+  --preview-canvas: #efefef;
   --preview-canvas-dot: rgba(14, 18, 25, 0.12);
-  --preview-sheet-shadow: 0 0 0 1px rgba(14, 18, 25, 0.05), 0 1px 2px rgba(14, 18, 25, 0.06), 0 6px 20px -6px rgba(14, 18, 25, 0.14);
   --preview-note-shadow: 0 0 0 1px rgba(14, 18, 25, 0.05), 0 1px 2px rgba(14, 18, 25, 0.06), 0 6px 20px -6px rgba(14, 18, 25, 0.14);
   /* 纸面（文书预览、审查工作台原文、评测文书）：深浅两套相同，保持纸面白 */
   --bg-paper: var(--p-paper);
-  --bg-preview: var(--p-white); /* 隔离预览框架（框架内文书自带浅色样式，取不到本页令牌） */
   --text-on-paper: var(--p-paper-ink);
   --text-on-paper-muted: #5c5850;
   /* 纸面上的键盘焦点环（深色模式的 --focus-ring 是浅蓝，画在纸面白上不足 3:1） */
@@ -290,21 +316,25 @@
   --sp-6: 32px;
   --sp-7: 48px;
 
-  /* 圆角 6 级（Y4 V-3；2026-11 对齐 Kimi 首页加 --r-xl）：代号胶囊与标签 / 按钮、输入框、列表项 / 卡片与主区外框 / 弹窗 /
+  /* 圆角 8 级（V56：与原厂 --radius-* 同一套）：代号与小标记 / 复选框、分段里的一段 / 输入框、列表项 / 按钮 / 卡片、菜单、主区外框 / 弹窗 /
      任务主输入框（Kimi 首页实测 24px）/ 胶囊 */
   --r-xs: 4px;
+  --r-in: 6px;
   --r-sm: 8px;
+  --r-btn: 10px;
   --r-md: 12px;
   --r-lg: 16px;
   --r-xl: 24px;
   --r-full: 999px;
 
-  /* 动效（第 51 批，统一等待反馈与状态过渡；见 apps/desktop/src/styles-motion.css）：快 = 悬停与按下，标准 = 状态切换，慢 = 进入动画 */
+  /* 动效（V56：时长与缓动取自原厂 --duration-* / --ease-*；动画写在 apps/desktop/src/styles-motion.css）：
+     快 = 离开与提示气泡，标准 = 悬停、状态切换、菜单弹出，慢 = 弹窗与卡片进场、侧栏宽度 */
   --motion-fast: 120ms;
-  --motion-base: 200ms;
-  --motion-slow: 320ms;
-  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --motion-base: 160ms;
+  --motion-slow: 260ms;
+  --ease-standard: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-out-soft: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   --radius-input: var(--r-xl);
   --radius-card: var(--r-md);
 
@@ -321,6 +351,7 @@
    */
   --scrollbar-size: 0px;
   --ask-dock-h: 96px; /* 事项页底部输入框的高度：由 MatterAsk 量好写在 html 上，这里是没量到时的大约值 */
+  --cw-foot-h: 0px; /* 页面底栏高度：清单的底栏量了写进来，没有底栏的页面是 0 */
   --scrollbar-thumb: color-mix(in srgb, var(--text-primary) 26%, transparent);
   --scrollbar-thumb-hover: color-mix(in srgb, var(--text-primary) 46%, transparent);
 }
@@ -330,38 +361,41 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --bg-main: #1a1918;
-  --bg-sidebar: #141312;
-  --bg-surface: #211f1e;
-  --bg-elevated: #2b2927;
-  --bg-subtle: #1e1d1c;
-  --bg-muted: #252321;
-  --bg-seg-on: #3a3733;
-  --bg-hover: #2c2a28;
-  --bg-hover-soft: #242220;
-  --bg-active: #36332f;
-  --bg-code: #2a2d33;
-  --bg-overlay: rgba(0, 0, 0, 0.55);
-  --bg-fade: rgba(26, 25, 24, 0);
+  --bg-main: #121212;
+  --bg-sidebar: #0d0d0d;
+  --bg-surface: #1f1f1f;
+  --bg-elevated: #292929;
+  --bg-subtle: #181818;
+  --bg-muted: #222222;
+  --bg-seg-on: #383838;
+  --bg-hover: #1e1e1e;
+  --bg-hover-soft: #191919;
+  --bg-active: #2c2c2c;
+  --bg-code: #262626;
+  --bg-overlay: rgba(0, 0, 0, 0.5);
+  --bg-menu: rgba(41, 41, 41, 0.95);
+  --bg-fade: rgba(18, 18, 18, 0);
 
-  --text-primary: #ecebe9;
-  --text-secondary: #a9a59f;
-  --text-label: #c4c0ba;
-  --text-strong: #dcd9d5;
-  --text-on-solid: #141312;
+  --text-primary: #dbdbdb;
+  --text-secondary: #9a9a9a;
+  --text-placeholder: #8f8f8f;
+  --text-label: #b8b8b8;
+  --text-strong: #ededed;
+  --text-on-solid: #121212;
 
-  --border-subtle: #302e2b;
-  --border-default: #3d3a37;
-  --border-hover: #55514c;
-  --border-strong: #7b766f;
-  --border-dashed: #55514c;
+  --border-subtle: #3a3a3a;
+  --border-default: #4a4a4a;
+  --border-hover: #636363;
+  --border-strong: #7a7a7a;
+  --border-dashed: #525252;
 
-  --accent: #3b8efc;
-  --accent-text: #74b0ff;
-  --accent-bg: #172539;
-  --accent-border: #284a75;
-  --focus-ring: #74b0ff;
-  --focus-glow: rgba(116, 176, 255, 0.28);
+  --accent: #1a88ff;
+  --accent-text: #66adff;
+  --accent-bg: #132a43;
+  --accent-border: #1f4a78;
+  --focus-ring: #47a0ff;
+  --focus-glow: rgba(71, 160, 255, 0.28);
+  --text-on-accent: #ffffff;
 
   --status-danger-text: #ff8a80;
   --status-danger-strong: #ffaba3;
@@ -388,28 +422,28 @@
   --status-neutral-solid: #7d8796;
   --status-purple-text: #bba3ff;
   --status-purple-bg: #251d3d;
-  --fact-confirmed-text: #bba3ff;
-  --fact-confirmed-bg: #251d3d;
-  --fact-confirmed-border: #3d3166;
+  --fact-confirmed-text: #5ad39a;
+  --fact-confirmed-bg: #12291e;
+  --fact-confirmed-border: #1f4a35;
   --fact-proposed-text: #fbb24c;
   --fact-proposed-bg: #2c2112;
   --fact-proposed-border: #5a4419;
   --fact-proposed-underline: #f5a02a;
 
-  --shadow-xs: 0 1px 4px rgba(0, 0, 0, 0.3);
-  --shadow-sm: 0 1px 6px rgba(0, 0, 0, 0.35);
-  --shadow-input: 0 2px 10px rgba(0, 0, 0, 0.3);
-  --shadow-composer: 0 5px 16px -4px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
-  --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.6);
-  --preview-canvas: #161514;
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.2);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22), 0 1px 3px rgba(0, 0, 0, 0.18);
+  --shadow-input: 0 5px 16px -4px rgba(0, 0, 0, 0.07);
+  --shadow-composer: 0 5px 16px -4px rgba(0, 0, 0, 0.07);
+  --shadow-menu: 0 6px 18px rgba(0, 0, 0, 0.2), 0 3px 9px rgba(0, 0, 0, 0.24), 0 1px 1px rgba(0, 0, 0, 0.24);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.3), 0 2px 4px rgba(0, 0, 0, 0.24);
+  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.42), 0 8px 20px rgba(0, 0, 0, 0.32);
+  --preview-canvas: #0f0f0f;
   --preview-canvas-dot: rgba(255, 255, 255, 0.07);
-  --preview-sheet-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55), 0 2px 4px rgba(0, 0, 0, 0.35), 0 14px 36px -8px rgba(0, 0, 0, 0.6);
   --preview-note-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06), 0 10px 30px -8px rgba(0, 0, 0, 0.6);
 
-  --btn-primary: #ecebe9;
+  --btn-primary: #dbdbdb;
   --btn-primary-hover: #ffffff;
-  --btn-primary-text: #141312;
+  --btn-primary-text: #121212;
   /* 第 72 批（设计评分第四轮）：深色下压暗的白底按钮（约 #4A4745 实心底）仍像可点——改为几乎不填底、细描边、低对比字，
      与浅色“浅灰底中灰字”同样一眼看出不可点 */
   --btn-primary-disabled: color-mix(in srgb, var(--btn-primary) 6%, var(--bg-surface));
@@ -440,4 +474,10 @@ html.plat-win32 {
   --font-sans: "KWL Metrics", "Segoe UI Variable Text", "Segoe UI", "Noto Sans SC", "Microsoft YaHei UI", sans-serif;
   --font-mono: Consolas, "Noto Sans SC", monospace;
   --scrollbar-size: 10px;
+}
+
+/* 低分屏（Windows 100% 缩放、外接显示器）：细线画成 1px，颜色退回浅一档，两端看上去一样轻 */
+@media screen and (max-resolution: 1.1dppx) {
+  html:root { --hairline: 1px; --border-subtle: #e6e6e6; --border-default: #d9d9d9; --border-hover: #bdbdbd; }
+  html:root[data-theme="dark"] { --border-subtle: #2e2e2e; --border-default: #3c3c3c; --border-hover: #525252; }
 }

@@ -13,7 +13,7 @@
  */
 import { posix } from "node:path";
 import { readZipEntries, readZipSelected, writeZip, type ZipEntryOut } from "./zip.ts";
-import { escapeXml } from "./textmap.ts";
+import { escapeXml, findElement, unescapeXml } from "./textmap.ts";
 
 export interface Run {
   text: string;
@@ -83,7 +83,7 @@ const CT_CORE = "application/vnd.openxmlformats-package.core-properties+xml";
 const IMAGE_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", bmp: "image/bmp", emf: "image/x-emf", wmf: "image/x-wmf", tif: "image/tiff", tiff: "image/tiff" };
 
 /** 本产品的样式编号（正文段落里写的就是这些；套模板时按样式名换成模板里的编号）。 */
-const IDS = { title: "KwlTitle", h1: "KwlHeading1", h2: "KwlHeading2", h3: "KwlHeading3", body: "KwlBody", list: "KwlList", table: "KwlTable", right: "KwlRight" } as const;
+const IDS = { title: "KwlTitle", h1: "KwlHeading1", h2: "KwlHeading2", h3: "KwlHeading3", body: "KwlBody", list: "KwlList", table: "KwlTable", tableM: "KwlTableM", tableS: "KwlTableS", right: "KwlRight" } as const;
 type Role = keyof typeof IDS;
 /** 模板里按样式名认的角色（Word 内置样式名不随界面语言变；正文、表格、落款没有内置对应，用本产品的）。 */
 const TEMPLATE_NAMES: Partial<Record<Role, string>> = { title: "title", h1: "heading 1", h2: "heading 2", h3: "heading 3", list: "list paragraph" };
@@ -117,6 +117,7 @@ ${st(IDS.h3, "heading 3", `<w:keepNext/><w:ind w:firstLineChars="200" w:firstLin
 ${st(IDS.body, "Kwl Body", `<w:ind w:firstLineChars="200" w:firstLine="${f.size * 20}"/>`, "")}
 ${st(IDS.list, "List Paragraph", `<w:ind w:left="${f.size * 20}" w:hanging="${f.size * 10}"/>`, "")}
 ${st(IDS.table, "Kwl Table Text", `<w:spacing w:line="240" w:lineRule="auto"/><w:jc w:val="left"/>`, `<w:sz w:val="${Math.min(f.size, 24)}"/><w:szCs w:val="${Math.min(f.size, 24)}"/>`)}
+${([["tableM", "Kwl Table Text Small", 21], ["tableS", "Kwl Table Text Smaller", 18]] as const).map(([k, name, sz]) => st(IDS[k], name, `<w:spacing w:line="240" w:lineRule="auto"/><w:jc w:val="left"/>`, `<w:sz w:val="${Math.min(f.size, sz)}"/><w:szCs w:val="${Math.min(f.size, sz)}"/>`)).join("\n")}
 ${st(IDS.right, "Kwl Signature", `<w:jc w:val="right"/>`, "")}
 </w:styles>`;
 }
@@ -142,41 +143,76 @@ const CELL_PAD = 108 * 2 + 24;
  * 再放满版心（先让差得少的短列一行放下，余下给仍要折行的列）。长内容的列（设备名称、备注、证明目的）因此分到相近的行数；列很多的证据目录（8 列）表头折行，
  * 不再整表按比例缩到“证明目的”一行 4 个字。连保底都放不下时按保底比例缩。
  */
-function columnWidths(rows: Run[][][], cols: number): number[] {
+type TableSize = "table" | "tableM" | "tableS";
+/**
+ * 逐档放宽：小四、每列至少六个字宽 → 五号 → 小五 → 小五、每列至少四个字。都放不下的，长编号、日期也允许在连字符处折行。
+ * （V56，D-626：真实任务里八列的计算表，几列数字把版心占满，“项目”列只剩一个字宽，十一行摊了七页；证据目录里二十个字的名称排成八行。）
+ */
+const TIERS: readonly { size: TableSize; half: number; least: number }[] = [
+  { size: "table", half: HALF_EM, least: 12 },
+  { size: "tableM", half: 105, least: 12 },
+  { size: "tableS", half: 90, least: 12 },
+  { size: "tableS", half: 90, least: 8 },
+];
+function columnWidths(rows: Run[][][], cols: number): { widths: number[]; size: TableSize } {
   const units = (s: string) => [...s].reduce((n, ch) => n + (ch.codePointAt(0)! > 0x2e7f ? 2 : /[A-Zmw]/.test(ch) ? 1.3 : 1), 0);
   const text = (r: Run[][] | undefined, c: number) => (r?.[c] ?? []).map((x) => x.text).join("");
   const longestRun = (s: string) => Math.max(0, ...(s.match(/[!-~]+/g) ?? []).map(units));
   const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
-  const fill = (ws: number[]) => ws.map((w) => Math.floor((TABLE_WIDTH * w) / sum(ws)));
   const data = rows.length > 1 ? rows.slice(1) : rows;
-  const floor = Array.from({ length: cols }, (_, c) => Math.max(4, ...rows.map((r) => Math.min(18, longestRun(text(r, c))))));
+  const run = Array.from({ length: cols }, (_, c) => Math.max(4, ...rows.map((r) => Math.min(18, longestRun(text(r, c))))));
   const head = Array.from({ length: cols }, (_, c) => units(text(rows[0], c)));
   const longest = Array.from({ length: cols }, (_, c) => Math.max(0, ...data.map((r) => units(text(r, c)))));
-  // 数据一行放得下的宽度；放满版心时先让差得少的短列（“证据1”“第1、2项”）一行放下，余下给仍要折行的长内容列
-  const oneLine = floor.map((f, c) => CELL_PAD + HALF_EM * Math.max(f, Math.ceil(longest[c]!)));
-  const spread = (ws: number[]) => {
-    const out = ws.slice();
-    let spare = TABLE_WIDTH - sum(out);
-    for (const c of out.map((_, i) => i).filter((i) => oneLine[i]! > out[i]!).sort((a, b) => oneLine[a]! - out[a]! - (oneLine[b]! - out[b]!))) {
-      if (oneLine[c]! - out[c]! > spare) break;
-      spare -= oneLine[c]! - out[c]!;
-      out[c] = oneLine[c]!;
+  let last: { widths: number[]; size: TableSize } | null = null;
+  for (const { size, half, least } of TIERS) {
+    if (last && least < 12) break;
+    // 字多的列不能窄到一行一两个字：至少留 least（半个字宽计）；两行就放得下的，按两行的宽度，余下给长内容列
+    const floor = run.map((f, c) => Math.max(f, Math.min(least, Math.ceil(longest[c]! / 2))));
+    // 数据一行放得下的宽度；放满版心时先让差得少的短列（“证据1”“第1、2项”）一行放下，余下给仍要折行的长内容列
+    const oneLine = floor.map((f, c) => CELL_PAD + half * Math.max(f, Math.ceil(longest[c]!)));
+    const spread = (ws: number[]) => {
+      const out = ws.slice();
+      let spare = TABLE_WIDTH - sum(out);
+      for (const c of out.map((_, i) => i).filter((i) => oneLine[i]! > out[i]!).sort((a, b) => oneLine[a]! - out[a]! - (oneLine[b]! - out[b]!))) {
+        if (oneLine[c]! - out[c]! > spare) break;
+        spare -= oneLine[c]! - out[c]!;
+        out[c] = oneLine[c]!;
+      }
+      const wrapping = out.map((_, i) => i).filter((i) => oneLine[i]! > out[i]!);
+      const take = wrapping.length > 0 ? wrapping : out.map((_, i) => i);
+      const base = sum(take.map((i) => out[i]!));
+      for (const i of take) out[i] = Math.floor(out[i]! + (spare * out[i]!) / base);
+      return out;
+    };
+    for (let lines = 1; lines <= 60; lines += 1) {
+      const headLines = lines <= 2 ? 1 : lines <= 6 ? 2 : 3;
+      const ws = floor.map((f, c) => CELL_PAD + half * Math.max(f, Math.ceil(head[c]! / headLines), Math.ceil(longest[c]! / lines)));
+      if (sum(ws) > TABLE_WIDTH) continue;
+      const got = { widths: spread(ws), size };
+      // 一格折到八行以上、而内容最长的那一列还不到十二个字宽（或者不到七个字宽）：再小一号看看；都一样挤的，用最后放得下的那一档
+      const main = longest.indexOf(Math.max(...longest));
+      const room = (got.widths[main]! - CELL_PAD) / half;
+      if (room >= 24 || (lines <= 8 && room >= Math.min(14, longest[main]!))) return got;
+      last = got;
+      break;
     }
-    const wrapping = out.map((_, i) => i).filter((i) => oneLine[i]! > out[i]!);
-    const take = wrapping.length > 0 ? wrapping : out.map((_, i) => i);
-    const base = sum(take.map((i) => out[i]!));
-    for (const i of take) out[i] = Math.floor(out[i]! + (spare * out[i]!) / base);
-    return out;
-  };
-  for (let lines = 1; lines <= 60; lines += 1) {
-    const headLines = lines <= 2 ? 1 : lines <= 6 ? 2 : 3;
-    const ws = floor.map((f, c) => CELL_PAD + HALF_EM * Math.max(f, Math.ceil(head[c]! / headLines), Math.ceil(longest[c]! / lines)));
-    if (sum(ws) <= TABLE_WIDTH) return spread(ws);
   }
-  return fill(floor.map((f) => CELL_PAD + HALF_EM * f));
+  if (last) return last;
+  const ws = run.map((f, c) => CELL_PAD + 90 * Math.max(Math.min(f, 10), Math.min(8, Math.ceil(longest[c]!))));
+  return { widths: ws.map((w) => Math.floor((TABLE_WIDTH * w) / sum(ws))), size: "tableS" };
 }
 
 /** 正文块 → document.xml 的 body 内容（样式写本产品编号）。 */
+/**
+ * 段首编号后面的空格写成不间断空格：正文两端对齐，一行里只有这一个普通空格时，整行的余量都会撑在编号后面，
+ * “1.”和“请求”之间时宽时窄（V57 仲裁申请书真实任务，预览里看出来的）。
+ */
+const LEAD_NO = /^(\s*(?:\d{1,2}(?:[.．]\d{1,2})*[.．、]?|[（(](?:\d{1,2}|[一二三四五六七八九十]{1,3})[）)]|第[一二三四五六七八九十百\d]{1,5}条)) +(?=\S)/;
+function fixedGap(runs: Run[]): Run[] {
+  const [first, ...rest] = runs;
+  return first && LEAD_NO.test(first.text) ? [{ ...first, text: first.text.replace(LEAD_NO, "$1\u00a0") }, ...rest] : runs;
+}
+
 export function blocksToBodyXml(blocks: DocBlock[]): string {
   const out: string[] = [];
   for (const b of blocks) {
@@ -186,7 +222,7 @@ export function blocksToBodyXml(blocks: DocBlock[]): string {
       out.push(b.pageBreakBefore ? h.replace(`<w:pStyle w:val="${IDS[b.kind]}"/>`, `<w:pStyle w:val="${IDS[b.kind]}"/><w:pageBreakBefore/>`) : h);
     }
     else if (b.kind === "p") {
-      const p = para(IDS.body, b.runs);
+      const p = para(IDS.body, fixedGap(b.runs));
       // 合同签署页（第 35 批）：签署行左对齐、不缩进，第一行另起一页；与下一行同页
       const extra = `${b.keepNext || b.sign ? "<w:keepNext/>" : ""}${b.pageBreakBefore ? "<w:pageBreakBefore/>" : ""}${b.sign ? '<w:ind w:firstLineChars="0" w:firstLine="0"/><w:jc w:val="left"/>' : b.flush ? '<w:ind w:firstLineChars="0" w:firstLine="0"/>' : ""}`;
       out.push(extra ? p.replace(`<w:pStyle w:val="${IDS.body}"/>`, `<w:pStyle w:val="${IDS.body}"/>${extra}`) : p);
@@ -207,7 +243,8 @@ export function blocksToBodyXml(blocks: DocBlock[]): string {
       // 签署栏画成的表（第 35 批 R6）：另起一页、不画框线
       const border = (side: string) => (b.borderless ? `<w:${side} w:val="nil"/>` : `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="000000"/>`);
       if (b.pageBreakBefore) out.push(`<w:p><w:pPr><w:pageBreakBefore/></w:pPr></w:p>`);
-      const widths = columnWidths(b.rows, cols);
+      const { widths, size } = columnWidths(b.rows, cols);
+      const cellStyle = IDS[size];
       const grid = widths.map((w) => `<w:gridCol w:w="${w}"/>`).join("");
       // 首行是表头：跨页时在每页重复（第 32 批，设备清单、证据目录常跨页）；
       // 每行不拆到两页（第 33 批，Word 实开：证据目录一行拆开后末页只剩表头与一个字；行高超过一页时 Word 仍会拆）
@@ -215,7 +252,9 @@ export function blocksToBodyXml(blocks: DocBlock[]): string {
         .map((r, i) => {
           const cells = Array.from({ length: cols }, (_, c) => r[c] ?? []);
           // 格内上下居中（汉字与纯数字的格行高不同，顶端对齐时看着错位）；表头左右居中，并与第一行数据同页（第 33 批：行不拆后表头曾独自留在页末）
-          const cellPara = (runs: Run[]) => (i === 0 ? para(IDS.table, runs.map((x) => ({ ...x, bold: true }))).replace(`<w:pStyle w:val="${IDS.table}"/>`, `<w:pStyle w:val="${IDS.table}"/><w:keepNext/><w:jc w:val="center"/>`) : para(IDS.table, runs));
+          // “合计”行不单独落到下一页（V56 真实任务 n5）：它的上一行与它同页
+          const withTotal = i > 0 && i === b.rows.length - 2 && /^(?:合计|总计|共计)/.test((b.rows.at(-1)?.[0] ?? []).map((x) => x.text).join("").trim());
+          const cellPara = (runs: Run[]) => withTotal ? para(cellStyle, runs).replace(`<w:pStyle w:val="${cellStyle}"/>`, `<w:pStyle w:val="${cellStyle}"/><w:keepNext/>`) : (i === 0 ? para(cellStyle, runs.map((x) => ({ ...x, bold: true }))).replace(`<w:pStyle w:val="${cellStyle}"/>`, `<w:pStyle w:val="${cellStyle}"/><w:keepNext/><w:jc w:val="center"/>`) : para(cellStyle, runs));
           return `<w:tr><w:trPr><w:cantSplit/>${i === 0 ? "<w:tblHeader/>" : ""}</w:trPr>${cells.map((runs, c) => `<w:tc><w:tcPr><w:tcW w:w="${widths[c]}" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>${cellPara(runs)}</w:tc>`).join("")}</w:tr>`;
         })
         .join("");
@@ -597,6 +636,62 @@ export function keepHouseMark(source: Buffer, out: Buffer): Buffer {
   return writeZip([...files.entries()].map(([name, data]) => ({ name, data })));
 }
 
+/** 正文里的表格（不含套在里面的）：位置、现在的列宽、按现在的内容该用的列宽；有合并单元格、行列对不齐的不算。 */
+function tablesOf(xml: string): { start: number; end: number; now: number[]; fit: number[] | null; size: TableSize }[] {
+  const out: ReturnType<typeof tablesOf> = [];
+  const inside = (s: string, name: string): string[] => {
+    const all: string[] = [];
+    for (let e = findElement(s, name); e; e = findElement(s, name, e.end)) all.push(s.slice(e.start, e.end));
+    return all;
+  };
+  for (let t = findElement(xml, "w:tbl"); t; t = findElement(xml, "w:tbl", t.end)) {
+    const tbl = xml.slice(t.start, t.end);
+    const now = [...tbl.matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => Number(m[1]));
+    const plain = !/<w:(?:gridSpan|vMerge|hMerge)\b/.test(tbl) && tbl.indexOf("<w:tbl>", 1) < 0;
+    const rows = plain ? inside(tbl, "w:tr").map((r) => inside(r, "w:tc").map((c) => [{ text: inside(c, "w:p").map((p) => [...p.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map((m) => unescapeXml(m[1]!)).join("")).sort((a, b) => b.length - a.length)[0] ?? "" }])) : [];
+    const best = now.length > 0 && rows.length > 0 && rows.every((r) => r.length === now.length) ? columnWidths(rows, now.length) : null;
+    out.push({ ...t, now, fit: best?.widths ?? null, size: best?.size ?? "table" });
+  }
+  return out;
+}
+
+/**
+ * 改过草稿以后按新内容重算列宽（V56，真实任务评分：复核让某一格加长，改完还按原来的宽度排，一行三四个字、占了半页）。
+ * 只动生成时由我们定的列宽：改之前的宽度与按当时内容算出来的一致才重算；律师自己调过的、有合并单元格的、增删过表格的不动。
+ */
+export function refitTables(source: Buffer, out: Buffer): Buffer {
+  if (!isHouseStyled(source)) return out;
+  const DOC = "word/document.xml";
+  const before = tablesOf(readZipSelected(source, (n) => n === DOC).get(DOC)?.toString("utf8") ?? "");
+  if (before.length === 0) return out;
+  const files = readZipEntries(out);
+  let xml = files.get(DOC)?.toString("utf8") ?? "";
+  const after = tablesOf(xml);
+  if (after.length !== before.length) return out;
+  // 早先生成的稿子样式表里没有后两档字号：没有的仍用小四，不写一个找不到的样式名
+  const sizes = new Set([...(files.get("word/styles.xml")?.toString("utf8") ?? "").matchAll(/w:styleId="(KwlTable[MS]?)"/g)].map((m) => m[1]!));
+  const same = (a: readonly number[], b: readonly number[] | null): boolean => !!b && a.length === b.length && a.every((x, i) => x === b[i]);
+  let changed = false;
+  for (let i = after.length - 1; i >= 0; i -= 1) {
+    const a = after[i]!;
+    if (!a.fit || same(a.now, a.fit) || !same(before[i]!.now, before[i]!.fit) || !same(a.now, before[i]!.now)) continue;
+    let g = 0;
+    const cols = a.fit.length;
+    let c = 0;
+    const tbl = xml
+      .slice(a.start, a.end)
+      .replace(/<w:gridCol w:w="\d+"\/>/g, () => `<w:gridCol w:w="${a.fit![g++]}"/>`)
+      .replace(/<w:tcW w:w="\d+" w:type="dxa"\/>/g, () => `<w:tcW w:w="${a.fit![c++ % cols]}" w:type="dxa"/>`)
+      .replace(/<w:pStyle w:val="KwlTable[MS]?"\/>/g, () => `<w:pStyle w:val="${sizes.has(IDS[a.size]) ? IDS[a.size] : IDS.table}"/>`);
+    if (c % cols !== 0) continue; // 有的格没写宽度，对不上列
+    xml = xml.slice(0, a.start) + tbl + xml.slice(a.end);
+    changed = true;
+  }
+  if (!changed) return out;
+  files.set(DOC, Buffer.from(xml, "utf8"));
+  return writeZip([...files.entries()].map(([name, data]) => ({ name, data })));
+}
+
 /** 是不是本产品生成、可以重新套版式的文件（看 core.xml 的标记）。 */
 export function isHouseStyled(docx: Buffer): boolean {
   try {
@@ -606,6 +701,12 @@ export function isHouseStyled(docx: Buffer): boolean {
     return false;
   }
 }
+
+/** 缺省字号、行距是“一页纸”那一套（宋体五号、单倍行距）。 */
+const isCompact = (stylesXml: string): boolean => {
+  const d = /<w:docDefaults>[\s\S]*?<\/w:docDefaults>/.exec(stylesXml)?.[0] ?? "";
+  return d.includes('<w:sz w:val="21"/>') && d.includes('w:line="264"');
+};
 
 /**
  * 导出时重新套版式（律所函头、字体、模板）：在原包上**只换**样式表、页眉页脚与最后的页面设置，其余部件（批注、脚注、图片、修订、编号）原样保留——
@@ -618,6 +719,8 @@ export function restyleDocx(docx: Buffer, style: HouseStyle, template: TemplateP
   const ctRaw = files.get("[Content_Types].xml")?.toString("utf8");
   if (!docXml || !ctRaw) return docx;
   if ((docXml.match(/<w:sectPr\b/g) ?? []).length > 1) return docx;
+  // “一页纸”的紧凑版面是律师要的篇幅，不随本所的正文字号走：换回小四、一倍半行距就成了两页（V57 真实任务：写稿时数出来 1 页，下载成了 2 页）
+  if (isCompact(files.get("word/styles.xml")?.toString("utf8") ?? "")) style = { ...style, body: "song-wuhao-compact" };
   const relsName = "word/_rels/document.xml.rels";
   let rels = files.get(relsName)?.toString("utf8") ?? relsXml([]);
   let ct = ctRaw;
@@ -690,9 +793,34 @@ const PAREN_SIGN_LINE = /^[^。；！？]{2,36}[（(](?:签名|签字|盖章|签
 /** 附页表上方的表名，写成了正文一行（“被告证据目录：”）。 */
 const ANNEX_TITLE_LINE = /^.{0,16}(?:目录|清单|明细表?|一览表|对照表|计算表)[:：]?$/;
 
+/** 日子还空着的落款日期（“2026年12月【待填】日”“2026年12月　　日”）与“申请日期：”一类。 */
+const OPEN_DATE = /^(?:(?:\d{4}|【待填】|[\s\u3000_＿]*)\s*年[\s\u3000_＿]*(?:\d{1,2}|【待填】)?[\s\u3000_＿]*月[\s\u3000_＿]*(?:\d{1,2}|【待填】)?[\s\u3000_＿]*日|(?:申请|提交|答辩|发函|回函|落款)日期[:：].{0,20})$/;
+/** 联系方式：写在正文末尾，不夹在单位名称与日期之间、也不拖在日期后面。 */
+const CONTACT_LINE = /^(?:联系人|联系电话|电话|手机|联系地址|通讯地址|地址|电子邮箱|邮箱|传真)\s*[:：]/;
+
+/** 函件末尾的联系方式挪到落款前面（V57 律师评审：两份函的公司名称、联系人、电话都在左边，只有日期在右边）。 */
+function contactFirst(out: DocBlock[]): void {
+  const text = (b: DocBlock | undefined): string => (b?.kind === "p" && !b.sign ? b.runs.map((r) => r.text).join("").trim() : "");
+  let end = out.length - 1;
+  while (end >= 0 && out[end]!.kind === "blank") end -= 1;
+  let from = end;
+  while (from > 0 && end - from < 7 && ((t) => t !== "" && t.length <= 60 && !/^此\s*致/.test(t) && (CONTACT_LINE.test(t) || SIGNATURE_LINE.test(t) || OPEN_DATE.test(t) || ORG_SIGN_LINE.test(t) || PAREN_SIGN_LINE.test(t)))(text(out[from]))) from -= 1;
+  // “此致”单独一行时，下面那一行是受文单位，不是落款；“此致 某某公司”写在一行的，下面就是落款
+  if (/^此\s*致\s*[：:]?$/.test(text(out[from]))) from += 1;
+  const tail = out.slice(from + 1, end + 1);
+  const contact = tail.filter((b) => CONTACT_LINE.test(text(b)));
+  const sign = tail.filter((b) => !contact.includes(b));
+  // 只管单位名义的函：当事人自己的“电话：”写在首部；没有落款行的不动
+  // 两家单位各带联系方式的也不动，挪了就分不清电话是谁的
+  if (contact.length === 0 || sign.filter((b) => ORG_SIGN_LINE.test(text(b)) || /律师事务所/.test(text(b))).length !== 1) return;
+  out.splice(from + 1, tail.length, ...contact, ...sign);
+}
+
 /** 把文末连续的落款行改成右对齐（Markdown 转换与 createDocx 共用）。 */
 export function alignSignature(blocks: DocBlock[]): DocBlock[] {
-  const out = blocks.slice();
+  // “此致”写成了小标题的，按正文排，不加粗
+  const out = blocks.map((b): DocBlock => ((b.kind === "h1" || b.kind === "h2" || b.kind === "h3") && /^(?:此\s*致|敬\s*礼)[，,：:！!]?$/.test(b.text.trim()) ? { kind: "p", runs: [{ text: b.text.trim() }] } : b));
+  contactFirst(out);
   // 文末是附页表（证据目录、计算表）时，落款在附页之前：跳过末尾的表格与它的小标题再找（第 32 批，复核 A-06）
   let end = out.length - 1;
   // 附页标题的位置（落款认出来之后，附页另起一页）
@@ -743,26 +871,46 @@ export function alignSignature(blocks: DocBlock[]): DocBlock[] {
   }
   // 落款后面的“附：……”清单（副本份数、证据套数）不是落款，也不该挡住落款：跳过它再找
   // （V18 第 43 批真实回归：强制执行申请书“年 月 日”后接一行“附：执行依据副本【待填】份；……”，落款三行都排成了正文）
+  // 各段之间的空行不挡（V56 真实任务 n5：“附：……”与日期之间空了一行，落款两行都排在左边）
+  const isBlank = (b: DocBlock | undefined): boolean => b?.kind === "blank" || (b?.kind === "p" && !b.sign && b.runs.every((r) => !r.text.trim()));
+  while (end >= 0 && isBlank(out[end])) end -= 1;
   for (let skipped = 0; end >= 0 && skipped < 2; skipped += 1) {
     const b = out[end]!;
     if (b.kind !== "p" || !/^附(?:件)?\s*[:：]/.test(b.runs.map((r) => r.text).join("").trim())) break;
     end -= 1;
+    while (end >= 0 && isBlank(out[end])) end -= 1;
   }
   let aligned = 0;
   for (let k = end, n = 0; k >= 0 && n < 6; k -= 1, n += 1) {
     const b = out[k]!;
+    if (aligned > 0 && isBlank(b) && !isBlank(out[k - 1])) continue;
     if (b.kind !== "p" || b.sign) break;
     const text = b.runs.map((r) => r.text).join("").trim();
     const above = k > 0 && out[k - 1]!.kind === "p" ? (out[k - 1] as { runs: { text: string }[] }).runs.map((r) => r.text).join("").trim() : "";
     // 单位、部门行只在下面已经认出日期或署名时才算落款；“此致”下面那一行是受文单位，不算
     const org = aligned > 0 && ORG_SIGN_LINE.test(text) && !/^(?:此\s*致|致)[，,：:]?$/.test(above);
-    const signed = SIGNATURE_LINE.test(text) || (aligned > 0 && PAREN_SIGN_LINE.test(text));
+    const signed = SIGNATURE_LINE.test(text) || OPEN_DATE.test(text) || (aligned > 0 && PAREN_SIGN_LINE.test(text));
     if (text.replace(/[\s_＿]+$/, "").length > 40 || !(signed || org)) break;
     // 落款各行与下一行同页，最后一行除外（第 35 批 R3：律所、经办律师、日期三行跨页拆开）
     out[k] = { kind: "right", text, ...(n > 0 ? { keepNext: true } : {}) };
     aligned += 1;
   }
   if (aligned === 0) for (const [k, b] of promoted) out[k] = b;
+  // 落款不单独占一页：上面最后一段正文跟着它走（V57 律师评审：盖章页上一个字正文都没有，与正文脱开）
+  if (aligned > 0) {
+    // 往上走过“附：”“此致”、受文机关这些短行，一直连到一段正文为止
+    let k = out.findIndex((b) => b.kind === "right") - 1;
+    for (let n = 0; k >= 0 && n < 6; k -= 1, n += 1) {
+      const b = out[k]!;
+      if (isBlank(b)) continue;
+      if (b.kind !== "p" || b.sign) break;
+      out[k] = { ...b, keepNext: true };
+      const t = b.runs.map((r) => r.text).join("").trim();
+      if (/[。；]$/.test(t) && !/^附(?:件)?\s*[:：]/.test(t)) break;
+    }
+  }
+  // “致：某某公司”顶格
+  for (const [k, b] of out.slice(0, 8).entries()) if (b.kind === "p" && !b.sign && /^致\s*[:：]\s*\S/.test(b.runs.map((r) => r.text).join("").trim()) && b.runs.map((r) => r.text).join("").length <= 60) out[k] = { ...b, flush: true };
   // 落款之后的附页另起一页（只在确实认出了落款时；没有落款的文书照旧）
   if (aligned > 0)
     for (const a of annexes) {

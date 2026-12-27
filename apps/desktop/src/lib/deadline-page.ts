@@ -2,6 +2,7 @@
  * 期限与分工（V55 04 §3.6，06 §3）的纯函数：期限行的状态说法、第二人核对、跨事项总表与提醒合成一份日程。
  */
 import type { BoardView, ConfirmState, DeadlineRow, InboxItem, ServedFacts, ServiceRow } from "../api-casework.ts";
+import { dateWrong } from "./date-input.ts";
 import { daysUntil } from "./reminders.ts";
 
 export interface DueWords {
@@ -37,7 +38,8 @@ export const checkerOptions = (b: Pick<BoardView, "writers" | "names" | "me">): 
 /** 填齐了才能算、才能存。 */
 export function servedReady(f: Pick<ServedFacts, "doc_type" | "served_on">, today: string): string | null {
   if (!f.doc_type) return "请选文书类型";
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(f.served_on)) return "请填送达日";
+  if (!f.served_on) return "请填送达日";
+  if (dateWrong(f.served_on)) return "送达日没写对";
   if (f.served_on > today) return "送达日不能晚于今天";
   return null;
 }
@@ -63,6 +65,8 @@ export interface AgendaDeadline {
   due: string;
   confirm_state: ConfirmState;
   mine: boolean;
+  owner_name?: string | null;
+  unassigned?: boolean;
 }
 /**
  * 同一项期限只列一行：登记的期限为主，它自动设的提醒并到这一行里；只有提醒、没有登记成期限的照旧单独一行。
@@ -72,12 +76,14 @@ export function mergeAgenda<E extends { key: string; due_date: string; reminder:
   const ds = inbox.filter((i) => i.kind === "deadline" && i.deadline_id);
   const byId = new Map(ds.filter((i) => i.due).map((i) => [i.deadline_id!, i]));
   const used = new Set<string>();
-  const toDeadline = (i: InboxItem): AgendaDeadline => ({ deadline_id: i.deadline_id!, matter_id: i.matter_id, matter_title: i.matter_title, name: i.text ?? "期限", due: i.due!, confirm_state: i.confirm_state ?? "n/a", mine: i.mine === true });
-  const rows = entries.map((e) => {
+  const toDeadline = (i: InboxItem): AgendaDeadline => ({ deadline_id: i.deadline_id!, matter_id: i.matter_id, matter_title: i.matter_title, name: i.text ?? "期限", due: i.due!, confirm_state: i.confirm_state ?? "n/a", mine: i.mine === true, owner_name: i.owner_name ?? null, unassigned: i.unassigned === true });
+  // 一项期限设两次提醒（V56）：只留先响的那条所在的一行
+  const rows = entries.flatMap((e) => {
     const hit = e.reminder?.deadline_id ? byId.get(e.reminder.deadline_id) : undefined;
-    if (!hit) return e;
+    if (!hit) return [e];
+    if (used.has(hit.deadline_id!)) return [];
     used.add(hit.deadline_id!);
-    return { ...e, due_date: hit.due!, deadline: toDeadline(hit) };
+    return [{ ...e, due_date: hit.due!, deadline: toDeadline(hit) }];
   });
   const extra = [...byId.values()].filter((i) => !used.has(i.deadline_id!)).map((i) => ({ key: `dl:${i.deadline_id}`, due_date: i.due!, reminder: null, received: null, fresh: [], deadline: toDeadline(i) }) as unknown as E);
   return { rows: [...rows, ...extra], undated: ds.filter((i) => !i.due) };
@@ -111,6 +117,7 @@ export function attentionText(i: InboxItem): { text: string; go: string; path: s
   const m = `/matter/${encodeURIComponent(i.matter_id)}`;
   if (i.kind === "check") return { text: `${i.from ?? "同事"}请你独立核对一次送达`, go: "去核对", path: `${m}/deadlines/${encodeURIComponent(i.service_id ?? "")}` };
   if (i.kind === "mismatch") return { text: `送达登记两人填的不一样${i.diff?.length ? `：${i.diff.join("、")}` : ""}`, go: "去处理", path: `${m}/deadlines` };
+  if (i.kind === "date" && i.proposed && i.due) return { text: `${i.text ?? "期限"}：${dayText(i.due)}${/开庭/.test(i.text ?? "") ? `${hearingTime(i.from_text)}开庭` : "届满"}，${dueWords(i.due).text}，还没登记${/（按自然日算[^）]*）/.exec(i.from_text ?? "")?.[0] ?? ""}`, go: "去登记", path: `${m}/deadlines` };
   if (i.kind === "date") return { text: `任务里填过“${i.text ?? "日期"}”${i.date ? dayText(i.date) : ""}，还没登记成期限`, go: "去登记", path: `${m}/deadlines` };
   if (i.kind === "procedural") {
     const n = i.open ?? 1;
@@ -118,4 +125,17 @@ export function attentionText(i: InboxItem): { text: string; go: string; path: s
     return i.need === "hearing_date" ? { text: `${what}还待定，开庭日没有登记`, go: "登记开庭日", path: `${m}/deadlines` } : { text: `${what}还待定${i.due ? `，${n > 1 ? "最早 " : ""}${dayText(i.due)}截止` : ""}`, go: "去定", path: `${m}/issues${i.issue_id ? `/${encodeURIComponent(i.issue_id)}` : ""}` };
   }
   return { text: `${i.from ?? "同事"}请你定争点${i.open ? `，还有 ${i.open} 项没定` : ""}${i.text ? `：${i.text}` : ""}`, go: "去定", path: `${m}/issues` };
+}
+
+/** 待登记的一项改的是哪个日子。 */
+export const dateField = (x: { as?: { kind: string } }): string => (x.as?.kind === "service" || x.as?.kind === "after" ? "收到日期" : x.as?.kind === "standing" ? "起算日" : "日期");
+export const dateOf = (x: { due: string; as?: { kind: string; served_on?: string; start?: string } }): string => (x.as?.kind === "service" || x.as?.kind === "after" ? x.as.served_on : x.as?.kind === "standing" ? x.as.start : x.due) ?? x.due;
+
+/** 传票里写了几点就带上（来处里有“… 9:30 开庭”）。 */
+export const hearingTime = (from: string | null | undefined): string => ((m) => (m ? ` ${m[1]} ` : ""))(/(\d{1,2}:\d{2}) 开庭/.exec(from ?? ""));
+
+/** 改了一项的日期：同一次收到推出来的几项只留最后改的那个收到日期。 */
+export function withDate(dates: Readonly<Record<string, string>>, items: readonly { key: string; receipt?: string }[], item: { key: string; receipt?: string }, v: string): Record<string, string> {
+  const same = new Set(item.receipt ? items.filter((x) => x.receipt === item.receipt).map((x) => x.key) : []);
+  return { ...Object.fromEntries(Object.entries(dates).filter(([k]) => !same.has(k))), [item.key]: v };
 }

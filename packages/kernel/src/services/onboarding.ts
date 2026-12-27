@@ -10,7 +10,7 @@
  *
  * 秘密（认领凭据、设备私钥、取回的证书）只进按数据库主密钥封装的 keys/ 文件；activation.json / onboarding.json 只有编号、显示名与状态。
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { rm as rmAsync } from "node:fs/promises";
 import { join } from "node:path";
@@ -44,7 +44,7 @@ import type { KernelDb } from "../db.ts";
 import type { Identity } from "../identity.ts";
 import { accountErrorText, accountFailure, dropLoginRequired, maskedPhoneOrNull, onboardingStateText, writeAccountSession } from "../account-session.ts";
 import { cloudFailureText } from "./cloud-connection.ts";
-import { allocateWorkspace, findProfile, PROFILE_FILE, workspaceNameOf, writeProfile, type ProfileHandoff } from "../profiles.ts";
+import { allocateWorkspace, findProfile, PROFILE_FILE, workspaceNameOf, writeJsonAtomic, writeProfile, type ProfileHandoff } from "../profiles.ts";
 import { inviteCodeOf } from "./workspaces.ts";
 
 type CpRelay = (req: { method: string; path: string; headers: Record<string, string>; body: string }) => Promise<{ ok: true; status: number; body: string } | { ok: false; reason: string }>;
@@ -100,12 +100,6 @@ const PARKED_FILE = "onboarding-parked.json";
  * 按新身份重启，界面直接进了工作区。现在批准时在新工作区写这个标记，界面启动时见到就先显示核对页，律师点“一致，打开”才清掉——三条路同一道核对。
  */
 export const JOIN_CONFIRM_FILE = "join-confirm.json";
-
-function writeJsonAtomic(path: string, value: unknown): void {
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
-  renameSync(tmp, path);
-}
 
 function readJson<T>(path: string): T | null {
   try {
@@ -1253,7 +1247,7 @@ function firmNameOf(d: MembersDeps): string {
 }
 
 function requireCp(d: MembersDeps): SignedCall {
-  if (!d.call) throw new DomainError("conflict", "成员管理需要连接中软服务（本机为开发形态）", 409);
+  if (!d.call) throw new DomainError("conflict", "这台电脑没有连接中软服务，成员在连上以后才能管", 409);
   return d.call;
 }
 

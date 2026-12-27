@@ -3,11 +3,11 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
 import { hostPlatform, isModKey, modKeyLabel } from "../src/lib/platform.ts";
 import { iconStrokeFor } from "../src/lib/icon-stroke.ts";
-import { suggestMatterTitle, suggestStance } from "../src/lib/matter-place.ts";
+import { mentions, suggestMatterTitle, suggestStance } from "../src/lib/matter-place.ts";
 import { isSendEnter } from "../src/lib/send-key.ts";
 import { deviceNoticeVisible, onboardRole, onboardVerdict, type OnboardProgress } from "../src/lib/onboarding.ts";
 import { deviceMetaShort } from "../src/lib/account.ts";
@@ -50,12 +50,7 @@ test("回车发送：回车发送、Shift + 回车换行、中文输入法组字
   assert.equal(isSendEnter({ key: "Enter", shiftKey: false, keyCode: 229 }), false);
   assert.equal(isSendEnter({ key: "a", shiftKey: false }), false);
   // Work 与 Chat 同一手势、同一外壳
-  assert.match(src("components/Composer.tsx"), /onKeyDown=\{sendOnEnter\(send\)\}/);
-  assert.match(src("pages/Chat.tsx"), /onKeyDown=\{sendOnEnter\(\(\) => void send\(\)\)\}/);
-  for (const f of ["components/Composer.tsx", "pages/Chat.tsx"]) {
-    assert.match(src(f), /<ComposerFrame/, f);
-    assert.doesNotMatch(src(f), /send-hint/, `${f} 发送键旁不写字`);
-  }
+  for (const f of ["components/Composer.tsx", "pages/Chat.tsx", "pages/Office.tsx", "components/MatterAsk.tsx", "pages/RunView.tsx"]) assert.match(src(f), /<AskInput/, f);
 });
 
 test("就地归属（D-301）：按描述预填事项名称与立场（只用规则，不调用模型）", () => {
@@ -63,7 +58,7 @@ test("就地归属（D-301）：按描述预填事项名称与立场（只用规
   assert.equal(suggestStance("审查这份股权转让协议，我方为受让方", STANCES), "受让方");
   assert.equal(suggestStance("代理被上诉人写答辩意见", STANCES), "被上诉人", "最长匹配，不认成“上诉人”");
   assert.equal(suggestMatterTitle("起草一份劳动合同解除通知，我们是用人单位", STANCES), "劳动合同解除通知（用人单位）".length > 0 ? suggestMatterTitle("起草一份劳动合同解除通知，我们是用人单位", STANCES) : "");
-  assert.match(suggestMatterTitle("起草起诉状，我方是原告", STANCES), /^起诉状起草（原告）$/);
+  assert.equal(suggestMatterTitle("起草起诉状，我方是原告", STANCES), "", "没说是什么事：不拿文书名当事项名，留给律师写");
   assert.equal(suggestMatterTitle("帮我看看这个案子怎么打", STANCES), "这个案子怎么打"); // 验收 Q-2：兜底去掉口头起句
   assert.equal(suggestStance("帮我看看", STANCES), null);
   assert.equal(suggestMatterTitle("", STANCES), "");
@@ -71,27 +66,21 @@ test("就地归属（D-301）：按描述预填事项名称与立场（只用规
 
 test("就地归属（D-301）五条：未选事项可按发送；发送后浮层出现且描述不丢；选已有事项后自动发起；新建后自动发起；取消后描述仍在、不发起", () => {
   const c = src("components/Composer.tsx");
-  // 1. 未选事项可按发送（首页传了 onPlace）：canSend 不再要求 matterId
-  assert.match(c, /const canSend = !props\.busy && \(!!props\.matterId \|\| canPlace\) && \(value\.goal\.trim\(\)\.length > 0 \|\| value\.scenario !== "a1\.agent_task"\);/);
-  assert.doesNotMatch(c, /send-hint/, "发送键旁不再写“先选事项”");
-  // 2. 发送时没选事项 → 打开“放进哪个事项”，不调用 onSubmit、不动输入框的值
-  assert.match(c, /if \(!props\.matterId && canPlace\) return setMenu\("place"\);\s*props\.onSubmit\(\);/);
-  assert.match(c, /<MatterPlace\s+matters=\{props\.matters\}\s+goal=\{value\.goal\}/);
-  // 3、4. 选了已有事项或建好新事项 → onPlace → 首页归属并 submit(m)（材料现取）
+  // 1. 未选事项可按发送（首页传了 onPlace）
+  assert.match(c, /submitDisabled=\{busy \|\| menu === "place" \|\| \(!props\.matterId && !canPlace\) \|\| viewOnly\(matter\)\}/, "“只看”的事项当场说清、不能发");
+  // 2. 发送时没选事项 → 先收着这次提交，打开“放进哪个事项”，不发起
+  assert.match(c, /waiting\.current = s;\s*const go = \(\) => setMenu\("place"\);/);
+  // 3、4. 选了已有事项或建好新事项 → 附件存进该事项 → 带着材料发起
+  assert.match(c, /if \(s\) void settle\(s, m\.matter_id, m\);/);
   const h = src("pages/Home.tsx");
-  assert.match(h, /onPlace=\{\(m, created\) => \{[\s\S]{0,320}void send\(m\);/);
-  assert.match(h, /const submit = async \(placed\?: Matter\) => \{\s*const matter = placed \?\? matters\.find/);
   assert.doesNotMatch(h, /if \(!matter\) return setNewMatter\(true\);/, "死分支已理顺");
-  // “更多设置”进完整弹窗，建好后同样接着发起
-  assert.match(h, /if \(placeThenSubmit\.current\) \{\s*placeThenSubmit\.current = false;\s*void submit\(m\);/);
   const mp = src("components/MatterPlace.tsx");
   // 第 73 批：精简表单多带“谁能看到”（团队空间选了一起办时才有内容，个人空间是空对象）
   assert.match(mp, /onPlace\(await quickCreateMatter\(\{ title, stance, confidentiality: level \}, sc\.submit\), true\)/);
-  assert.match(mp, /onClick=\{\(\) => onPlace\(m, false\)\}/);
+  assert.match(mp, /<MatterList matters=\{matters\} first=\{hit\} focusSearch=\{false\} onPick=\{\(id\) => onPlace\(matters\.find/);
   // 零事项的新用户直接展开新建表单
   assert.match(mp, /useState\(matters\.length === 0\)/);
-  // 5. 取消（Esc / 取消）：关浮层、光标回输入框，不发起
-  assert.match(c, /onCancel=\{\(\) => \{\s*setMenu\(null\);\s*textRef\.current\?\.focus\(\);\s*\}\}/);
+  // 5. 取消（Esc / 取消）：关浮层，不发起
   assert.match(mp, /e\.key === "Escape" && !busy && onCancel\(\)/);
   // 新建仍按“四项依据待确认”，第一次用 AI 时在“开始前确认”逐案记录（D-216 不被绕过）
   assert.match(src("components/NewMatter.tsx"), /export async function quickCreateMatter[\s\S]{0,200}basisForChoice\("pending", f\.confidentiality === "high"\)/);
@@ -189,13 +178,36 @@ test("第二轮 Q-8 / 第三轮：连不上云端时首页与问答页同口径�
 });
 
 test("第三轮：深度思考开 / 关两态可辨（关灰描边、开浅蓝底）；就地归属“我方立场”标必填、未选时按钮旁说原因；只读框不用虚线", () => {
-  const css = src("styles.css");
-  assert.match(css, /\.deep-toggle \{[^}]*border: 1px solid var\(--border-default\);/);
-  assert.match(css, /\.deep-toggle\.on, \.deep-toggle\.on:hover \{ border-color: var\(--accent-border\); background: var\(--accent-bg\); color: var\(--accent-text\); \}/);
-  assert.match(src("pages/Chat.tsx"), /role="switch" aria-checked=\{deep\}/);
+  assert.match(src("pages/Chat.tsx"), /effort=\{deep \? "on" : "off"\}/);
   const mp = src("components/MatterPlace.tsx");
-  assert.match(mp, /我方立场<span className="place-req">必填<\/span>/);
-  assert.match(mp, /\{!stance && !busy && <span className="place-need">选好我方立场后可发起<\/span>\}/);
+  assert.match(mp, /我方立场<span className="ss-req" aria-label="必填">\*<\/span>/);
+  assert.match(mp, /!title\.trim\(\) \? "先写事项名称" : "还差我方立场"/);
   assert.doesNotMatch(src("styles-auth.css"), /\.is-readonly \{[^}]*dashed/);
 });
 
+
+test("点了当事人名字的说法也认得出立场与案由；话里点到哪件的当事人，认得出是哪件（V56 第四轮界面评审 N4）", () => {
+  const st = ["原告", "被告", "出租人", "承租人", "受让方", "转让方", "用人单位", "劳动者", "申请人", "被申请人"];
+  const goal = "岑溪机械起诉我们客户沐川食品要设备尾款86万，帮我写答辩状";
+  assert.equal(suggestStance(goal, st), "被告");
+  assert.equal(suggestMatterTitle(goal, st), "买卖合同纠纷（被告）");
+  assert.equal(suggestStance("我们客户沐川食品要起诉岑溪机械，追设备尾款", st), "原告");
+  assert.equal(suggestStance("我方为承租方，审一下这份租赁合同", st), "承租人");
+  assert.equal(suggestStance("帮出租方审这份租赁合同", st), "出租人");
+  assert.equal(suggestStance("起诉状里有没有漏写诉讼请求", st), null, "没说是谁告谁的不猜");
+  // V56 第五轮界面评审 P16：口头说法
+  const all = ["原告", "被告", "上诉人", "被上诉人", "申请人", "被申请人", "用人单位", "劳动者", "转让方", "受让方", "出租人", "承租人", "买方", "卖方", "甲方", "乙方"];
+  for (const [t, want] of [
+    ["我们是收购方，看一下这份股权转让协议", "受让方"],
+    ["一审判我们输了，要上诉", "上诉人"],
+    ["对方不服一审提起上诉，我们要答辩", "被上诉人"],
+    ["我方是甲方，审一下合同", "甲方"],
+    ["供应商欠我们货款不给，发个律师函", "卖方"],
+    ["客户说合同有问题，我方是卖方", "卖方"],
+    ["客户想了解一下合同", null],
+  ] as const) assert.equal(suggestStance(t, all), want, t);
+  assert.equal(suggestMatterTitle("供应商欠我们货款不给，想想怎么办", all), "买卖合同纠纷（卖方）");
+  const m = { title: "设备买卖合同纠纷", client_name: "沐川食品有限公司", counterparty: "岑溪机械设备有限公司" };
+  assert.equal(mentions(goal, m), true, "简称也认");
+  assert.equal(mentions("青禾物业要涨租金，帮客户回一封函", m), false);
+});

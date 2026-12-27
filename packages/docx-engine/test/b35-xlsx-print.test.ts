@@ -54,3 +54,11 @@ test("稍超一页宽的证据目录：收窄长文字列、缩到一页宽打�
   assert.ok(w.reduce((a, b) => a + b, 0) <= 207, String(w));
   assert.ok(Math.min(w[1]!, w[5]!) >= 24, "长文字列收窄有下限");
 });
+
+test("金额列不因表头或口径说明很长就拉到最宽：第一屏看得到金额（V56 第五轮界面评审）", () => {
+  const long = "按原告起诉请求：以860,000元为基数、按每日万分之五自2026-05-01起算；此处暂计至2026-12-23";
+  const xml = (rows: (string | number)[][]) => readZipEntries(createXlsx([{ name: "汇总", rows }])).get("xl/worksheets/sheet1.xml")!.toString("utf8");
+  const width = (x: string, i: number) => Number([...x.matchAll(/<col min="\d+" max="\d+" width="([\d.]+)"/g)][i]![1]);
+  assert.ok(width(xml([["项目", "原告主张口径"], ["前提", long], ["本金", 860000], ["违约金", 101910]]), 1) <= 40);
+  assert.ok(width(xml([["项目", "说明"], ["前提", long]]), 1) > 40, "纯文字列照旧");
+});

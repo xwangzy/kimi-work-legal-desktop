@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MatterTokenizer, findTokens, nicknameLegend } from "../src/index.ts";
+import { MatterTokenizer, findTokens, nicknameLegend, onlyRenames } from "../src/index.ts";
 
 const KEY = Buffer.alloc(32, 7);
 
@@ -20,12 +20,27 @@ test("称呼与唯一同姓全名同时出现：说明两代号通常指同一�
   assert.doesNotMatch(legend, /周|启明/, "说明里不出现姓名");
 });
 
-test("同姓全名有两位、或全名不在本次文字里：不给说明", () => {
+test("同姓全名有两位：列出来请按上下文判断；全名不在本次文字里：不给说明", () => {
   const t = new MatterTokenizer({ matterKey: KEY });
   const a = t.tokenize("原告：周启明。被告：周敏。周总表示同意。");
-  assert.equal(nicknameLegend(t.table(), [a.text]), "", "两位同姓，不说明");
+  const two = nicknameLegend(t.table(), [a.text]);
+  assert.match(two, /与它同姓的有〔自然人·\w+〕、〔自然人·\w+〕：按上下文/);
+  assert.match(two, /不要[^。]*“材料记载有差异”/);
+  assert.doesNotMatch(two, /周/, "说明里只有代号");
+  const one = t.tokenize("原告：周启明。周总表示同意。");
+  assert.match(nicknameLegend(t.table(), [one.text]), /另外还有这里没出现的/, "另一位同姓的这次没出现，也不说只有一位");
   const t2 = new MatterTokenizer({ matterKey: KEY });
   t2.tokenize("原告：周启明，男。");
   const b = t2.tokenize("周总表示同意。");
   assert.equal(nicknameLegend(t2.table(), [b.text]), "", "全名不在本次文字里，不说明");
+});
+
+test("改法只是把称呼换成同一个人的全名：认得出；换的是两个人、或者另有要改的，不算", () => {
+  const e = (token: string, value: string) => ({ token, value, category: "person" as const }) as any;
+  const table = [e("〔自然人·AAAAAA〕", "蒙亦舟"), e("〔自然人·BBBBBB〕", "蒙总"), e("〔自然人·CCCCCC〕", "岑若水")];
+  assert.equal(onlyRenames("收件人写错；将标题中的“〔自然人·AAAAAA〕”均改为“〔自然人·BBBBBB〕”。", table), true);
+  assert.equal(onlyRenames("把“〔自然人·BBBBBB〕”改成“〔自然人·AAAAAA〕”", table), true);
+  assert.equal(onlyRenames("把“〔自然人·CCCCCC〕”改为“〔自然人·BBBBBB〕”", table), false, "两个人");
+  assert.equal(onlyRenames("写明〔自然人·BBBBBB〕同意的日期", table), false);
+  assert.equal(onlyRenames("把“〔自然人·AAAAAA〕”改为“〔自然人·BBBBBB〕”", [...table, e("〔自然人·DDDDDD〕", "蒙清越")]), false, "同姓有两位，不能断定");
 });

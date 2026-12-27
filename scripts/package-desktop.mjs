@@ -216,20 +216,21 @@ cpSync(join(root, "packages/design-tokens/src/tokens.css"), join(stage, "electro
   const kmeta = JSON.parse(readFileSync(km, "utf8"));
   const mainNotice = renderNotices("Kimi Work 法律版 —— 应用与后台服务使用的第三方组件", [mainBuild.metafile], process.cwd());
   const kernelNotice = renderNotices("Kimi Work 法律版 —— 后台服务（内核、解析、出站闸门）使用的第三方组件", kmeta.metas, kmeta.cwd);
-  // Agent 宿主嵌入的 Kimi Code（kap-embed，Apache-2.0）：按其构建清单列组件（许可原文在 runtime/kap-host/main.mjs 末尾）
+  const { bundledNotice } = await import("./lib/bundled-components.mjs");
+  // Agent 宿主嵌入的 Kimi Code（kap-embed，MIT）：按其构建清单列组件（许可原文在 runtime/kap-host/main.mjs 末尾）
   const kapInputs = JSON.parse(readFileSync(join(root, "packages/kap-host/vendor/kap-embed/inputs.json"), "utf8"));
-  const kapNotice = renderNotices("Kimi Work 法律版 —— Agent 宿主（Kimi Code 私有嵌入，Apache-2.0）使用的第三方组件", [{ inputs: Object.fromEntries(kapInputs.map((x) => [x.file, 1])) }], root);
+  const kapNotice = renderNotices("Kimi Work 法律版 —— Agent 宿主（Kimi Code 私有嵌入，MIT）使用的第三方组件", [{ inputs: Object.fromEntries(kapInputs.map((x) => [x.file, 1])) }], root);
   const noticesDir = join(desktop, ".stage/notices");
   rmSync(noticesDir, { recursive: true, force: true });
   mkdirSync(noticesDir, { recursive: true });
-  writeFileSync(join(noticesDir, "THIRD_PARTY_NOTICES.txt"), `${mainNotice.text}\n${kernelNotice.text}\n${kapNotice.text}`);
+  writeFileSync(join(noticesDir, "THIRD_PARTY_NOTICES.txt"), `${mainNotice.text}\n${kernelNotice.text}\n${kapNotice.text}\n${bundledNotice(root)}`);
   const ui = join(desktop, "dist/third-party-licenses.md");
   if (!existsSync(ui)) throw new Error("缺少渲染进程许可清单 dist/third-party-licenses.md（vite build.license）");
   cpSync(ui, join(noticesDir, "THIRD_PARTY_NOTICES-界面.md"));
-  for (const f of ["LICENSE", "LICENSES.chromium.html"]) {
-    const src = join(root, "node_modules/electron/dist", f);
-    if (existsSync(src)) cpSync(src, join(noticesDir, f === "LICENSE" ? "LICENSE.electron.txt" : f));
-  }
+  // Electron 与 Chromium 的许可在 electron 的发行包里；npm ci 不下载发行包，缺了先按官方校验和取一份
+  const dist = join(root, "node_modules/electron/dist");
+  if (!existsSync(join(dist, "LICENSES.chromium.html"))) execFileSync(process.execPath, [join(root, "node_modules/electron/install.js")], { stdio: "inherit" });
+  for (const f of ["LICENSE", "LICENSES.chromium.html"]) cpSync(join(dist, f), join(noticesDir, f === "LICENSE" ? "LICENSE.electron.txt" : f));
   log(`第三方许可声明：主进程 ${mainNotice.count} 个、后台服务 ${kernelNotice.count} 个、Agent 宿主 ${kapNotice.count} 个组件${[...mainNotice.unknown, ...kernelNotice.unknown].length ? `（许可证未标注：${[...new Set([...mainNotice.unknown, ...kernelNotice.unknown])].join("、")}）` : ""}`);
 }
 // 随包运行时的期望摘要放进 asar（主进程按它核对 resources/runtime，见 runtime-paths.cjs trustedManifestFile）；

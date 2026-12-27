@@ -1,0 +1,16 @@
+{
+  "name": "@zr-legal/kimi-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "原厂界面组件包（V56）：把 Kimi Code Desktop 1.8.0 的输入框等 Vue 组件原样编译成可挂进 React 外壳的制品；只替换它背后的客户端适配层",
+  "exports": {
+    ".": "./src/index.ts",
+    "./react": "./src/react.tsx",
+    "./icons": "./vendor/icons.js",
+    "./vendor.css": "./vendor/kimi-ui.css"
+  },
+  "scripts": {
+    "build:vendor": "node ../../scripts/build-kimi-ui.mjs"
+  }
+}

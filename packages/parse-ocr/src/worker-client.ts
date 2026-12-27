@@ -1,8 +1,8 @@
 /**
  * 解析进程父侧客户端（§8.1：单个 OCR 进程串行处理、页级流水）：
  * 每批次 fork 一个 parse-worker，逐页收集结果；每页超时（默认 30s 可配）杀进程报错；
- * 进程崩毁自动重建重试；OCR 页预算触发计划内换进程续跑（§13 峰值内存控制——
- * 实证 ~70MB/页 的 WASM/OpenCV 递增随旧进程退出归还 OS）；汇总峰值 rss 供内存预算核验。
+ * 进程崩毁自动重建重试；OCR 页预算触发计划内换进程续跑（内存随旧进程退出
+ * 全部归还系统）；汇总峰值 rss 供内存预算核验。
  */
 import { spawn, type ChildProcess, type SpawnOptions, type StdioOptions } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -51,8 +51,6 @@ export interface ParseBatchOptions {
   file: Buffer;
   kind: "pdf" | "image";
   modelPaths?: OcrModelPaths | null;
-  /** 测试用 mock 引擎（不加载模型）。 */
-  mockOcr?: boolean;
   /** 每页超时（默认 30s）。 */
   pageTimeoutMs?: number;
   /** worker 入口（默认包内 parse-worker.ts；CJS 制品为 parse-worker.bundle.cjs；安装包为随包运行时 parse/parse-worker.cjs）。 */
@@ -64,7 +62,7 @@ export interface ParseBatchOptions {
   execPath?: string;
   /** 崩毁最多重建次数（默认 1）。 */
   maxRestarts?: number;
-  /** 单进程 OCR 页预算（默认 10；超过即换进程续跑，见 parse-worker 注释）。 */
+  /** 单进程 OCR 页预算（默认 60；超过即换进程续跑，见 parse-worker 注释）。 */
   ocrPageBudget?: number;
   /**
    * 额外 env 透传白名单（默认空——处理不可信文件的进程不得持有任何令牌/密钥/口令；
@@ -175,8 +173,10 @@ function runOnce(opts: ParseBatchOptions, startPage: number | undefined): Promis
     };
 
     let buf = "";
-    child.stdout!.on("data", (chunk: Buffer) => {
-      buf += chunk.toString("utf8");
+    // 一页的文字常比一次读到的多：按字节切开再各自转成文字，断在汉字中间就成了乱码
+    child.stdout!.setEncoding("utf8");
+    child.stdout!.on("data", (chunk: string) => {
+      buf += chunk;
       let idx: number;
       while ((idx = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, idx).trim();
@@ -237,7 +237,6 @@ function runOnce(opts: ParseBatchOptions, startPage: number | undefined): Promis
       t: opts.kind === "pdf" ? "parse_pdf" : "parse_image",
       file: opts.file.toString("base64"),
       modelPaths: opts.modelPaths ?? null,
-      mockOcr: opts.mockOcr === true,
       ...(startPage !== undefined ? { startPage } : {}),
       ...(opts.ocrPageBudget !== undefined ? { ocrPageBudget: opts.ocrPageBudget } : {}),
     };

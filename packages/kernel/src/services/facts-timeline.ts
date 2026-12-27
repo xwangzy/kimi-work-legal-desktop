@@ -56,6 +56,39 @@ export interface TimelineTable {
   merged: number;
 }
 
+/** 两件事之间隔了这么多天没有任何事实，才列出来问（V57 D-707）。 */
+const QUIET_DAYS = 90;
+export interface QuietSpan {
+  from: string;
+  to: string;
+  days: number;
+  before: string;
+  after: string;
+}
+/**
+ * 空白时段：时间线上连着三个月以上一件事都没有。只比日期——是没有来往还是缺材料，由律师问客户。
+ * 只知道到月、到年的按该月、该年的头尾算，宁可少报；至多列最长的 10 段，按时间排。
+ */
+export function quietSpans(facts: readonly Pick<TimelineFact, "occurred_on" | "statement">[]): QuietSpan[] {
+  const day = 86_400_000;
+  const span = (d: string): [number, number] | null => {
+    const m = /^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/.exec(d);
+    if (!m) return null;
+    const [y, mo, dd] = [Number(m[1]), m[2] ? Number(m[2]) : null, m[3] ? Number(m[3]) : null];
+    if (dd !== null) return [Date.UTC(y, mo! - 1, dd), Date.UTC(y, mo! - 1, dd)];
+    return mo !== null ? [Date.UTC(y, mo - 1, 1), Date.UTC(y, mo, 0)] : [Date.UTC(y, 0, 1), Date.UTC(y, 11, 31)];
+  };
+  const dated = facts.flatMap((f) => ((s) => (s ? [{ f, s }] : []))(f.occurred_on ? span(f.occurred_on) : null)).sort((a, b) => a.s[0] - b.s[0] || a.s[1] - b.s[1]);
+  const out: QuietSpan[] = [];
+  let last = dated[0];
+  for (const x of dated.slice(1)) {
+    const days = Math.round((x.s[0] - last!.s[1]) / day) - 1;
+    if (days >= QUIET_DAYS) out.push({ from: last!.f.occurred_on!, to: x.f.occurred_on!, days, before: last!.f.statement, after: x.f.statement });
+    if (x.s[1] > last!.s[1]) last = x;
+  }
+  return out.sort((a, b) => b.days - a.days).slice(0, 10).sort((a, b) => a.from.localeCompare(b.from));
+}
+
 /**
  * 成表：工作表“时间线”（序号 / 日期 / 材料载明 / 律师确认 / 推论 / 待确认 / 涉及主体 / 金额（元）/ 来源材料 / 逐字引文 / 定位状态 / 事实编号，
  * 与方法 casefile-organize 第 5 节同列）、“待确认事项”、“说明”。
@@ -88,12 +121,16 @@ export function buildTimeline(facts: readonly TimelineFact[], materialName: (f: 
     return [i + 1, r.f.occurred_on ?? "日期不明", ...four, r.f.party ?? "", r.f.amount_yuan ?? null, materialName(r.f), r.f.quote ?? "", ANCHOR[r.f.anchor_status] ?? r.f.anchor_status, r.ids.join("、")];
   });
   const pending = rows.filter((r) => r.col === 3);
+  const quiet = quietSpans(facts);
   const sheets: TimelineTable["sheets"] = [
     { name: "时间线", rows: [header, ...body] },
     {
       name: "待确认事项",
       rows: [["序号", "日期", "待确认事项（材料矛盾、识别不清、日期不确定）", "来源材料", "逐字引文", "事实编号"], ...pending.map((r, i) => [i + 1, r.f.occurred_on ?? "日期不明", r.f.statement, materialName(r.f), r.f.quote ?? "", r.ids.join("、")])],
     },
+    ...(quiet.length > 0
+      ? [{ name: "空白时段", rows: [["序号", "从", "到", "空了几天", "之前一件事", "之后一件事", "要问的"], ...quiet.map((q, i) => [i + 1, q.from, q.to, q.days, q.before, q.after, "这段时间有没有来往、履行、对账或催告；有的补材料，没有的记下来"])] }]
+      : []),
     {
       name: "说明",
       rows: [

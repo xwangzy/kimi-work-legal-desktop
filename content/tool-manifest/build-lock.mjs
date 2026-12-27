@@ -17,6 +17,16 @@ import { releaseContentSigningKey } from "../../scripts/lib/dev-content-keys.mjs
 import { sha256B64, signBytes } from "@zr-legal/keys";
 import { signerKeyId } from "@zr-legal/lawdb";
 
+// 锁文件没跟上实现的，运行时会把那个工具悄悄藏起来，助手只会说“用不了”；出包、跑用例之前先在这里拦住
+async function assertInStep() {
+  const { TOOLS } = await import("../../packages/kernel/src/tools/registry.ts");
+  const { verifyToolsAgainstLock } = await import("../../packages/kernel/src/tools/manifest-lock.ts");
+  const bad = [...verifyToolsAgainstLock(JSON.parse(readFileSync(lockFile, "utf8")), TOOLS)];
+  if (bad.length === 0) return;
+  console.error(`[tool-manifest] 锁文件与实现对不上，这些工具会用不了：${bad.map(([n, why]) => `${n}（${why}）`).join("；")}。加 --regenerate 重新生成，评审后提交`);
+  process.exit(1);
+}
+
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");
 const lockFile = join(here, "tool-manifest.lock.json");
@@ -44,6 +54,7 @@ if (process.argv.includes("--regenerate")) {
   process.exit(0);
 }
 
+await assertInStep();
 // 第 60 批 H2：设 KWL_CONTENT_SIGNING_KEY_FILE 时用生产内容签名密钥
 const key = releaseContentSigningKey(root) ?? JSON.parse(readFileSync(join(root, "content", "keys", "content-signing-dev.json"), "utf8"));
 const content = readFileSync(lockFile);

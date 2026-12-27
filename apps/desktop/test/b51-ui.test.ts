@@ -3,7 +3,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import { fileURLToPath } from "node:url";
 
 const src = (p: string) => readFileSync(fileURLToPath(new URL(`../src/${p}`, import.meta.url)), "utf8");
@@ -57,17 +58,19 @@ test("首次使用 AI 的告知：只给律师本人看一次；点“先不用�
 test("客户授权逐案留痕（D-216）：依据类型 + 出处才可记录；常用条款只预填不代记；次处理者清单变了要重新确认", async () => {
   const { initialRecord, recordReady, needsReconfirm, authorizationLine, shortRef, BASIS_REF_MAX } = await import("../src/lib/authorization.ts");
   // 没设常用条款：不替律师选
-  assert.deepEqual(initialRecord(null, {}), { kind: null, ref: "", sensitive: false });
-  assert.deepEqual(initialRecord({ engagement_terms: true, default_ref: null }, {}), { kind: null, ref: "", sensitive: false }, "开了预填但没写出处：仍不预选");
+  assert.deepEqual(initialRecord(null, {}), { kind: null, ref: "", sensitive: false, others: false });
+  assert.deepEqual(initialRecord({ engagement_terms: true, default_ref: null }, {}), { kind: null, ref: "", sensitive: false, others: false }, "开了预填但没写出处：仍不预选");
   // 设了常用条款：预选并预填
-  assert.deepEqual(initialRecord({ engagement_terms: true, default_ref: "委托代理合同第 9 条" }, {}), { kind: "engagement_terms", ref: "委托代理合同第 9 条", sensitive: false });
+  assert.deepEqual(initialRecord({ engagement_terms: true, default_ref: "委托代理合同第 9 条" }, {}), { kind: "engagement_terms", ref: "委托代理合同第 9 条", sensitive: false, others: false }, "常用条款只预填依据与出处：其他人的个人信息那一句没点过，不替他记");
   // 重新确认：沿用本事项原来的依据
-  assert.deepEqual(initialRecord({ engagement_terms: true, default_ref: "模板第 9 条" }, { basis_source: "separate_consent", basis_ref: "2026-11-18 邮件" }), { kind: "separate_consent", ref: "2026-11-18 邮件", sensitive: false });
-  assert.equal(recordReady({ kind: null, ref: "第 9 条", sensitive: false }, false), false, "没选依据类型");
-  assert.equal(recordReady({ kind: "engagement_terms", ref: "  ", sensitive: false }, false), false, "没写出处");
-  assert.equal(recordReady({ kind: "engagement_terms", ref: "x".repeat(BASIS_REF_MAX + 1), sensitive: false }, false), false, "出处超长");
-  assert.equal(recordReady({ kind: "engagement_terms", ref: "第 9 条", sensitive: false }, true), false, "敏感事项要另勾单独同意");
-  assert.equal(recordReady({ kind: "engagement_terms", ref: "第 9 条", sensitive: true }, true), true);
+  assert.deepEqual(initialRecord({ engagement_terms: true, default_ref: "模板第 9 条" }, { basis_source: "separate_consent", basis_ref: "2026-11-18 邮件" }), { kind: "separate_consent", ref: "2026-11-18 邮件", sensitive: false, others: false });
+  assert.equal(recordReady({ kind: null, ref: "第 9 条", sensitive: false, others: true }, false), false, "没选依据类型");
+  assert.equal(recordReady({ kind: "engagement_terms", ref: "  ", sensitive: false, others: true }, false), false, "没写出处");
+  assert.equal(recordReady({ kind: "engagement_terms", ref: "x".repeat(BASIS_REF_MAX + 1), sensitive: false, others: true }, false), false, "出处超长");
+  assert.equal(recordReady({ kind: "engagement_terms", ref: "第 9 条", sensitive: false, others: true }, true), false, "敏感事项要另勾单独同意");
+  assert.equal(recordReady({ kind: "engagement_terms", ref: "第 9 条", sensitive: false, others: false }, false), false, "其他人的个人信息那一句没点，不能记成已确认");
+  assert.equal(recordReady({ kind: "engagement_terms", ref: "第 9 条", sensitive: false, others: true }, false), true);
+  assert.equal(recordReady({ kind: "engagement_terms", ref: "第 9 条", sensitive: true, others: true }, true), true);
   assert.equal(needsReconfirm({ basis_notice_version: "sp-2026-01" }, "sp-2026-11"), true);
   assert.equal(needsReconfirm({ basis_notice_version: null }, "sp-2026-11"), false, "旧记录没有版本：不拦");
   assert.equal(needsReconfirm({ basis_notice_version: "sp-2026-11" }, "sp-2026-11"), false);
@@ -105,19 +108,17 @@ test("成果页：复核流程条（草稿 → 待复核 → 已签发，退回�
   assert.match(src("components/ArtifactRow.tsx"), /aria-busy=\{busy\} disabled=\{busy\}/);
 });
 
-test("执行页：读到任务前不显示“排队中”；正在做是蓝点 + 已用时间；等你确认是单独节点；工作清单有真实计数", () => {
+test("执行页：读到任务前不显示“排队中”；正在做是原厂的处理中动效 + 已用时间；等你确认是单独节点；输入框上方有工作清单的真实计数", () => {
   const rv = src("pages/RunView.tsx");
   assert.match(rv, /const \[runLoaded, setRunLoaded\] = useState\(false\);/);
   assert.match(rv, /const timelineEl = !runLoaded \? \(\s*<TimelineSkeleton \/>/);
   assert.match(rv, /className="step step-you"/);
-  assert.match(rv, /<RunElapsed since=\{run\.created_at\} \/>/);
-  assert.match(rv, /className="progress-track"/);
-  assert.match(rv, /function LiveDraft\(/);
-  assert.match(rv, /behavior: scrollBehavior\(\)/, "平滑滚动受“减少动效”控制");
+  assert.match(rv, /<Working\s[\s\S]*?since=\{run\?\.created_at && !foreign/, "原厂的处理中动效 + 已用时间");
+  assert.match(rv, /className="todo-pill"/);
+  assert.doesNotMatch(rv, /behavior: "smooth"/, "任务页直接跳到位，不做平滑滚动");
   const css = src("styles-run.css");
-  // 时间线不再是贯穿全高的竖线：节点之间画短连线
-  assert.match(css, /\.timeline \{[^}]*border-left: 0/);
-  assert.match(css, /\.timeline > \.step::before/);
+  // V56 D-540：照原厂的排法，不画竖线与圆点
+  assert.doesNotMatch(css, /\.timeline > \.step::before|\.timeline \{[^}]*border-left: 1px/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
 });
 

@@ -3,11 +3,14 @@
  *   runs.interactions   待决的确认卡与提问卡（卡片内容由内核按待决审批与事项记录重算）
  *   runs.approve        律师的审批决定（批准人 = 调用来源的本机用户；跨边界动作签发设备签名的出站批准凭据）
  *   runs.answer         律师回答 Agent 的提问（自由文本先令牌化：Agent 与模型上下文只见代号）
+ *   runs.say            任务进行中律师补的一句：插进助手手上的这一轮，不停任务（D-690）
+ *   runs.bring          任务进行中把没勾的材料带进来：加进读取范围，再告诉助手（V57 产品负责人评审）
  *   egress.summary      数据去向卡
  *   chat.list / chat.get / chat.send   无事项问答（历史只在本机）；chat.stop 停止正在生成的回答（第 71 批第三轮）
  *   chat.models                        问答可选的模型（第 47 批：K3 / K2.6，只列本机模型路由配置了的）
  *   kernel.capabilities 设备页（执行域如实标注、唯一出口强度、能力账本）
  */
+import { askUnsureNames } from "../services/send-preview.ts";
 import { DomainError, SETTLED_RUN_STATUSES as SETTLED_LIST, sha256Hex } from "@zr-legal/domain";
 import { screenSearchQuery } from "@zr-legal/egress-gate";
 import { approvalPolicyOf } from "../egress/gate-host.ts";
@@ -17,22 +20,36 @@ import type { MatterTokenStore } from "../egress/matter-tokens.ts";
 import type { KapAgentClient, KapMatterPolicy } from "../executor/kap-agent-client.ts";
 import type { EgressApprovalStore } from "../services/egress-approvals.ts";
 import { buildApprovalCard, type PendingApproval } from "../services/interaction-cards.ts";
+import { outlineState } from "../services/argument-outlines.ts";
+import { planTotals } from "../services/unchecked-amounts.ts";
 import { summarizeEgress } from "../services/egress-summary.ts";
 import { runForeign } from "../services/egress-origin.ts";
 import type { QaChatService } from "../services/qa-chat.ts";
+import type { OtherMatterGuard } from "../services/other-matters.ts";
+import { bringMaterials, broughtLine } from "../services/bring-materials.ts";
 
 type Handler = (params: any, id: Identity) => unknown;
+
+/** 同意计划时带回的“- 问题 ⏎ 律师定：……”里律师自己写的那几句；不是这种写法的，整段都是他写的。 */
+export function ownWords(said: string): string[] {
+  const own = [...`\n${said}`.matchAll(/\n {2}律师定：([^]*?)(?=\n- |$)/g)].map((m) => m[1]!);
+  return own.length > 0 ? own : [said];
+}
 
 export interface W1Deps {
   db: KernelDb;
   /** 第 74 批：本机设备编号（同事电脑上发起的任务，去向摘要只读、结果不明不计入“已进入对账”）。 */
   deviceId?: string;
   tokens: MatterTokenStore | null;
+  /** 律师临时写的话进模型之前：别的事项的当事人（D-524）。 */
+  others?: OtherMatterGuard | null;
   approvals: EgressApprovalStore | null;
   qa: QaChatService | null;
   /** kap 引擎（开放任务）；SDK 宿主形态下为 null（没有确认卡通道，如实返回空）。 */
   kap: KapAgentClient | null;
   matterPolicy(matterId: string): KapMatterPolicy;
+  /** 这个事项现在为什么查不了外部数据库；能查为 null。 */
+  lookupBlockOf?(matterId: string): string | null;
   requireRunAccess(runId: string, id: Identity): { run_id: string; matter_id: string; created_by: string; status: string };
   /** 第 74 批 FX4：执行类入口只受理这台电脑发起的任务（同事电脑上的只读；不给 = 不经同步的单机用例）。 */
   assertLocalRun?(run: { run_id: string; created_by: string }, id: Identity): void;
@@ -42,6 +59,10 @@ export interface W1Deps {
   gateFacts(): { running: boolean; routes: { search: boolean; fetch: boolean }; search_configured: boolean; fetch: string } | null;
 }
 
+/** 同意计划时定下的几处、退回时写的意见，最多这么多字。 */
+const FEEDBACK_MAX = 8000;
+/** 任务进行中补的一句最多这么多字。 */
+const SAY_MAX = 4000;
 const invalid = (msg: string) => new DomainError("validation", msg, 422);
 
 /**
@@ -62,6 +83,7 @@ export function createW1Api(d: W1Deps): Record<string, Handler> {
       dataLevel: pol.dataLevel,
       ...(endpoint ? { modelEndpoint: endpoint } : {}),
       budget: pol.budget,
+      lookupBlock: d.lookupBlockOf?.(matterId) ?? null,
       ...(d.tokens ? { restore: (t: string) => d.tokens!.restore(matterId, t).text } : {}),
       screenSearch: (query: string, variant?: "original" | "generalized") => {
         if (!tz) return { decision: "deny" as const, reason: "tokenizer_unavailable" };
@@ -70,6 +92,12 @@ export function createW1Api(d: W1Deps): Record<string, Handler> {
       },
     };
     const built = new Map(pending.approvals.map((p) => [p.approval_id, buildApprovalCard(p as unknown as PendingApproval, ctx)] as const));
+    for (const { card } of built.values()) {
+      const off = card.kind === "plan" && card.preview.plan ? planTotals(d.db, matterId, card.preview.plan) : [];
+      if (off.length > 0) card.preview.unchecked = off;
+      // 批准计划之后还会停下来等他一次，先说清楚，免得他以为可以走开（V56 第九轮界面评审 T7）
+      if (card.kind === "plan" && outlineState(d.db, runId) === "missing") card.preview.outline_next = true;
+    }
     return { approvals: [...built.values()].map((b) => b.card), questions: pending.questions, built };
   };
 
@@ -98,13 +126,21 @@ export function createW1Api(d: W1Deps): Record<string, Handler> {
       const decision = p?.decision === "approve" ? "approve" : p?.decision === "reject" ? "reject" : null;
       if (!decision) throw invalid("decision 须为 approve 或 reject");
       const scope: "once" | "task" = p?.scope === "task" ? "task" : "once";
+      // 随这次决定带给助手的话：签发凭据之前先查，像人名又没换代号的先问（第十一轮技术评审）
+      const said = typeof p?.feedback === "string" ? p.feedback.trim() : "";
+      if (said.length > FEEDBACK_MAX) throw invalid(`写得太长（${said.length} 字，最多 ${FEEDBACK_MAX} 字），请删减后再提交`);
+      // 同意计划时带回的话里，前半句是计划里的问题（助手写的），只查律师自己写的那半句（第十二轮技术评审：“欠费而非没收”被当成人名，怎么答都发不出去）
+      if (said && d.tokens) askUnsureNames(d.db, d.tokens, run.matter_id, ownWords(said));
       const { built } = cardsFor(run.run_id, run.matter_id);
       const b = built.get(approvalId);
       if (!b) throw new DomainError("not_found", "确认卡不存在或已处理", 404);
       // 绑定对象：界面看到的对象摘要与 nonce 必须与待决审批一致（对象、参数变化须重新确认）
       if (String(p?.object_hash ?? "") !== b.card.object_hash || String(p?.nonce ?? "") !== b.card.nonce) throw new DomainError("conflict", "确认卡已变化：请按最新的卡片重新确认", 409);
       if (Date.parse(b.card.expires_at) <= Date.now()) throw new DomainError("conflict", "确认卡已过期", 409);
+      // 只能退回的卡片（没有授权、请求不合格）：界面上没有“同意”，直接调接口也不收
+      if (decision === "approve" && b.card.reject_only) throw new DomainError("conflict", "这一项不能同意，只能退回", 409);
       if (decision === "approve" && scope === "task" && !b.card.scope_options.includes("task")) throw invalid("这一类确认只能逐次允许");
+      if (typeof p?.feedback === "string") d.others?.send(run.matter_id, [p.feedback], id);
       let approvalRecord: string | null = null;
       if (decision === "approve" && b.credential && d.approvals) {
         const variants = b.credential.variants;
@@ -138,9 +174,9 @@ export function createW1Api(d: W1Deps): Record<string, Handler> {
         approvalRecord = signed.credential.approval_id;
       }
       // 退回意见进入 Agent 上下文：先令牌化（工作区与模型只见代号）
-      const feedback = typeof p?.feedback === "string" && p.feedback.trim() ? (d.tokens ? d.tokens.tokenize(run.matter_id, p.feedback.trim().slice(0, 2000)).text : p.feedback.trim().slice(0, 2000)) : undefined;
+      const feedback = said ? (d.tokens ? d.tokens.tokenize(run.matter_id, said).text : said) : undefined;
       try {
-        await d.kap.decide(run.run_id, approvalId, { decision, object_hash: b.card.object_hash, nonce: b.card.nonce, scope, ...(feedback ? { feedback } : {}) }, { channel: "desktop", userId: id.userId });
+        await d.kap.decide(run.run_id, approvalId, { decision, object_hash: b.card.object_hash, nonce: b.card.nonce, scope, ...(feedback && (decision === "reject" || b.card.kind === "plan") ? { feedback } : {}) }, { channel: "desktop", userId: id.userId });
       } catch (e) {
         // 宿主拒收（卡片在宿主侧已过期、宿主退出等）：已签发的凭据立即作废，不留可用的批准（复核 S5-B06）
         if (approvalRecord) d.approvals?.revoke(approvalRecord);
@@ -159,6 +195,9 @@ export function createW1Api(d: W1Deps): Record<string, Handler> {
       if (SETTLED_RUN_STATUSES.has(run.status)) throw new DomainError("conflict", "任务已结束：这个问题已失效或已处理，不再受理", 409);
       if (!d.kap) throw new DomainError("not_found", "当前引擎没有提问通道", 404);
       const raw = (p?.answers ?? {}) as Record<string, any>;
+      const own = Object.values(raw).map((a) => (a && typeof a === "object" && a.kind === "other" ? a.text : null));
+      d.others?.send(run.matter_id, own, id);
+      if (d.tokens) askUnsureNames(d.db, d.tokens, run.matter_id, own);
       const answers: Record<string, unknown> = {};
       for (const [k, a] of Object.entries(raw)) {
         if (!a || typeof a !== "object") continue;
@@ -167,13 +206,55 @@ export function createW1Api(d: W1Deps): Record<string, Handler> {
         else if (a.kind === "other" && typeof a.text === "string") {
           // 律师输入的自由文本：令牌化后才进入 Agent 上下文
           const text = a.text.slice(0, 4000);
-          answers[k] = { kind: "other", text: d.tokens ? d.tokens.tokenize(run.matter_id, text).text : text };
+          const picked = Array.isArray(a.option_ids) ? a.option_ids.filter((x: unknown) => typeof x === "string") : [];
+          answers[k] = { kind: "other", text: d.tokens ? d.tokens.tokenize(run.matter_id, text).text : text, ...(picked.length > 0 ? { option_ids: picked } : {}) };
         } else answers[k] = { kind: "skipped" };
       }
       const expected = typeof p?.expected_state_version === "number" ? p.expected_state_version : undefined;
       await d.kap.answer(run.run_id, String(p?.question_id ?? ""), answers, { channel: "desktop", userId: id.userId }, expected);
       d.audit(id, "run.question_answered", "run", run.run_id, sha256Hex(JSON.stringify({ question_id: String(p?.question_id ?? ""), n: Object.keys(answers).length })));
       return { ok: true };
+    },
+
+    "runs.say": async (p, id) => {
+      const run = d.requireRunAccess(String(p?.run_id ?? ""), id);
+      d.assertLocalRun?.(run, id);
+      d.requireMatterWriter(run.matter_id, id);
+      if (run.created_by !== id.userId) throw new DomainError("forbidden", "只能对本人发起的任务说话", 403);
+      const said = typeof p?.text === "string" ? p.text.trim() : "";
+      if (!said) throw invalid("请先写要补充的话");
+      if (said.length > SAY_MAX) throw invalid(`写得太长（${said.length} 字，最多 ${SAY_MAX} 字），请删减后再发`);
+      if (SETTLED_RUN_STATUSES.has(run.status)) throw new DomainError("conflict", "任务已经结束，可以接着追问", 409);
+      if (!d.kap) throw new DomainError("not_found", "当前引擎不能中途插话", 404);
+      d.others?.send(run.matter_id, [said], id);
+      if (d.tokens) askUnsureNames(d.db, d.tokens, run.matter_id, [said]);
+      try {
+        await d.kap.say(run.run_id, d.tokens ? d.tokens.tokenize(run.matter_id, said).text : said, { channel: "desktop", userId: id.userId });
+      } catch (e) {
+        if ((e as { code?: string }).code !== "conflict") throw e;
+        throw new DomainError("conflict", "助手已经写完，系统正在核对成果，这句话没有插进去。等这次做完再说，会接着改。", 409);
+      }
+      d.audit(id, "run.user_said", "run", run.run_id, sha256Hex(JSON.stringify({ chars: said.length })));
+      return { ok: true };
+    },
+
+    "runs.bring": async (p, id) => {
+      const run = d.requireRunAccess(String(p?.run_id ?? ""), id);
+      d.assertLocalRun?.(run, id);
+      d.requireMatterWriter(run.matter_id, id);
+      if (run.created_by !== id.userId) throw new DomainError("forbidden", "只能给本人发起的任务带材料", 403);
+      if (SETTLED_RUN_STATUSES.has(run.status)) throw new DomainError("conflict", "任务已经结束，接着追问时可以补上这份材料", 409);
+      if (!d.kap) throw new DomainError("not_found", "当前引擎不能中途带材料", 404);
+      const b = bringMaterials(d.db, d.tokens, run, p?.document_version_ids, p?.names_seen === true);
+      try {
+        await d.kap.say(run.run_id, broughtLine(d.tokens ? d.tokens.tokenizeAll(run.matter_id, b.names).map((x) => x.text) : b.names), { channel: "desktop", userId: id.userId });
+      } catch (e) {
+        b.undo();
+        if ((e as { code?: string }).code !== "conflict") throw e;
+        throw new DomainError("conflict", "助手已经写完，系统正在核对成果，这份材料没有带进去。等这次做完，接着追问时补上。", 409);
+      }
+      d.audit(id, "run.materials_brought", "run", run.run_id, sha256Hex(JSON.stringify({ n: b.names.length })));
+      return { ok: true, names: b.names };
     },
 
     "egress.summary": (p, id) => {
@@ -221,8 +302,16 @@ export function createW1Api(d: W1Deps): Record<string, Handler> {
       if (!streamId) throw invalid("stream_id 格式不对");
       return { ok: d.qa.stop(streamId, id.tenantId, id.userId) };
     },
+    // V56（D-500）：问答附件——主进程把律师选的文件句柄换成 path；粘贴的没有路径，直接传内容
+    "chat.stage": (p, id) => {
+      if (!d.qa) throw new DomainError("not_found", "问答未启用", 404);
+      const filename = typeof p?.filename === "string" ? { filename: p.filename } : {};
+      if (typeof p?.path === "string") return d.qa.attachments.stage({ path: p.path, ...filename }, id.tenantId, id.userId);
+      if (typeof p?.data_base64 === "string" && p.data_base64) return d.qa.attachments.stage({ data: Buffer.from(p.data_base64, "base64"), ...filename }, id.tenantId, id.userId);
+      throw invalid("请先选择文件");
+    },
     "chat.send": async (p, id) => {
-      // D-225：问答不绑定事项、不查客户授权，只收一段文字——任何带材料或事项的请求一律拒收（不忽略），
+      // D-225：问答不绑定事项、不查客户授权——任何带材料或事项的请求一律拒收（不忽略）；附件只认 chat.stage 在本机核对过的（D-500），
       // 涉及具体案件的材料须在事项里发起，走该事项的客户授权判定（未经有效授权不发给外部模型）
       for (const k of ["matter_id", "document_version_ids", "documents", "attachments", "files", "material_ids", "artifact_version_ids"]) {
         if (p?.[k] !== undefined && p?.[k] !== null) throw invalid("问答只用于一般法律问题，不带案件材料：涉及具体案件的材料请在事项里发起");
@@ -231,9 +320,11 @@ export function createW1Api(d: W1Deps): Record<string, Handler> {
       try {
         // stream_id：界面生成的一次性编号，回答生成中的部分内容按它推送（chat.delta 广播）
         const streamId = typeof p?.stream_id === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(p.stream_id) ? p.stream_id : undefined;
+        const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.length >= 2 && x.length <= 20).slice(0, 10) : []);
+        const names = p?.names && typeof p.names === "object" ? { replace: list(p.names.replace), keep: list(p.names.keep) } : null;
         // route（第 47 批）：律师这次选的模型别名（legal/k3、legal/k2.6）；不给用缺省；给了但不可选由 send 拒绝（validation）
         return await d.qa.send(
-          { ...(typeof p?.conversation_id === "string" && p.conversation_id ? { conversationId: p.conversation_id } : {}), text: String(p?.text ?? ""), ...(streamId ? { streamId } : {}), ...(p?.route !== undefined ? { route: p.route } : {}), ...(typeof p?.deep === "boolean" ? { deep: p.deep } : {}) },
+          { ...(typeof p?.conversation_id === "string" && p.conversation_id ? { conversationId: p.conversation_id } : {}), text: String(p?.text ?? ""), ...(streamId ? { streamId } : {}), ...(names ? { names } : {}), ...(p?.route !== undefined ? { route: p.route } : {}), ...(typeof p?.deep === "boolean" ? { deep: p.deep } : {}), ...(Array.isArray(p?.stage_ids) ? { stageIds: p.stage_ids } : {}) },
           id.tenantId,
           id.userId,
         );
@@ -266,7 +357,7 @@ export function createW1Api(d: W1Deps): Record<string, Handler> {
       // 给律所看的“本机功能一览”（第 26 批，评审 U2-13）：固定几行律师话，状态只有“可用 / 未开启 / 本版本没有”三种；
       // 上面的 rows 是研发台账（阶段代号、复核与偏离编号、内部实体名），界面只在开发形态显示，不给律所看
       const customer_rows = [
-        { feature: "AI 起草、审查与问答", status: !model ? "未知" : model.current === "pending" ? "暂不可用" : "可用", note: "每次发给 AI 的内容都有记录" },
+        { feature: "AI 起草、审查与问答", status: !model ? "未知" : model.current === "pending" ? "暂不可用" : "可用", note: "每次任务发给 AI 的时间、字数和文字都有记录" },
         { feature: "读写本事项的材料与草稿", status: "可用", note: "原件只读；草稿可回到任一版" },
         { feature: "AI 写的计算（如金额表）", status: available === null ? "未知" : available ? "可用" : "这台电脑未开启", note: available === false ? "不运行 AI 写的代码" : "在隔离环境里运行，不能联网" },
         { feature: "联网检索", status: g.routes?.search ? "可用" : "未开启", note: "默认去掉当事人名称再查" },

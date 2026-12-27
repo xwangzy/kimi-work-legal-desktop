@@ -6,6 +6,7 @@
  */
 import type { KernelDb } from "../db.ts";
 import { LIVE_ARTIFACT } from "./attempt-supersede.ts";
+import { followUpChain } from "./run-answers.ts";
 
 /** 能认出类型的文书名（对外文书、内部文书、附件）。 */
 const DOC_WORD =
@@ -100,6 +101,44 @@ export function primaryOfRun(db: KernelDb, runId: string | null): string | null 
 }
 
 /**
+ * 律师在要求里点名要的是哪一份（V57 D-697）：几份文件里，名称在要求中最先出现的那一份；一份都没提到返回 null。
+ * 没套方法的任务原先按助手加载的方法认主文书：要的是《复函》，方法登记的却是“来函应对（内部稿）”，默认打开、独立复核都对着内部稿。
+ */
+export function askedFile(goal: string, filenames: readonly string[]): string | null {
+  const g = goal.replace(/\s+/g, "");
+  const named = [...g.matchAll(/《([^》]{2,60})》/g)].map((m) => ({ name: m[1]!, at: m.index }));
+  let best: { f: string; at: number } | null = null;
+  for (const f of new Set(filenames)) {
+    const stem = f.replace(/\.[A-Za-z0-9]{1,8}$/, "").replace(/-\d{4}-\d{2}-\d{2}$/, "").replace(/\s+/g, "");
+    if (stem.length < 3) continue;
+    const direct = g.indexOf(stem);
+    const hits = [...(direct >= 0 ? [direct] : []), ...named.filter((n) => n.name.length >= 3 && (stem.startsWith(n.name) || n.name.startsWith(stem))).map((n) => n.at)];
+    if (hits.length === 0) continue;
+    const at = Math.min(...hits);
+    if (!best || at < best.at) best = { f, at };
+  }
+  return best?.f ?? null;
+}
+
+/** 这次任务的主文书：律师选了方法的按方法登记的；没选的先看律师点名要哪一份（追问里没提就看上一轮），再按助手加载的方法（loaded）。 */
+export function primaryFileOf(db: KernelDb, runId: string, loaded: () => string | null): string | null {
+  const declared = primaryOfRun(db, runId);
+  if (declared) return declared;
+  const files = db.all<{ f: string }>(`SELECT filename AS f FROM artifact_versions WHERE run_id = ? AND kind NOT IN ('a1_agent_draft','a1_agent_draft_partial','a1_review_note') AND ${LIVE_ARTIFACT} ORDER BY created_at`, [runId]).map((r) => r.f);
+  if (files.length > 1) {
+    const chain = [...followUpChain(db, runId)].reverse();
+    // 追问里先说表格再说函的（“表里第 4 行改一下，函里把那两个字去掉”）：主文书还是那份函，不因为先提到就换成表格
+    const words = chain.length > 1 ? files.filter((f) => /\.docx$/i.test(f)) : [];
+    for (const rid of chain) {
+      const goal = db.get<{ g: string | null }>(`SELECT json_extract(CASE WHEN json_valid(input_snapshot) THEN input_snapshot ELSE '{}' END, '$.goal') AS g FROM runs WHERE run_id = ?`, [rid])?.g ?? "";
+      const hit = (words.length > 0 ? askedFile(goal, words) : null) ?? askedFile(goal, files);
+      if (hit) return hit;
+    }
+  }
+  return loaded();
+}
+
+/**
  * 一份 Word 成果按什么文书查（签发页、对外导出、学习的适用范围）：文件名写明的用文件名，否则看正文开头的标题，再看任务登记的主交付物。
  * 返回可以交给 docTypeOf 的名字。
  */
@@ -112,4 +151,26 @@ export function docNameOf(db: KernelDb, art: { filename: string; run_id: string 
     : [];
   const me = assignDocTypes([{ filename: art.filename, kind: "docx" as const, title }, ...others], primaryOfRun(db, art.run_id))[0]!;
   return me.docType ? `${me.docType}.docx` : art.filename;
+}
+
+/** 没有任务来源的稿子按名称找对应的方法，借它的“你来核对”清单（V56）。认不出的返回 null，不硬套。 */
+export function checklistSkillFor(filename: string, laborArbitration = false): string | null {
+  const t = filename.replace(/\.[a-z0-9]+$/i, "");
+  if (/清单|目录|对照表|提纲|备忘录|笔录|委托书|证据/.test(t)) return null;
+  if (/仲裁(?:申请书|答辩书?)/.test(t)) return laborArbitration || /劳动|人事/.test(t) ? "labor-arbitration-draft" : /申请书/.test(t) ? "arbitration-application" : "defense-draft";
+  const rules: readonly (readonly [RegExp, string])[] = [
+    [/上诉状|再审申请书/, "appeal-draft"],
+    [/答辩状|答辩书|答辩意见/, laborArbitration ? "labor-arbitration-draft" : "defense-draft"],
+    [/起诉状|反诉状/, "pleading-draft"],
+    [/代理词|代理意见/, "agency-statement"],
+    [/质证意见/, "cross-exam-opinion"],
+    [/陈述申辩|申辩书|听证申请|监管来函/, "regulatory-letter"],
+    [/律师函|催告函|催款函|解除通知|告知函|回函|复函/, "demand-letter"],
+    [/保全申请/, "preservation-application"],
+    [/执行申请/, "enforcement-application"],
+    [/法律意见书|答复意见/, "client-advice"],
+    [/股东会决议|董事会决议/, "corporate-resolutions"],
+    [/合同|协议/, "contract-draft"],
+  ];
+  return rules.find(([re]) => re.test(t))?.[1] ?? null;
 }

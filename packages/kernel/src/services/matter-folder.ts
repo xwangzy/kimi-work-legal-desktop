@@ -15,6 +15,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { DomainError, sha256Hex, validation } from "@zr-legal/domain";
 import { nowIso, type KernelDb } from "../db.ts";
 import type { Identity } from "../identity.ts";
+import { CONVERTIBLE_EXT } from "./modernize.ts";
 import { legacyFormatNotice } from "./parser.ts";
 
 /** 子文件夹至多 8 层（根目录下的文件是第 0 层）。 */
@@ -39,7 +40,9 @@ export const MIME_BY_EXT: Readonly<Record<string, string>> = {
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
 };
-export const UNSUPPORTED_REASON = "这种文件本机读不了（支持 Word、Excel、PDF、图片、TXT、MD、CSV）";
+/** 收不收这种扩展名：解析器认得的，与导入时能转成新格式的。 */
+export const importable = (ext: string): boolean => ext in MIME_BY_EXT || CONVERTIBLE_EXT.has(ext);
+export const UNSUPPORTED_REASON = "这种文件本机读不了（支持 Word、Excel、WPS、PPT、PDF、图片、TXT、MD、CSV）";
 
 export interface FolderSkip {
   rel_path: string;
@@ -147,7 +150,7 @@ export interface WalkResult {
   complete: boolean;
 }
 
-export function walkFolder(root: string, workspaceDir: string): WalkResult {
+export function walkFolder(root: string, workspaceDir: string, maxFiles = FOLDER_MAX_FILES): WalkResult {
   const out: WalkResult = { candidates: [], present: new Set(), skipped: [], blind: [], capped: false, complete: true };
   const appData = appDataRoot(workspaceDir);
   let entries = 0;
@@ -202,8 +205,8 @@ export function walkFolder(root: string, workspaceDir: string): WalkResult {
       }
       if (!isFile) continue;
       out.present.add(childRel);
-      if (MIME_BY_EXT[extOf(e.name)]) {
-        if (out.candidates.length >= FOLDER_MAX_FILES) {
+      if (importable(extOf(e.name))) {
+        if (out.candidates.length >= maxFiles) {
           out.capped = true;
           continue;
         }
@@ -224,7 +227,7 @@ function skipReason(e: unknown): string {
   if (err?.code === "classified_material") return `带有国家秘密标志${err.detail?.level ? `（${String(err.detail.level)}★）` : ""}，按规定不能导入，没有保存任何副本：请按涉密载体管理规定线下处理`;
   if (err?.code === "hash_mismatch") return "同步时这份文件正在被改动：请保存、关闭后再同步";
   if (/不是有效的 ZIP|ZIP\/DOCX/i.test(msg)) return "文件已损坏或不完整，打不开：请重新下载或另存一份后再同步";
-  if (/[一-鿿]/.test(msg) && (err?.code === "unsupported_file" || err?.code === "validation" || err?.code === "low_quality_scan" || err?.code === "parse_unsafe")) return msg;
+  if (/[一-鿿]/.test(msg) && (err?.code === "unsupported_file" || err?.code === "validation" || err?.code === "low_quality_scan" || err?.code === "parse_unsafe" || /^office_/.test(err?.code ?? ""))) return msg;
   return "读不了这份文件（可能已损坏、设了密码或正被其他程序占用）";
 }
 
@@ -254,7 +257,7 @@ async function runSync(d: MatterFolderDeps, matterId: string, id: Identity): Pro
 
   const walk = walkFolder(root, d.workspaceDir);
   const docs = db.all<{ document_version_id: string; sha256: string; rel_path: string | null; quarantined_at: string | null; quarantine_reason: string | null; local: number }>(
-    `SELECT dv.document_version_id, dv.sha256, dv.rel_path, dv.quarantined_at, dv.quarantine_reason, CASE WHEN ${LOCAL_ORIGIN} THEN 1 ELSE 0 END AS local
+    `SELECT dv.document_version_id, COALESCE(dv.origin_sha256, dv.sha256) AS sha256, dv.rel_path, dv.quarantined_at, dv.quarantine_reason, CASE WHEN ${LOCAL_ORIGIN} THEN 1 ELSE 0 END AS local
        FROM document_versions dv WHERE dv.matter_id = ? ORDER BY dv.created_at ASC, dv.rowid ASC`,
     [d.ownDeviceId, matterId],
   );

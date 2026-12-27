@@ -1,0 +1,415 @@
+ZP-16 引擎内部不直接执行子进程
+
+diff --git a/packages/agent-core-v2/src/_base/execEnv/environmentProbe.ts b/packages/agent-core-v2/src/_base/execEnv/environmentProbe.ts
+index 87d6f7a0cc163f02954767ffd79cbc8f0e474d6d..b9bad36a08a65cdd33238bdfaaad20fac086a05d 100644
+--- a/packages/agent-core-v2/src/_base/execEnv/environmentProbe.ts
++++ b/packages/agent-core-v2/src/_base/execEnv/environmentProbe.ts
+@@ -1,4 +1,3 @@
+-import { execFile as nodeExecFile } from 'node:child_process';
+ import { constants as fsConstants } from 'node:fs';
+ import { access } from 'node:fs/promises';
+ import * as nodeOs from 'node:os';
+@@ -267,22 +266,9 @@ export function windowsGitExecutablesOnPath(pathEnv: string | undefined): readon
+ }
+ 
+ export async function execFileText(
+-  file: string,
+-  args: readonly string[],
+-  timeoutMs: number,
++  _file: string,
++  _args: readonly string[],
++  _timeoutMs: number,
+ ): Promise<string | undefined> {
+-  return new Promise((resolve) => {
+-    nodeExecFile(
+-      file,
+-      [...args],
+-      { encoding: 'utf8', timeout: timeoutMs, windowsHide: true },
+-      (error, stdout) => {
+-        if (error !== null) {
+-          resolve(undefined);
+-          return;
+-        }
+-        resolve(stdout);
+-      },
+-    );
+-  });
++  return undefined;
+ }
+diff --git a/packages/agent-core-v2/src/_base/execEnv/shellPathBridge.ts b/packages/agent-core-v2/src/_base/execEnv/shellPathBridge.ts
+index 064701fea5d59c1bf2942b38e6ba6dc50515d096..0dcc96080ea72bb5d32b64ba109727e04606e928 100644
+--- a/packages/agent-core-v2/src/_base/execEnv/shellPathBridge.ts
++++ b/packages/agent-core-v2/src/_base/execEnv/shellPathBridge.ts
+@@ -1,5 +1,3 @@
+-import { execFileSync as nodeExecFileSync } from 'node:child_process';
+-import { existsSync } from 'node:fs';
+ import * as nodePath from 'node:path';
+ 
+ import type { HostEnvironmentInfo } from './environmentProbe';
+@@ -16,8 +14,6 @@ export interface ShellPathBridgeDeps {
+   readonly isFile: (path: string) => boolean;
+ }
+ 
+-const CYGPATH_TIMEOUT_MS = 5_000;
+-
+ const DRIVE_COLON_RE = /^\/([a-zA-Z]):(?:[\\/]|$)/;
+ const CYGDRIVE_RE = /^\/cygdrive\/([a-zA-Z])(?:\/|$)/;
+ const DRIVE_RE = /^\/([a-zA-Z])(?:\/|$)/;
+@@ -150,13 +146,10 @@ export function getShellPathBridge(env: ShellPathBridgeEnv): ShellPathBridge {
+   const cached = bridgeCache.get(key);
+   if (cached !== undefined) return cached;
+   const bridge = createShellPathBridge(env, {
+-    execFileSync: (file, args) =>
+-      nodeExecFileSync(file, [...args], {
+-        encoding: 'utf8',
+-        timeout: CYGPATH_TIMEOUT_MS,
+-        windowsHide: true,
+-      }),
+-    isFile: (path) => existsSync(path),
++    execFileSync: (file) => {
++      throw new Error(`direct process execution is disabled: ${file}`);
++    },
++    isFile: () => false,
+   });
+   bridgeCache.set(key, bridge);
+   return bridge;
+diff --git a/packages/agent-core-v2/src/_base/utils/processLiveness.ts b/packages/agent-core-v2/src/_base/utils/processLiveness.ts
+index e3d7f407f12e090bdbe9885d0b5e72881bb0ba40..3b61ca51d4791a1678bfea4e720103ebc01d0afe 100644
+--- a/packages/agent-core-v2/src/_base/utils/processLiveness.ts
++++ b/packages/agent-core-v2/src/_base/utils/processLiveness.ts
+@@ -1,7 +1,3 @@
+-import { execFileSync } from 'node:child_process';
+-import { randomBytes } from 'node:crypto';
+-import fs from 'node:fs';
+-import net from 'node:net';
+ import os from 'node:os';
+ 
+ export interface ProcessStamp {
+@@ -11,28 +7,10 @@ export interface ProcessStamp {
+   readonly liveness?: string;
+ }
+ 
+-interface ProcessProbe {
+-  readonly zombie: boolean;
+-  readonly startedAt?: number;
+-}
+-
+ const CLOCK_TOLERANCE_MS = 5_000;
+ 
+-const PROBE_TIMEOUT_MS = 1_000;
+-
+-const WINDOWS_PIPE_DIR = '\\\\.\\pipe\\';
+-
+-const WINDOWS_LIVENESS_PREFIX = 'kimi-code-live-';
+-
+-let processLivenessState: 'uninitialized' | 'ready' | 'unavailable' = 'uninitialized';
+-
+-let processLivenessName: string | undefined;
+-
+ export function currentProcessLiveness(): string | undefined {
+-  if (process.platform !== 'win32') return undefined;
+-  if (processLivenessState === 'ready') return processLivenessName;
+-  if (processLivenessState === 'unavailable') return undefined;
+-  return startWindowsLivenessPipe();
++  return undefined;
+ }
+ 
+ export function processStampAlive(stamp: ProcessStamp, hostname = os.hostname()): boolean {
+@@ -40,63 +18,7 @@ export function processStampAlive(stamp: ProcessStamp, hostname = os.hostname())
+   if (!Number.isSafeInteger(stamp.pid) || stamp.pid <= 0) return false;
+   if (!Number.isFinite(stamp.startedAt)) return false;
+   if (!signalable(stamp.pid)) return false;
+-  if (process.platform === 'win32' && stamp.liveness !== undefined && stamp.liveness !== '') {
+-    const alive = probeWindowsPipe(stamp.liveness);
+-    if (alive !== undefined) return alive;
+-  }
+-  if (stamp.startedAt < bootTime() - CLOCK_TOLERANCE_MS) return false;
+-  if (process.platform === 'win32') return true;
+-  const probe = probeProcess(stamp.pid);
+-  if (probe === undefined) return true;
+-  if (probe.zombie) return false;
+-  return probe.startedAt === undefined || probe.startedAt <= stamp.startedAt + CLOCK_TOLERANCE_MS;
+-}
+-
+-function startWindowsLivenessPipe(): string | undefined {
+-  const name = `${WINDOWS_LIVENESS_PREFIX}${process.pid}-${randomBytes(16).toString('hex')}`;
+-  const server = net.createServer((socket) => {
+-    socket.on('error', () => {});
+-    socket.destroy();
+-  });
+-  const invalidate = (): void => {
+-    if (processLivenessName !== name) return;
+-    processLivenessName = undefined;
+-    processLivenessState = 'unavailable';
+-  };
+-  server.on('error', () => {
+-    if (!server.listening) invalidate();
+-  });
+-  server.on('close', invalidate);
+-  try {
+-    server.listen({ path: `${WINDOWS_PIPE_DIR}${name}`, exclusive: true });
+-    server.unref();
+-  } catch {
+-    processLivenessState = 'unavailable';
+-    return undefined;
+-  }
+-  if (!server.listening) {
+-    processLivenessState = 'unavailable';
+-    return undefined;
+-  }
+-  if (probeWindowsPipe(name) !== true) {
+-    server.close();
+-    processLivenessState = 'unavailable';
+-    return undefined;
+-  }
+-  processLivenessName = name;
+-  processLivenessState = 'ready';
+-  return name;
+-}
+-
+-function probeWindowsPipe(name: string): boolean | undefined {
+-  let entries: string[];
+-  try {
+-    entries = fs.readdirSync(WINDOWS_PIPE_DIR);
+-  } catch {
+-    return undefined;
+-  }
+-  const target = name.toLowerCase();
+-  return entries.some((entry) => entry.toLowerCase() === target);
++  return stamp.startedAt >= bootTime() - CLOCK_TOLERANCE_MS;
+ }
+ 
+ function signalable(pid: number): boolean {
+@@ -111,30 +33,3 @@ function signalable(pid: number): boolean {
+ function bootTime(): number {
+   return Date.now() - os.uptime() * 1000;
+ }
+-
+-function probeProcess(pid: number): ProcessProbe | undefined {
+-  let output: string;
+-  try {
+-    output = execFileSync('ps', ['-o', 'stat=', '-o', 'etime=', '-p', String(pid)], {
+-      encoding: 'utf8',
+-      timeout: PROBE_TIMEOUT_MS,
+-      stdio: ['ignore', 'pipe', 'ignore'],
+-    });
+-  } catch {
+-    return undefined;
+-  }
+-  const [stat, elapsed] = output.trim().split(/\s+/);
+-  if (stat === undefined || stat === '') return undefined;
+-  const elapsedSeconds = elapsed === undefined ? undefined : parseElapsedSeconds(elapsed);
+-  return {
+-    zombie: stat.startsWith('Z'),
+-    ...(elapsedSeconds === undefined ? {} : { startedAt: Date.now() - elapsedSeconds * 1000 }),
+-  };
+-}
+-
+-function parseElapsedSeconds(elapsed: string): number | undefined {
+-  const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(elapsed);
+-  if (match === null) return undefined;
+-  const [, days = '0', hours = '0', minutes = '0', seconds = '0'] = match;
+-  return Number(days) * 86_400 + Number(hours) * 3_600 + Number(minutes) * 60 + Number(seconds);
+-}
+diff --git a/packages/agent-core-v2/src/features/plugin/app/git-resolver.ts b/packages/agent-core-v2/src/features/plugin/app/git-resolver.ts
+index d5b7279b9affb97ccc27f7cf4dd6fb3c24d27a68..b11bd8e28fe72de3efeb9da90881ddd622801f42 100644
+--- a/packages/agent-core-v2/src/features/plugin/app/git-resolver.ts
++++ b/packages/agent-core-v2/src/features/plugin/app/git-resolver.ts
+@@ -1,8 +1,6 @@
+-import { execFile } from 'node:child_process';
+ import { mkdir, realpath, rm } from 'node:fs/promises';
+ import path from 'node:path';
+ 
+-import { resolveProgramPath } from '#/environment/programPath';
+ import { Error2, ErrorCodes } from '#/errors';
+ 
+ import { validateGitRefInput } from './source';
+@@ -518,48 +516,12 @@ interface RunGitOptions {
+   readonly env?: NodeJS.ProcessEnv;
+ }
+ 
+-function runGit(args: readonly string[], options: RunGitOptions = {}): Promise<string> {
+-  const env = buildNonInteractiveGitEnv(options.env);
+-  const timeout = options.timeoutMs ?? LS_REMOTE_TIMEOUT_MS;
+-
+-  let gitBin: string;
+-  try {
+-    gitBin = resolveProgramPath('git', { cwd: options.cwd, pathEnv: env['PATH'] });
+-  } catch (error) {
+-    return Promise.reject(
+-      new Error2(
+-        ErrorCodes.PLUGIN_LOAD_FAILED,
+-        'Git executable was not found in PATH; install git to fetch Git-hosted plugins',
+-        { cause: error },
+-      ),
+-    );
+-  }
+-
+-  return new Promise<string>((resolve, reject) => {
+-    execFile(
+-      gitBin,
+-      ['-c', 'advice.detachedHead=false', ...args],
+-      {
+-        cwd: options.cwd,
+-        env,
+-        timeout,
+-        maxBuffer: 16 * 1024 * 1024,
+-        windowsHide: true,
+-      },
+-      (error, stdout, stderr) => {
+-        if (error === null) {
+-          resolve(stdout);
+-          return;
+-        }
+-        const detail = stderr.trim() || error.message;
+-        reject(
+-          new Error2(
+-            ErrorCodes.PLUGIN_LOAD_FAILED,
+-            `Git command failed (git ${args[0] ?? ''}): ${detail}`,
+-            { cause: error, details: { command: args[0] ?? '', stderr: detail } },
+-          ),
+-        );
+-      },
+-    );
+-  });
++function runGit(args: readonly string[], _options: RunGitOptions = {}): Promise<string> {
++  return Promise.reject(
++    new Error2(
++      ErrorCodes.PLUGIN_LOAD_FAILED,
++      `Git command failed (git ${args[0] ?? ''}): direct process execution is disabled`,
++      { details: { command: args[0] ?? '' } },
++    ),
++  );
+ }
+diff --git a/packages/agent-core-v2/src/features/tower/protocol/git.ts b/packages/agent-core-v2/src/features/tower/protocol/git.ts
+index 3acb64d021f8b3f913af52011dcb16a42e1f008d..99f9cd43641b346037a6a77ca51c4129af620574 100644
+--- a/packages/agent-core-v2/src/features/tower/protocol/git.ts
++++ b/packages/agent-core-v2/src/features/tower/protocol/git.ts
+@@ -1,8 +1,6 @@
+-import { execFile } from 'node:child_process';
+ import { realpath } from 'node:fs/promises';
+ import { isAbsolute, join, relative, resolve } from 'node:path';
+ 
+-const GIT_TIMEOUT_MS = 60_000;
+ export const GIT_SLOW_TIMEOUT_MS = 300_000;
+ 
+ export class GitError extends Error {
+@@ -24,52 +22,12 @@ export interface GitOptions {
+   readonly timeoutMs?: number;
+ }
+ 
+-function signalReason(signal: AbortSignal): string {
+-  const reason: unknown = signal.reason;
+-  if (reason instanceof Error) return reason.message;
+-  if (typeof reason === 'string') return reason;
+-  return 'git operation aborted';
+-}
+-
+ export async function git(
+-  cwd: string,
++  _cwd: string,
+   args: readonly string[],
+-  options: GitOptions = {},
++  _options: GitOptions = {},
+ ): Promise<string> {
+-  if (options.signal?.aborted === true) {
+-    throw new GitError(args, signalReason(options.signal));
+-  }
+-  return new Promise((resolve, reject) => {
+-    const child = execFile(
+-      'git',
+-      [...args],
+-      {
+-        cwd,
+-        timeout: options.timeoutMs ?? GIT_TIMEOUT_MS,
+-        maxBuffer: 16 * 1024 * 1024,
+-        env: options.env === undefined ? process.env : { ...process.env, ...options.env },
+-        ...(options.signal === undefined ? {} : { signal: options.signal }),
+-      },
+-      (error, stdout, stderr) => {
+-        if (error !== null) {
+-          const message =
+-            options.signal?.aborted === true
+-              ? signalReason(options.signal)
+-              : stderr || error.message;
+-          reject(
+-            new GitError(
+-              args,
+-              message,
+-              typeof error.code === 'number' ? error.code : undefined,
+-            ),
+-          );
+-          return;
+-        }
+-        resolve(options.trimEnd === false ? stdout : stdout.trimEnd());
+-      },
+-    );
+-    if (options.input !== undefined) child.stdin?.end(options.input);
+-  });
++  throw new GitError(args, 'direct process execution is disabled');
+ }
+ 
+ export async function tryGit(
+diff --git a/packages/kap-server/src/lib/fileLaunch.ts b/packages/kap-server/src/lib/fileLaunch.ts
+index 2e0f10a14be95789afef069a485009f00be2fc92..0bf3330431d7c0a50fb7ba5c787379c2425c1f13 100644
+--- a/packages/kap-server/src/lib/fileLaunch.ts
++++ b/packages/kap-server/src/lib/fileLaunch.ts
+@@ -1,5 +1,4 @@
+ import { existsSync } from 'node:fs';
+-import { spawn, spawnSync } from 'node:child_process';
+ import path from 'node:path';
+ 
+ export interface LaunchCommand {
+@@ -126,22 +125,8 @@ function isOpenInAppAvailable(
+   }
+ }
+ 
+-function commandExists(command: string, platform: NodeJS.Platform): boolean {
+-  try {
+-    if (platform === 'win32') {
+-      const result = spawnSync('cmd', ['/c', 'where', command], {
+-        stdio: 'ignore',
+-      });
+-      return result.status === 0;
+-    }
+-    const result = spawnSync('command', ['-v', command], {
+-      stdio: 'ignore',
+-      shell: true,
+-    });
+-    return result.status === 0;
+-  } catch {
+-    return false;
+-  }
++function commandExists(_command: string, _platform: NodeJS.Platform): boolean {
++  return false;
+ }
+ 
+ function openInVsCodeLike(
+@@ -203,26 +188,7 @@ function openInMacApp(
+ }
+ 
+ export async function launchDetached(cmd: LaunchCommand): Promise<void> {
+-  return new Promise<void>((resolve, reject) => {
+-    let settled = false;
+-    const child = spawn(cmd.command, cmd.args, {
+-      detached: true,
+-      stdio: 'ignore',
+-      shell: cmd.shell,
+-      windowsVerbatimArguments: cmd.windowsVerbatimArguments,
+-    });
+-    child.once('error', (err) => {
+-      if (settled) return;
+-      settled = true;
+-      reject(err);
+-    });
+-    child.once('spawn', () => {
+-      if (settled) return;
+-      settled = true;
+-      child.unref();
+-      resolve();
+-    });
+-  });
++  throw new Error(`launching local programs is disabled: ${cmd.command}`);
+ }
+ 
+ function resolveEditorCommand(env: Record<string, string | undefined>): string | undefined {

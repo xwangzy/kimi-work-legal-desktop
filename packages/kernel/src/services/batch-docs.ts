@@ -16,6 +16,7 @@ import { caseNosIn, centsIn, checkRow, datesIn, flatten, isOrg, labelOfKey, mone
 import { localToday } from "./local-date.ts";
 import { materialTextOf } from "./material-text.ts";
 import type { FlowDeps } from "./review-flow.ts";
+import { assertChecked } from "./send-preview.ts";
 import { listRecords, writeRecord, type WorkRecord } from "./work-records.ts";
 
 export interface BatchDeps extends FlowDeps {
@@ -87,8 +88,11 @@ export async function readOne(d: BatchDeps, who: Who, batchId: string, docId: st
   if (plain.length < 20) throw validation("这份原件没有可读的文字（还在识别，或是没有文字的图片）。可以照着原件自己填", { reason: "no_text" });
   // 当事人在开头、主文在结尾：太长的只发这两头，核对仍对着整份原件
   const partial = plain.length > TEXT_MAX;
-  const texts = partial ? [plain.slice(0, TEXT_MAX / 2), plain.slice(-TEXT_MAX / 2)] : [plain];
-  const [name, ...views] = d.tokens ? d.tokens.tokenizeAll(who.matterId, [doc!.filename, ...texts]).map((r) => r.text) : [doc!.filename, ...texts];
+  const ranges = partial ? [{ start: 0, end: TEXT_MAX / 2 }, { start: plain.length - TEXT_MAX / 2, end: plain.length }] : [{ start: 0, end: plain.length }];
+  assertChecked(d.db, d.tokens, who.matterId, [docId], "再读，或照着原件自己填");
+  // 代号按整份认好再取两头（隐私第九轮 P2）
+  const views = d.tokens ? d.tokens.tokenizeRanges(who.matterId, plain, ranges) : ranges.map((r) => plain.slice(r.start, r.end));
+  const name = d.tokens ? d.tokens.tokenize(who.matterId, doc!.filename).text : doc!.filename;
   const restore = (t: string): string => (d.tokens ? d.tokens.restore(who.matterId, t).text : t);
   const user = `文书：${name}\n<材料>\n${views.join("\n……（中间略）……\n")}\n</材料>`;
   let raw: Record<string, any> | null = null;
@@ -148,7 +152,7 @@ export function createBatchPool(p: PoolDeps) {
         // 原件或事项这时已经删了、移出了：什么都不再写
         if (docRow(d, j.who.matterId, j.docId)?.gone !== false) return;
         const why = e instanceof DomainError ? readFault(e) : "没读成，可以再读一次，或照着原件自己填";
-        d.db.tx(() => void writeRecord(d, { matterId: j.who.matterId, kind: "batch.read", subjectId: subjectOf(j.batchId, j.docId), author: j.who.userId, body: { ok: false, why, fields: [] } }));
+        d.db.tx(() => void writeRecord(d, { matterId: j.who.matterId, kind: "batch.read", subjectId: subjectOf(j.batchId, j.docId), author: j.who.userId, body: { ok: false, why, ...(e instanceof DomainError && e.detail?.block_kind === "suspects" ? { unsure: true } : {}), fields: [] } }));
       } catch {
         /* 写不进去（正在退出、人已被移出事项）：下次打开仍显示还没读 */
       }
@@ -253,6 +257,8 @@ export interface BatchRow extends Omit<RowCheck, "facts"> {
   filename: string;
   state: RowState;
   why: string | null;
+  /** 没读成是因为姓名没核对 */
+  unsure: boolean;
   partial: boolean;
   /** 还没有任何值：读过之前不把每一项都标成“没有” */
   blank: boolean;
@@ -331,6 +337,7 @@ export function rowsOf(d: BatchDeps, matterId: string, batch: BatchHead, reading
             ? read && !read.body.ok ? "failed" : "unread"
             : latest && made!.body.state === state_key ? "made" : latest ? "stale" : checked ? "checked" : check.open > 0 ? "open" : "ready",
       why: read && !read.body.ok ? String(read.body.why ?? "") : null,
+      unsure: !!read && !read.body.ok && read.body.unsure === true,
       partial: good?.body.partial === true,
       blank,
       hand: !good,

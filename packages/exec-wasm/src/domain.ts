@@ -97,6 +97,8 @@ export interface WCoreDomainOptions {
   work: { zone: string; root: string };
   /** 只读挂载：材料快照、（可选）可信区的宿主根目录。 */
   readOnlyRoots: string[];
+  /** 目录 → 给模型看的固定短名：命令里两个名字都能用。 */
+  aliases?: Readonly<Record<string, string>>;
   /**
    * 落盘加密（审计 S3 第 2 步）：哪些挂载在盘上是 KWE1 密文及其区密钥（工作区；只读挂载按根目录）。W 的读层据此解封；
    * strict = 盘上出现的非空明文一律拒读。写入经 broker 提交时由 broker 的区编解码器封装（与这里给的是同一把区密钥）。
@@ -208,9 +210,10 @@ export class WCoreDomain {
     this.limits = { ...DEFAULT_EXEC_LIMITS, ...o.limits };
     this.commitLimits = { ...DEFAULT_COMMIT_LIMITS, ...o.commitLimits };
     const sealedOf = (keys: ZoneKeysOfPurpose | undefined) => (keys ? { sealed: { keys, strict: o.sealed?.strict ?? true } } : {});
+    const aliasOf = (root: string) => (o.aliases?.[root] ? { alias: o.aliases[root] } : {});
     this.mounts = [
-      { mountPoint: toShellPath(o.work.root, o.pathClass), root: o.work.root, readOnly: false, ...sealedOf(o.sealed?.work) },
-      ...o.readOnlyRoots.map((r) => ({ mountPoint: toShellPath(r, o.pathClass), root: r, readOnly: true, ...sealedOf(o.sealed?.readOnly?.[r]) })),
+      { mountPoint: toShellPath(o.work.root, o.pathClass), ...aliasOf(o.work.root), root: o.work.root, readOnly: false, ...sealedOf(o.sealed?.work) },
+      ...o.readOnlyRoots.map((r) => ({ mountPoint: toShellPath(r, o.pathClass), ...aliasOf(r), root: r, readOnly: true, ...sealedOf(o.sealed?.readOnly?.[r]) })),
     ];
     this.supervisor = new WSupervisor({ ...o.supervisor, dataDirs: [o.work.root, ...o.readOnlyRoots], tmpDir: o.tmpDir });
     this.slots = new Slots(Math.max(1, o.supervisor?.maxConcurrent ?? 2), o.maxWaiting ?? DEFAULT_MAX_WAITING);

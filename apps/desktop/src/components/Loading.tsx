@@ -7,9 +7,12 @@
  *  - <LoadError>：取数失败（不显示成空状态），带“重试”。
  * 读屏：等待块与骨架带 role="status"，忙碌的按钮带 aria-busy。
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { KERNEL_GONE } from "../api.ts";
+import { KERNEL_BACK } from "../lib/events.ts";
 import { fmtWait, waitLevel } from "../lib/waiting.ts";
 import { KimiMark } from "./Brand.tsx";
+import { Icon } from "./Icons.tsx";
 import "../styles-motion.css";
 
 /**
@@ -95,15 +98,38 @@ export function WaitBlock({ title, hint, longHint, since, variant = "card", chil
 }
 
 /** 取数失败：说清楚没读到（不是“没有”），给重试。 */
-export function LoadError({ what, message, onRetry }: { what: string; message?: string; onRetry?: () => void }) {
+export function LoadError({ what, message, onRetry, to, page }: { what: string; message?: string; onRetry?: () => void; /** 打不开时另给的去处 */ to?: { label: string; href: string }; /** 整页打不开：居中一块，不是页顶一条横幅 */ page?: boolean }) {
+  // 已经不在了或看不了的，重试没有用：给一条回去的路（V56 第七轮界面评审）
+  const gone = /不存在|无权/.test(message ?? "");
+  const off = message === KERNEL_GONE;
+  const again = useRef(onRetry);
+  again.current = onRetry;
+  useEffect(() => {
+    if (!off) return;
+    const on = (): void => again.current?.();
+    window.addEventListener(KERNEL_BACK, on);
+    return () => window.removeEventListener(KERNEL_BACK, on);
+  }, [off]);
+  if (page)
+    return (
+      <div className="dl-empty">
+        <span className="dl-empty-icon" aria-hidden="true"><Icon.alert /></span>
+        <div className="dl-empty-title" role="alert">{off ? `${message}。` : gone ? `打不开${what}：${message!.replace(/。$/, "")}。` : `没有读到${what}${message ? `：${message.replace(/。$/, "")}` : ""}。这不代表没有内容。`}</div>
+        <div className="dl-empty-acts">
+          {!gone && onRetry && <button type="button" className="btn-primary" onClick={onRetry}>重试</button>}
+          {to && <button type="button" className="btn-ghost" onClick={() => (window.location.hash = to.href)}>{to.label}</button>}
+        </div>
+      </div>
+    );
   return (
     <div className="banner banner-orange" role="alert">
-      没有读到{what}{message ? `：${message}` : ""}。这不代表没有内容。
-      {onRetry && (
+      {off ? `${message}。` : gone ? `打不开${what}：${message!.replace(/。$/, "")}。` : `没有读到${what}${message ? `：${message}` : ""}。这不代表没有内容。`}
+      {(onRetry || gone) && (
         <div className="banner-actions">
-          <button className="btn-ghost btn-sm" onClick={onRetry}>
-            重试
+          <button className="btn-ghost btn-sm" onClick={gone ? () => (window.history.length > 1 ? window.history.back() : (window.location.hash = "#/")) : onRetry}>
+            {gone ? "返回上一页" : "重试"}
           </button>
+          {gone && to && <button className="btn-link" onClick={() => (window.location.hash = to.href)}>{to.label}</button>}
         </div>
       )}
     </div>

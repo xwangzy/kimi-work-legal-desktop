@@ -2,11 +2,11 @@
 .mp { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; }
 
 /* 清单：一只细边框卡片，行间细线 */
-.mp-list { display: flex; flex-direction: column; border: 1px solid var(--border-subtle); border-radius: var(--r-md); background: var(--bg-surface); max-height: 300px; overflow-y: auto; }
+.mp-list { display: flex; flex-direction: column; border: var(--hairline) solid var(--border-subtle); border-radius: var(--r-md); background: var(--bg-surface); max-height: 300px; overflow-y: auto; }
 .mp-compact .mp-list { max-height: 220px; }
 .mp-row { display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-3) 0 var(--sp-2); min-height: 38px; }
 .mp-compact .mp-row { min-height: 34px; }
-.mp-row + .mp-row { border-top: 1px solid var(--border-subtle); }
+.mp-row + .mp-row { border-top: var(--hairline) solid var(--border-subtle); }
 .mp-row:hover { background: var(--bg-hover-soft); }
 .mp-row.on { background: var(--accent-bg); }
 .mp-doc { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); padding: 6px 4px; font-size: var(--fs-body); color: var(--text-primary); cursor: default; }
@@ -14,11 +14,11 @@ label.mp-doc { cursor: pointer; }
 .mp-doc input { flex: none; margin: 0; }
 .mp-ico { flex: none; display: inline-flex; color: var(--text-label); }
 .mp-ico svg { width: 15px; height: 15px; }
-.mp-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-filename { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mp-tag { flex: none; margin-left: 0; }
 
 /* 添加区：虚线框，拖入时高亮 */
-.mp-drop { display: flex; align-items: center; justify-content: flex-start; gap: var(--sp-2); min-height: 38px; padding: var(--sp-2) var(--sp-3); border: 1px dashed var(--border-default); border-radius: var(--r-md); font-size: var(--fs-caption); color: var(--text-secondary); transition: background var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard); }
+.mp-drop { display: flex; align-items: center; justify-content: flex-start; gap: var(--sp-2); min-height: 38px; padding: var(--sp-2) var(--sp-3); border: 1px dashed var(--border-default); border-radius: var(--r-md); font-size: var(--fs-caption); color: var(--text-secondary); transition: background var(--motion-base) var(--ease-standard), border-color var(--motion-base) var(--ease-standard); }
 .mp-drop-empty { justify-content: center; min-height: 88px; background: var(--bg-subtle); }
 .mp-compact .mp-drop-empty { min-height: 56px; }
 .mp-drop.over { border-color: var(--focus-ring); background: var(--accent-bg); color: var(--text-primary); }
@@ -54,7 +54,23 @@ label.mp-doc { cursor: pointer; }
 .mat-usage-note { margin: var(--sp-1) 0 0; font-size: var(--fs-xs); }
 .mat-table tr.mat-fold-row td { padding-top: var(--sp-2); padding-bottom: var(--sp-2); }
 .mat-fold-row .btn-link { padding: 0; font-size: var(--fs-caption); color: var(--text-secondary); }
-.mat-preview { max-height: 60vh; overflow-y: auto; }
+/* 看材料：原件与识别出的文字（V57） */
+.mat-sides { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); height: calc(72 * var(--vh)); }
+.mat-sides.mat-both { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.mat-origin { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+.mat-origin[hidden] { display: none; }
+.mat-words { min-width: 0; min-height: 0; overflow-y: auto; }
+.mat-unclear { margin-bottom: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); background: var(--bg-muted); font-size: var(--fs-caption); }
+.mat-unclear p { margin: 0; }
+.mat-unclear ul { margin: var(--sp-1) 0 0; padding-left: var(--sp-4); }
+.mat-unclear li { overflow-wrap: anywhere; }
+.mat-notes { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
+.mat-notes-other { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-1) var(--sp-3); font-size: var(--fs-caption); color: var(--text-secondary); }
+.mat-notes-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); font-size: var(--fs-caption); }
+.mat-image { flex: 1; min-height: 0; padding: 0; border: 0; border-radius: var(--r-md); background: var(--bg-muted); cursor: zoom-in; display: grid; place-items: center; overflow: auto; }
+.mat-image img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.mat-image.full { cursor: zoom-out; place-items: start; }
+.mat-image.full img { max-width: none; max-height: none; }
 /* 第 66 批第二轮：文件按类型显示（W / X / 文），列表里用小号 */
 .mp-ico .dl-ficon { width: 20px; height: 20px; font-size: var(--fs-xs); border-radius: var(--r-xs); }
 .mp-filter { width: 100%; font-size: var(--fs-caption); padding: 6px 10px; border-radius: var(--r-sm); }

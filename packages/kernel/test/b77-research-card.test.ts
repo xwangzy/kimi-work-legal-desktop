@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { buildApprovalCard, type PendingApproval } from "../src/services/interaction-cards.ts";
 import { runCapabilities } from "../src/identity.ts";
 
-const ctx = { dataLevel: "L2", budget: { maxToolCalls: 100, maxSubagents: 3 }, screenSearch: () => ({ decision: "pass" as const }) };
+const ctx = { dataLevel: "L2", budget: { maxToolCalls: 100 }, screenSearch: () => ({ decision: "pass" as const }) };
 const base: PendingApproval = {
   approval_id: "ap",
   tool: "mcp__legal__research_start",
@@ -24,21 +24,24 @@ const card = (args: unknown, extra: Record<string, unknown> = {}) => buildApprov
 test("工具参数（不带版本号）→ 卡片写查谁、查什么、发到哪、怎么计费；只给“仅这一次”", () => {
   const c = card({ purpose: "due_diligence", subjects: [{ name: "宁德时代新能源科技股份有限公司" }], checks: ["profile", "litigation", "enforcement"] });
   assert.equal(c.kind, "connector");
-  assert.match(c.title, /^专业数据库检索：.*宁德时代新能源科技股份有限公司/);
+  assert.match(c.title, /^查专业数据库：.*宁德时代新能源科技股份有限公司/);
   assert.doesNotMatch(c.title, /请求不完整/);
   assert.equal(c.reject_only, undefined, "合格请求照常给“允许 / 不允许”");
-  assert.match(c.destination, /中软检索服务 → 月之暗面托管智能体 → 天眼查（不带是哪个事项/);
-  assert.match(c.cost ?? "", /天眼查约 4 次（每次 ¥0\.02）/);
+  assert.match(c.destination, /中软检索服务 → 月之暗面托管环境 → 天眼查（不带是哪个事项/);
+  assert.match(c.cost ?? "", /天眼查至多 8 次（每次 ¥0\.02），调用失败的不计/);
   // “发什么”只列实际发出的文字与检查项个数，不把“会做什么”里的检查项名称再列一遍
   assert.equal(c.preview?.detail, "发出的只有：企业名称：宁德时代新能源科技股份有限公司；检查项 3 个");
   assert.deepEqual(c.scope_options, ["once"]);
   assert.match(c.why_detail ?? "", /“未检出”只说明该库在该接口下没有记录，不等于没有风险/);
 });
 
-test("法规检索词 → 华宇元典；计费按检索词数估算", () => {
+test("法规检索词 → 华宇元典；取条与核对案号也写清发什么", () => {
   const c = card({ purpose: "legal_research", law_queries: ["股东未届出资期限转让股权后的出资责任"] });
   assert.match(c.destination, /华宇元典/);
-  assert.match(c.cost ?? "", /华宇元典约 2 次（每次 ¥0\.08）/);
+  assert.match(c.cost ?? "", /华宇元典至多 1 次（每次 ¥0\.08）/);
+  const d = card({ purpose: "legal_research", articles: [{ law: "民法典", article: "585" }], case_numbers: ["(2023)虚02民终55号"] });
+  assert.equal(d.preview?.detail, "发出的只有：法条：《民法典》第五百八十五条；案号：（2023）虚02民终55号（查公开案例库；本案自己的案号不要放进来）");
+  assert.match(d.cost ?? "", /华宇元典至多 3 次/);
 });
 
 test("D-375：自然人作查询主体、多余字段、解析不了的参数 → 卡片写明不合格、不会发出", () => {
@@ -54,10 +57,20 @@ test("D-375：自然人作查询主体、多余字段、解析不了的参数 �
   assert.equal(broken.title, "专业数据库检索（请求不完整）");
 });
 
+test("V57 D-776：客户授权没列到外部数据库 → 卡片说先补记授权，只给“这次先不查”；两种查询都一样", () => {
+  const why = "客户授权是按旧的次处理者清单记的，按新清单重新确认后才能查外部数据库";
+  for (const tool of ["mcp__legal__research_start", "mcp__legal__prodb_query"]) {
+    const c = buildApprovalCard({ ...base, tool, input: { research: JSON.stringify({ purpose: "legal_research", law_queries: ["股东出资加速到期"] }) } } as PendingApproval, { ...ctx, lookupBlock: why }).card;
+    assert.ok(c.why.startsWith(why) && c.why.includes("“客户授权”"), c.why);
+    assert.equal(c.reject_only?.label, "这次先不查");
+    assert.equal(c.cost, null);
+  }
+});
+
 test("代号还原只在卡片显示（本机）：标题与详情写真名", () => {
   const c = card({ purpose: "due_diligence", subjects: [{ name: "〔企业·A1〕" }], checks: ["profile"] }, { restore: (t: string) => t.replace("〔企业·A1〕", "甲科技有限公司") });
   // 与执行同一口径：主体名称先还原再校验（tools/research.ts 同经 requestFromToolArgs）
-  assert.match(c.title, /^专业数据库检索：.*甲科技有限公司/);
+  assert.match(c.title, /^查专业数据库：.*甲科技有限公司/);
   assert.match(c.preview?.detail ?? "", /甲科技有限公司/);
   // 没有还原能力时，代号形态不是带组织后缀的名称 → 不合格
   assert.equal(card({ purpose: "due_diligence", subjects: [{ name: "〔企业·A1〕" }], checks: ["profile"] }).title, "专业数据库检索（请求不完整）");

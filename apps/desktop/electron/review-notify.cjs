@@ -20,8 +20,8 @@ function reviewNoticeOf(msg) {
   const body =
     msg.kind === "assigned"
       ? name
-        ? `${name}请你复核 ${n} 份成果`
-        : `有 ${n} 份成果等你复核`
+        ? `${name}请你签发 ${n} 份成果`
+        : `有 ${n} 份成果等你签发`
       : name
         ? `${name}退回了 ${n} 份成果`
         : `有 ${n} 份成果被退回`;

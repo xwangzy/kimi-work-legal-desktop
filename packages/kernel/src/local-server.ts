@@ -11,7 +11,7 @@ import { issueStamp } from "./tools/tools/issues.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { DomainError } from "@zr-legal/domain";
-import { bearerToken, verifyToken, type CapabilityClaims } from "@zr-legal/service-auth";
+import { bearerToken, type CapabilityClaims } from "@zr-legal/service-auth";
 import type { ModelBroker } from "@zr-legal/model-broker";
 import type { Lawdb } from "@zr-legal/lawdb";
 import type { KernelDb } from "./db.ts";
@@ -20,10 +20,10 @@ import type { MatterTokenStore } from "./egress/matter-tokens.ts";
 import { createHash } from "node:crypto";
 import { argsHash, canonicalJson } from "@zr-legal/host-policy";
 import { newId } from "@zr-legal/domain";
-import { liveRunForClaims, tokenLiveness, type LiveRun } from "./identity.ts";
-import { authorizeToolCall } from "@zr-legal/host-policy";
+import { liveRunForClaims, tokenLiveness, verifyTaskToken, type LiveRun } from "./identity.ts";
+import { authorizeToolCall, computesInChat } from "@zr-legal/host-policy";
 import { READBACK_MODEL_FIELDS, tokenizeByField, type ModelFieldRule } from "@zr-legal/egress-gate";
-import { TOOLS, findTool, invokeTool, legalToolLockProblems, legalToolManifests, manifestFor, validateParams } from "./tools/registry.ts";
+import { TOOLS, findTool, invokeTool, legalToolLockProblems, legalToolManifests, manifestFor } from "./tools/registry.ts";
 import { toolResultSummaryJson } from "./tools/result-summary.ts";
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
@@ -40,6 +40,7 @@ export interface LocalServerDeps {
   /** 第 77 批：专业数据库检索任务。 */
   research?: import("./services/research-jobs.ts").ResearchJobs;
   prodb?: import("./services/prodb.ts").ProdbService;
+  pages?: (docx: Buffer, filename: string, tenantId: string) => Promise<number | null>;
   /** V55 B2a：争点与段落对应的记录依赖（带本机设备签名）。 */
   work?: ((tenantId: string) => import("./tools/tools/issues.ts").WorkDeps) | undefined;
   /** 任务令牌验证密钥（内核进程内存中的随机密钥，identity.ts `taskTokenKey()`；复审 N-03）。 */
@@ -120,6 +121,8 @@ function loadMatterForClaims(db: KernelDb, claims: CapabilityClaims): any {
 export const UNIFORM_NOT_FOUND = "对象不存在或无权查看";
 
 /** 在途副作用调用（tool_operation_id）：执行尚未返回的调用不能人工对账（复审 R-07）。 */
+/** 在某一版上逐处改的工具（docx.revise 只交补改条目时也算）：同一条再来一次，不能拿旧版重做。 */
+const editsInPlace = (name: string, args: unknown): boolean => /^(?:docx\.(?:edit_draft|amend_revision)|xlsx\.edit_cells)$/.test(name) || (name === "docx.revise" && Boolean((args as { amend?: unknown } | null)?.amend));
 const inflightOperations = new Set<string>();
 
 export function isToolOperationInFlight(toolOperationId: string): boolean {
@@ -135,6 +138,8 @@ export async function startLocalServer(deps: LocalServerDeps, opts: { host?: str
     if (typeof r === "string") throw new DomainError("cancelled", `任务令牌已失效：${r}`, 401);
     return r;
   };
+  /** 令牌是真的，只是这件任务已经取消、结束或换了一次尝试。 */
+  const ENDED = /(?:token_revoked|run_cancelled|attempt_not_running|fence_mismatch|run_not_live)$/;
   const host = opts.host ?? "127.0.0.1";
   const port = opts.port ?? 0;
 
@@ -168,7 +173,7 @@ export async function startLocalServer(deps: LocalServerDeps, opts: { host?: str
   };
 
   function auth(req: IncomingMessage, scope: string): CapabilityClaims {
-    return verifyToken(bearerToken(req.headers.authorization), secret, scope);
+    return verifyTaskToken(bearerToken(req.headers.authorization), secret, scope);
   }
 
   // F3（审查 R-08）：清单来自验签后的锁文件；实现与锁文件不一致、未登记或锁文件不可用的工具不暴露、不可调用
@@ -181,7 +186,7 @@ export async function startLocalServer(deps: LocalServerDeps, opts: { host?: str
   function endpointAuthorize(name: string, args: unknown, run: LiveRun): void {
     const manifest = manifestFor(name);
     if (!manifest) throw new DomainError("forbidden", `工具 ${name} 不在验签清单内`, 403);
-    if (!run.fx.includes(manifest.sideEffect)) throw new DomainError("forbidden", `本任务未授予副作用类别 ${manifest.sideEffect}`, 403);
+    if (!run.fx.includes(manifest.sideEffect) && !(run.mode === "chat" && computesInChat(manifest))) throw new DomainError("forbidden", `本任务未授予副作用类别 ${manifest.sideEffect}`, 403);
     const d = authorizeToolCall(
       legalToolManifests(),
       {
@@ -231,6 +236,36 @@ export async function startLocalServer(deps: LocalServerDeps, opts: { host?: str
   const toolClaims = (claims: CapabilityClaims, run: LiveRun): CapabilityClaims => ({ ...claims, tid: run.tenantId, mid: run.matterId, rid: run.runId, aid: run.attemptId });
 
   /**
+   * 同一参数又来了一次，上次的结果还能不能回放（架构第十一轮 S5、第十二轮 H4/H5）：
+   * - 重新运行以后，上次交的那一份已经不算这次的成果：重做，不回放，否则任务“完成”、成果却是 0 份；
+   * - 整份重出的，之后又有了更新的一版：重做，另存成最新一版（“照改稿前那一版加回来”）；中间逐处改过的，在结果里说一声那几处没有了；
+   * - 逐处修改的，之后又有了更新的一版：照旧回放、写明没有重做。重做等于拿旧版再改一遍，后来改好的话会被悄悄抹掉。
+   */
+  function sameArgsAgain(name: string, args: unknown, idem: string, rid: string, aid: string): { idem: string; stale?: { artifact_version_id: string; version: number }; undone?: number } {
+    const same = { idem };
+    const prior = db.get<{ result_uri: string | null }>(`SELECT result_uri FROM tool_operations WHERE run_id = ? AND idempotency_key = ? AND status = 'succeeded'`, [rid, idem]);
+    if (!prior?.result_uri) return same;
+    let made: unknown;
+    try {
+      made = (JSON.parse(blobs.read(prior.result_uri).toString("utf8")) as { artifact_version_id?: unknown } | null)?.artifact_version_id;
+    } catch {
+      return same;
+    }
+    if (typeof made !== "string") return same;
+    // 换了新键的，拿新键再走一遍同一个判断：重新运行以后来回要旧版的，也要另存成最新一版（架构第十三轮 T3）。每换一次多记一行，不会绕回来
+    const again = (why: string) => sameArgsAgain(name, args, createHash("sha256").update(`${idem}|${why}`).digest("hex"), rid, aid);
+    const status = db.get<{ status: string }>(`SELECT status FROM artifact_versions WHERE artifact_version_id = ? AND run_id = ?`, [made, rid])?.status;
+    if (status === "superseded") return again(aid);
+    const newer = db.get<{ id: string; version: number; edited: number }>(
+      `SELECT b.artifact_version_id AS id, b.version AS version, json_extract(b.manifest, '$.edited_from') IS NOT NULL AS edited FROM artifact_versions a JOIN artifact_versions b ON b.run_id = a.run_id AND b.kind = a.kind AND b.audience = a.audience AND b.filename = a.filename AND b.version > a.version AND b.status = 'draft'
+       WHERE a.artifact_version_id = ? AND a.run_id = ? AND a.status = 'draft' ORDER BY b.version DESC LIMIT 1`,
+      [made, rid],
+    );
+    if (!newer) return same;
+    return editsInPlace(name, args) ? { idem, stale: { artifact_version_id: newer.id, version: newer.version } } : { ...again(newer.id), ...(newer.edited ? { undone: newer.version } : {}) };
+  }
+
+  /**
    * F6：工具调用记账。读类工具执行后记一行（审计）；非读类（产出草稿等副作用）走 outbox：
    * 预留 pending（与活性复核同一事务）→ 执行 → 提交点在同一事务内复核尝试与纪元后写 succeeded（复审 N-01/R-06）。
    * 同一幂等键已成功：直接返回存档结果，不重复执行；pending/unknown：拒绝重放，交人工对账。
@@ -248,7 +283,7 @@ export async function startLocalServer(deps: LocalServerDeps, opts: { host?: str
     if (sideEffect === "read") {
       let result: unknown;
       try {
-        result = await invokeTool(name, args, { claims: ctxClaims, db, blobs, lawdb, ...(deps.tokens ? { tokens: deps.tokens } : {}), firmName: deps.firmName ?? null, ...(deps.research ? { research: deps.research } : {}), ...(deps.prodb ? { prodb: deps.prodb } : {}), ...(deps.work ? { work: deps.work } : {}) });
+        result = await invokeTool(name, args, { claims: ctxClaims, db, blobs, lawdb, ...(deps.tokens ? { tokens: deps.tokens } : {}), firmName: deps.firmName ?? null, ...(deps.research ? { research: deps.research } : {}), ...(deps.prodb ? { prodb: deps.prodb } : {}), ...(deps.pages ? { pages: deps.pages } : {}), ...(deps.work ? { work: deps.work } : {}) });
       } catch (e) {
         db.tx(() => {
           if (!tokenLiveness(db, claims, revoked)) recordOp(rid, aid, name, paramsHash, "failed", sideEffect, null, null);
@@ -269,7 +304,8 @@ export async function startLocalServer(deps: LocalServerDeps, opts: { host?: str
       });
     }
     // 幂等键与尝试无关：同一任务内同一工具同一参数只产生一次副作用（恢复后的新尝试不重复执行）
-    const idem = createHash("sha256").update(canonicalJson({ rid, tool: name, params: paramsHash, ...(/^docx\.(?:render_report|edit_draft)$/.test(name) && issueStamp(db, run.matterId) ? { issues: issueStamp(db, run.matterId) } : {}) })).digest("hex");
+    const idemFirst = createHash("sha256").update(canonicalJson({ rid, tool: name, params: paramsHash, ...(/^docx\.(?:render_report|edit_draft)$/.test(name) && issueStamp(db, run.matterId) ? { issues: issueStamp(db, run.matterId) } : {}) })).digest("hex");
+    const { idem, stale, undone } = sameArgsAgain(name, args, idemFirst, rid, aid);
     const reserved = db.tx((): { replayUri: string | null; opId: string } => {
       requireLive(claims);
       const prior = db.get<{ tool_operation_id: string; status: string; result_uri: string | null }>(
@@ -296,13 +332,16 @@ export async function startLocalServer(deps: LocalServerDeps, opts: { host?: str
     if (reserved.replayUri) {
       const archived = JSON.parse(blobs.read(reserved.replayUri).toString("utf8"));
       requireLive(claims);
-      return archived;
+      // 编号一并换成最新那一版、去掉当时的说明：留着旧编号和“后续再改用这次返回的编号”，助手照着做，后来的改动又没了（架构第十三轮 I3）
+      return stale && archived && typeof archived === "object"
+        ? { ...archived, artifact_version_id: stale.artifact_version_id, version: stale.version, note: `这处修改先前已经写进文件，这次没有重做；之后又有了更新的一版，这里给的就是那一版（第 ${stale.version} 版）的编号，还要改的在它上面改` }
+        : archived;
     }
     const opId = reserved.opId;
     inflightOperations.add(opId);
     let result: unknown;
     try {
-      result = await invokeTool(name, args, { claims: ctxClaims, db, blobs, lawdb, ...(deps.tokens ? { tokens: deps.tokens } : {}), firmName: deps.firmName ?? null, ...(deps.research ? { research: deps.research } : {}), ...(deps.prodb ? { prodb: deps.prodb } : {}), ...(deps.work ? { work: deps.work } : {}) });
+      result = await invokeTool(name, args, { claims: ctxClaims, db, blobs, lawdb, ...(deps.tokens ? { tokens: deps.tokens } : {}), firmName: deps.firmName ?? null, ...(deps.research ? { research: deps.research } : {}), ...(deps.prodb ? { prodb: deps.prodb } : {}), ...(deps.pages ? { pages: deps.pages } : {}), ...(deps.work ? { work: deps.work } : {}) });
     } catch (e) {
       // 审查 R-07：只有“执行前就被拒”的错误（参数校验、不存在、无权、前置条件冲突）确定没有副作用 → failed（可重试）；
       // 其余异常可能发生在副作用之后 → unknown（结果不明，转人工对账，不重放）。写回只覆盖本尝试的 pending 行
@@ -317,6 +356,8 @@ export async function startLocalServer(deps: LocalServerDeps, opts: { host?: str
       inflightOperations.delete(opId);
       throw e;
     }
+    // 整份原样重出，盖过了中间逐处改好的那几版：说清楚，免得助手以为还在（架构第十三轮 T3）
+    if (undone && result && typeof result === "object") result = { ...result, edits_undone: `这份和早先交过的那一份一字不差，已另存成最新一版；此前在上面逐处改过的（改到第 ${undone} 版）这一版里都没有。还要那些改动的，在这一版上重新改` };
     const stored = blobs.put(Buffer.from(JSON.stringify(result ?? null), "utf8"), run.matterId);
     // 提交点（复审 N-01/R-06）：同一事务内复核尝试与纪元；失去租约则记 unknown（副作用可能已发生，附结果位置供对账），不交付结果
     const lost = db.tx((): string | null => {
@@ -360,17 +401,18 @@ export async function startLocalServer(deps: LocalServerDeps, opts: { host?: str
     let claims: CapabilityClaims;
     try {
       claims = auth(req, "tool:legal");
-      requireLive(claims);
     } catch (e) {
       return sendJson(res, 401, jsonrpcError(null, -32001, (e as Error).message));
     }
     const msg = await readBody(req);
-    // 复审 N-01：读完请求体之后、执行之前再复核一次（预开请求不能跨越取消、尝试被取代与终态）
+    // 复审 N-01：读完请求体之后、执行之前复核（预开请求不能跨越取消、尝试被取代与终态）。
+    // 令牌是真的、只是这件任务已经取消或结束：回普通的协议错误，不回 401——引擎把 401 当成“这个工具服务要登录”，记下之后不再重连，
+    // 同一事项往后每件任务都用不了法律工具（V56 第七轮界面评审 R1，D-598）。令牌本身不对、与任务记录对不上的仍是 401
     let run: LiveRun;
     try {
       run = requireLive(claims);
     } catch (e) {
-      return sendJson(res, 401, jsonrpcError(msg?.id ?? null, -32001, (e as Error).message));
+      return sendJson(res, ENDED.test((e as Error).message) ? 200 : 401, jsonrpcError(msg?.id ?? null, -32001, (e as Error).message));
     }
     if (msg?.jsonrpc !== "2.0" || !msg.method) return sendJson(res, 400, jsonrpcError(msg?.id ?? null, -32600, "Invalid Request"));
     const id = msg.id ?? null;
@@ -428,7 +470,7 @@ export async function startLocalServer(deps: LocalServerDeps, opts: { host?: str
           });
         } catch (e) {
           const err = e as DomainError;
-          if (err?.code === "cancelled") return sendJson(res, 401, jsonrpcError(id, -32001, err.message));
+          if (err?.code === "cancelled") return sendJson(res, 200, jsonrpcError(id, -32001, err.message));
           // 复审 N-02：一切“不存在”（越界、真不存在、各工具自带文案）统一口径
           const text = err?.code === "not_found" ? `not_found: ${UNIFORM_NOT_FOUND}` : `${err.code ?? "error"}: ${err.message}`;
           return sendJson(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: true } });

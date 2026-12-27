@@ -68,20 +68,8 @@ export function defaultReviewer(flow: Pick<ReviewFlowView, "candidates" | "defau
 /** 主按钮的字：“交给乙复核” / “自己复核签发”（第 74 批 FX9，设计评分 P11-2：原“交给自己复核”）。纯函数。 */
 export function submitLabel(flow: Pick<ReviewFlowView, "candidates"> | null | undefined, assignee: string | null): string {
   const c = flow?.candidates.find((x) => x.user_id === assignee);
-  if (!c) return "提交复核";
-  return c.is_me ? "自己复核签发" : `交给${personName(c)}复核`;
-}
-
-/**
- * 核对清单里的检查项去掉方法包内部的文件路径（第 74 批 FX9，设计评分 P11-3：“函件类型的必备要素（见 references/letter-types.md）齐全”）。
- * 只删括注里的路径与单独露出的 *.md 路径，检查项本身的字不改（签发记录按原清单摘要核对）。纯函数。
- */
-export function checkItemText(t: string): string {
-  return t
-    .replace(/[（(]\s*(?:见|参见|详见)?\s*[\w./-]*\.md\s*[）)]/g, "")
-    .replace(/(?:见|参见|详见)\s*[\w./-]+\.md/g, "")
-    .replace(/\s{2,}/g, " ")
-    .trim();
+  if (!c) return "送签发";
+  return c.is_me ? "自己签发" : `交给${personName(c)}签发`;
 }
 
 /** 已签发 / 已发出后，原“签发前须处理”的那几条改说成签发时已知悉（第 74 批 FX9，设计评分 P11-4）。纯函数。 */
@@ -99,29 +87,28 @@ export interface FlowStep {
 }
 
 /**
- * 流程条（团队共享事项）：甲提交 → 等丙复核 → 丙签发 → 已发送（丙，时间）。
- * - 草稿：草稿 → 复核 → 签发；被退回的草稿：甲提交 → 丙退回 → 签发；
- * - 待复核：甲提交 → 等丙复核 → 签发；
- * - 已签发：甲提交 → 丙复核 → 丙签发；已发送再加“已发送（丙，11 月 28 日 14:20）”；
+ * 流程条（团队共享事项）：甲提交 → 等丙签发 → 发出。核对和签发是签发人的同一步，不拆成两格。
+ * - 草稿：草稿 → 签发 → 发出；被退回的草稿：甲提交 → 丙退回 → 签发；
+ * - 待签发：甲提交 → 等丙签发 → 发出；
+ * - 已签发：甲提交 → 丙签发 → 发出；已发送的末格是“已发送（丙，11 月 28 日 14:20）”；
  * - 被新版本取代等其它状态：照常三段、都不点亮。纯函数。
  */
 export function teamReviewSteps(status: string, flow: ReviewFlowView, now = Date.now()): FlowStep[] {
   const sub = flow.submitted_by ? `${personName(flow.submitted_by)}提交` : "草稿";
   const signer = flow.approved_by ? personName(flow.approved_by) : null;
   if (status === "issued" || status === "approved") {
-    const steps: FlowStep[] = [
+    const sent = status === "issued" || !!flow.sent_at;
+    return [
       { key: "draft", label: sub, state: "done" },
-      { key: "pending_review", label: `${signer ?? personName(flow.assignee)}复核`, state: "done" },
-      { key: "approved", label: `${signer ?? ""}签发`, state: "done" },
+      { key: "approved", label: `${signer ?? personName(flow.assignee)}签发`, state: "done" },
+      { key: "issued", label: sent ? `已发送（${personName(flow.sent_by)}，${dayTime(flow.sent_at, now)}）` : "发出", state: sent ? "done" : "todo" },
     ];
-    if (status === "issued" || flow.sent_at) steps.push({ key: "issued", label: `已发送（${personName(flow.sent_by)}，${dayTime(flow.sent_at, now)}）`, state: "done" });
-    return steps;
   }
   if (status === "pending_review") {
     return [
       { key: "draft", label: sub, state: "done" },
-      { key: "pending_review", label: `等${personName(flow.assignee)}复核`, state: "now" },
-      { key: "approved", label: "签发", state: "todo" },
+      { key: "pending_review", label: `等${personName(flow.assignee)}签发`, state: "now" },
+      { key: "issued", label: "发出", state: "todo" },
     ];
   }
   if (status === "draft" && flow.returned_by && flow.submitted_by) {
@@ -134,16 +121,16 @@ export function teamReviewSteps(status: string, flow: ReviewFlowView, now = Date
   const live = status === "draft";
   return [
     { key: "draft", label: "草稿", state: live ? "now" : "todo" },
-    { key: "pending_review", label: "复核", state: "todo" },
     { key: "approved", label: "签发", state: "todo" },
+    { key: "issued", label: "发出", state: "todo" },
   ];
 }
 
 /** 流程条下的一句话（没有可说的为 null）。纯函数。 */
 export function reviewFlowNote(status: string, flow: ReviewFlowView): string | null {
   if (status === "pending_review") {
-    if (flow.assignee?.is_me) return flow.submitted_by && !flow.submitted_by.is_me ? `${personName(flow.submitted_by)}交给你复核：核对后签发，或写一句意见退回。` : "交给你自己复核了：核对后签发。";
-    return `已交给${personName(flow.assignee)}复核；${flow.can_sign ? "你也能签发。" : "签发后你这里会同步显示。"}`;
+    if (flow.assignee?.is_me) return flow.submitted_by && !flow.submitted_by.is_me ? `${personName(flow.submitted_by)}送你签发：核对后签发，或写一句意见退回。` : "由你自己签发：核对后签发。";
+    return `已送${personName(flow.assignee)}签发；${flow.can_sign ? "你也能签发。" : "签发后你这里会同步显示。"}`;
   }
   if (status === "draft" && flow.returned_by && flow.submitted_by) {
     const when = flow.returned_at ? `（${dayTime(flow.returned_at)}）` : "";
@@ -151,7 +138,7 @@ export function reviewFlowNote(status: string, flow: ReviewFlowView): string | n
     if (returnedToOther(flow)) return `已退回给${personName(flow.submitted_by)}${when}${flow.return_note ? `：${flow.return_note.replace(/[。．.！!？?；;，,\s]+$/, "")}` : ""}。等他改完再交回。`;
     return flow.return_note ? `${personName(flow.returned_by)}退回${when}：${flow.return_note}` : `${personName(flow.returned_by)}退回了${when}：改好后重新提交。`;
   }
-  if (status === "draft" && flow.withdrawn_by) return `${personName(flow.withdrawn_by)}撤回了复核：可以重新提交。`;
+  if (status === "draft" && flow.withdrawn_by) return `${personName(flow.withdrawn_by)}撤回了送签：可以重新提交。`;
   return null;
 }
 
@@ -160,16 +147,16 @@ export function returnedToOther(flow: Pick<ReviewFlowView, "returned_by" | "subm
   return !!flow.returned_by?.is_me && !!flow.submitted_by && !flow.submitted_by.is_me;
 }
 
-/** 有核对不通过、没计入的签发或复核记录时的一句（如实说没计入、为什么可能）。纯函数。 */
+/** 有核对不通过、没计入的签发或退回记录时的一句（如实说没计入、为什么可能）。纯函数。 */
 export function invalidRecordsText(n: number): string | null {
   if (!(n > 0)) return null;
-  return `有 ${n} 条同事电脑上的签发或复核记录核对不通过，没有计入：签的人当时不是负责人或“一起办 · 可签发”，或者记录被改过。请找负责人核实。`;
+  return `有 ${n} 条同事电脑上的签发或退回记录核对不通过，没有计入：签的人当时不是负责人或“一起办 · 可签发”，或者记录被改过。请找负责人核实。`;
 }
 
 /** 签发区说明：这台电脑上的本人不能签发时说一句（只看、一起办）。纯函数。 */
 export function cannotSignText(flow: Pick<ReviewFlowView, "my_role" | "assignee">): string {
-  if (flow.my_role === "viewer") return "你在这个事项里是“只看”：能看到复核进度，不能提交复核或签发。";
-  return `签发要负责人或“一起办 · 可签发”的同事来做${flow.assignee && !flow.assignee.is_me ? `：现在等${personName(flow.assignee)}复核` : ""}。`;
+  if (flow.my_role === "viewer") return "你在这个事项里是“只看”：能看到签发进度，不能送签发，也不能签发。";
+  return `签发要负责人或“一起办 · 可签发”的同事来做${flow.assignee && !flow.assignee.is_me ? `：现在等${personName(flow.assignee)}签发` : ""}。`;
 }
 
 /** 退回意见：压成一行、至多 200 字；空为 undefined（不传）。纯函数。 */
@@ -187,3 +174,5 @@ export function returnedNoticeText(items: readonly { returned_by_name: string | 
   const one = names.size === 1 ? [...names][0] : "";
   return one ? `${one}退回了 ${items.length} 份` : `${items.length} 份被退回`;
 }
+/** 名字后面接中文时，英文、数字结尾的隔一格（“demo-lawyer 已签发”）。 */
+export const spaced = (name: string): string => (/[A-Za-z0-9]$/.test(name) ? `${name} ` : name);

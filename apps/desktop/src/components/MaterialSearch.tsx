@@ -12,7 +12,7 @@ import { BusyLabel } from "./Loading.tsx";
 
 const DEBOUNCE_MS = 300;
 
-export function MaterialSearch(p: { matterId: string; children: (q: string) => ReactNode }) {
+export function MaterialSearch(p: { matterId: string; /** 材料不多时不摆搜索框；从全局搜索带着文件名进来的照样显示 */ few?: boolean; children: (q: string) => ReactNode }) {
   // 从全局搜索点中一份材料进来时（第 49 批），先用它的文件名筛出这份
   const [q, setQ] = useState(() => takeMatterFocus(p.matterId) ?? "");
   const [hits, setHits] = useState<{ q: string; items: MaterialSearchHit[]; truncated: boolean } | null>(null);
@@ -77,7 +77,7 @@ export function MaterialSearch(p: { matterId: string; children: (q: string) => R
 
   return (
     <>
-      <div className="ms-box" role="search">
+      {(!p.few || !!q) && <div className="ms-box" role="search">
         <Icon.search />
         <input
           className="ms-input"
@@ -96,7 +96,7 @@ export function MaterialSearch(p: { matterId: string; children: (q: string) => R
             <Icon.x />
           </button>
         )}
-      </div>
+      </div>}
       {loading && (
         <p className="ms-status" role="status">
           <BusyLabel busy>正在搜索材料里的文字…</BusyLabel>

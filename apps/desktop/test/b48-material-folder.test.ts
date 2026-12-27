@@ -74,7 +74,7 @@ test("关联案卷文件夹：主进程只认文件夹句柄、换成 path；页
 test("事项页“材料”标签：文件夹条、搜索框、文件夹位置第二行；样式放在独立文件", () => {
   const m = src("pages/Matter.tsx");
   assert.match(m, /<MaterialFolderBar matterId=\{matter\.matter_id\} folder=\{matter\.folder \?\? null\}/);
-  assert.match(m, /<MaterialSearch matterId=\{matter\.matter_id\}>/);
+  assert.match(m, /<MaterialSearch matterId=\{matter\.matter_id\} few=\{docs\.length < 10\}>/);
   assert.match(m, /filterDocsByName\(docs, q\)/);
   assert.match(m, /<span className="mat-dir">\{relDir\(d\.rel_path\)\}<\/span>/);
   assert.match(m, /import "\.\.\/styles-materials\.css";/);

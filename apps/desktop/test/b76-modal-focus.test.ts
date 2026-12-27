@@ -257,3 +257,15 @@ test("N-U9 接线：Modal 首次渲染时记下打开它的控件、effect 里�
   const css = readFileSync(fileURLToPath(new URL("../src/styles.css", import.meta.url)), "utf8");
   assert.match(css, /\.modal:focus \{ outline: none; \}/);
 });
+
+test("里面的下拉已经用掉的 Esc 不再关弹窗（V56 产品评审 P2-3）", () => {
+  let closed = false;
+  assert.equal(modalEscape({ key: "Escape", preventDefault() {}, defaultPrevented: true }, true, () => (closed = true)), false);
+  assert.equal(closed, false);
+  assert.equal(modalEscape({ key: "Escape", preventDefault() {}, defaultPrevented: false }, true, () => (closed = true)), true);
+});
+
+test("V57 勾选框不当第一个填写项：误按空格会替人勾上“我核过了”；单选卡算", () => {
+  assert.match(FIRST_FIELD_SELECTOR, /input[^,]*:not\(\[type="checkbox"\]\)/);
+  assert.match(FIRST_FIELD_SELECTOR, /button\[role='radio'\]/);
+});

@@ -1,0 +1,162 @@
+ZP-4 宿主策略接口
+
+diff --git a/packages/agent-core-v2/src/agent/permissionPolicy/hostPolicy.ts b/packages/agent-core-v2/src/agent/permissionPolicy/hostPolicy.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7ee076c4928c09d5aa2c9552ea40e77a537f40f9
+--- /dev/null
++++ b/packages/agent-core-v2/src/agent/permissionPolicy/hostPolicy.ts
+@@ -0,0 +1,79 @@
++import { createDecorator, type ServiceIdentifier } from '#/_base/di/instantiation';
++import type { ToolInputDisplay } from '#/tool/toolInputDisplay';
++
++import type { PermissionPolicy, PermissionPolicyContext, PermissionPolicyResult } from './types';
++
++export const HOST_POLICY_NAME = 'host-policy';
++
++export interface HostPolicyRequest {
++  readonly sessionId: string;
++  readonly agentId: string;
++  readonly turnId: number;
++  readonly toolCallId: string;
++  readonly toolName: string;
++  readonly args: unknown;
++  readonly description: string | undefined;
++  readonly display: ToolInputDisplay | undefined;
++}
++
++export interface IHostPolicyProvider {
++  readonly _serviceBrand: undefined;
++  evaluate(request: HostPolicyRequest): PermissionPolicyResult | Promise<PermissionPolicyResult>;
++}
++
++export const IHostPolicyProvider: ServiceIdentifier<IHostPolicyProvider> =
++  createDecorator<IHostPolicyProvider>('hostPolicyProvider');
++
++export class FailClosedHostPolicyProvider implements IHostPolicyProvider {
++  declare readonly _serviceBrand: undefined;
++
++  evaluate(): PermissionPolicyResult {
++    return {
++      kind: 'deny',
++      message: 'Host policy is not configured; every tool call is denied (fail closed).',
++      reason: { host_policy: 'not_configured' },
++    };
++  }
++}
++
++const DECISION_KINDS = new Set(['approve', 'deny', 'ask']);
++
++export class HostPermissionPolicy implements PermissionPolicy {
++  readonly name = HOST_POLICY_NAME;
++
++  constructor(
++    private readonly provider: IHostPolicyProvider,
++    private readonly identity: { readonly sessionId: string; readonly agentId: string },
++  ) {}
++
++  async evaluate(context: PermissionPolicyContext): Promise<PermissionPolicyResult> {
++    const request: HostPolicyRequest = {
++      sessionId: this.identity.sessionId,
++      agentId: this.identity.agentId,
++      turnId: context.turnId,
++      toolCallId: context.toolCall.id,
++      toolName: context.toolCall.name,
++      args: context.args,
++      description: context.execution.description,
++      display: context.execution.display,
++    };
++    let result: PermissionPolicyResult | undefined;
++    try {
++      result = await this.provider.evaluate(request);
++    } catch (error) {
++      return {
++        kind: 'deny',
++        message: 'Host policy failed; the tool call is denied (fail closed).',
++        reason: { host_policy_error: error instanceof Error ? error.message : String(error) },
++      };
++    }
++    if (result === undefined || result === null || !DECISION_KINDS.has(result.kind)) {
++      return {
++        kind: 'deny',
++        message: 'Host policy returned no decision; the tool call is denied (fail closed).',
++        reason: { host_policy: 'no_decision' },
++      };
++    }
++    return result.kind === 'ask' ? { ...result, reviewable: 'never' } : result;
++  }
++}
+diff --git a/packages/agent-core-v2/src/agent/permissionPolicy/permissionPolicyService.ts b/packages/agent-core-v2/src/agent/permissionPolicy/permissionPolicyService.ts
+index bd0e397bb677bfa907b68c1e5a0356f079add663..d42ebbca9ae0d9aaae1c199353c35130ecb325ab 100644
+--- a/packages/agent-core-v2/src/agent/permissionPolicy/permissionPolicyService.ts
++++ b/packages/agent-core-v2/src/agent/permissionPolicy/permissionPolicyService.ts
+@@ -2,6 +2,8 @@ import { IInstantiationService } from '#/_base/di/instantiation';
+ import { Service } from '#/_base/di/service';
+ import { IAgentPermissionModeService } from '#/agent/permissionMode/permissionMode';
+ import { IBootstrapService } from '#/app/bootstrap/bootstrap';
++import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
++import { ISessionContext } from '#/session/sessionContext/sessionContext';
+ import { AutoModeApprovePermissionPolicyService } from '#/agent/permissionPolicy/policies/auto-mode-approve';
+ import { AutoModeAskUserQuestionDenyPermissionPolicyService } from '#/agent/permissionPolicy/policies/auto-mode-ask-user-question-deny';
+ import { BashReadOnlyApprovePermissionPolicyService } from '#/agent/permissionPolicy/policies/bash-read-only';
+@@ -22,6 +24,7 @@ import {
+   type PermissionPolicyEvaluateOptions,
+   type PermissionPolicyEvaluation,
+ } from './permissionPolicy';
++import { HostPermissionPolicy, IHostPolicyProvider } from './hostPolicy';
+ import type {
+   PermissionPolicy,
+   PermissionPolicyContext,
+@@ -40,9 +43,16 @@ export class AgentPermissionPolicyService
+     @IInstantiationService private readonly instantiation: IInstantiationService,
+     @IAgentPermissionModeService private readonly modeService: IAgentPermissionModeService,
+     @IBootstrapService private readonly bootstrap: IBootstrapService,
++    @IHostPolicyProvider hostPolicy: IHostPolicyProvider,
++    @IAgentScopeContext agentScope: IAgentScopeContext,
++    @ISessionContext session: ISessionContext,
+   ) {
+     super();
+     this.policies = [
++      new HostPermissionPolicy(hostPolicy, {
++        sessionId: session.sessionId,
++        agentId: agentScope.agentId,
++      }),
+       this.instantiation.createInstance(ManagedRulePermissionPolicyService),
+       this.instantiation.createInstance(AutoModeAskUserQuestionDenyPermissionPolicyService),
+       this.instantiation.createInstance(UserConfiguredDenyPermissionPolicyService),
+diff --git a/packages/agent-core-v2/src/app/composition/modules/permission.ts b/packages/agent-core-v2/src/app/composition/modules/permission.ts
+index c4f32f2cb62f5d86f31e614280892dfad45f9d25..dc074eb5d9a8d780b346c2ed9b126d5d298c4c31 100644
+--- a/packages/agent-core-v2/src/app/composition/modules/permission.ts
++++ b/packages/agent-core-v2/src/app/composition/modules/permission.ts
+@@ -5,6 +5,10 @@ import { IAgentPermissionGate } from '#/agent/permissionGate/permissionGate';
+ import { AgentPermissionGate } from '#/agent/permissionGate/permissionGateService';
+ import { IAgentPermissionModeService } from '#/agent/permissionMode/permissionMode';
+ import { AgentPermissionModeService } from '#/agent/permissionMode/permissionModeService';
++import {
++  FailClosedHostPolicyProvider,
++  IHostPolicyProvider,
++} from '#/agent/permissionPolicy/hostPolicy';
+ import { IAgentPermissionPolicyService } from '#/agent/permissionPolicy/permissionPolicy';
+ import { AgentPermissionPolicyService } from '#/agent/permissionPolicy/permissionPolicyService';
+ import { IAgentPermissionRulesService } from '#/agent/permissionRules/permissionRules';
+@@ -28,6 +32,9 @@ import { NoopSessionToolPolicyGate } from '#/session/sessionToolPolicyGate/sessi
+ export function permissionModule(): CompositionModule {
+   return {
+     name: 'permission',
++    app: (add) => {
++      add(IHostPolicyProvider, FailClosedHostPolicyProvider, ScopeActivation.OnDemand, 'permissionPolicy');
++    },
+     session: (add) => {
+       add(ISessionToolPolicy, SessionToolPolicyService, ScopeActivation.OnScopeCreated, 'sessionToolPolicy');
+       add(ISessionPermissionModeCoordinator, SessionPermissionModeCoordinator, ScopeActivation.OnScopeCreated, 'permissionMode');
+diff --git a/packages/agent-core-v2/src/index.ts b/packages/agent-core-v2/src/index.ts
+index b8961f2e7861d336eb83fa258d52d2bf6807f574..715af4bf93a3215de389b7cae9d078601902eb09 100644
+--- a/packages/agent-core-v2/src/index.ts
++++ b/packages/agent-core-v2/src/index.ts
+@@ -673,6 +673,7 @@ export * from '#/agent/media/imageLimits';
+ import '#/agent/permissionMode/configSection';
+ export * from '#/agent/permissionMode/permissionMode';
+ export * from '#/agent/permissionMode/permissionModeService';
++export * from '#/agent/permissionPolicy/hostPolicy';
+ export * from '#/agent/permissionPolicy/permissionPolicy';
+ export * from '#/agent/permissionPolicy/permissionPolicyService';
+ export * from '#/agent/permissionPolicy/types';

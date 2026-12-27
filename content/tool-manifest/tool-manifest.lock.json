@@ -19,7 +19,7 @@
     },
     {
       "name": "law.search",
-      "version": "1",
+      "version": "2",
       "sideEffect": "read",
       "resource": "lawdb",
       "purposes": [
@@ -89,20 +89,6 @@
     },
     {
       "name": "calc.deadline",
-      "version": "3",
-      "sideEffect": "read",
-      "resource": "pure",
-      "purposes": [
-        "legal_analysis",
-        "contract_review",
-        "case_file",
-        "legal_research",
-        "drafting"
-      ],
-      "schemaHash": "2e0bb8f316b8de568076246156c692ee98f7f17c7fa8f513a5eff679fbfef2e0"
-    },
-    {
-      "name": "calc.labor",
       "version": "4",
       "sideEffect": "read",
       "resource": "pure",
@@ -113,7 +99,21 @@
         "legal_research",
         "drafting"
       ],
-      "schemaHash": "a8749f45082d6dbe0d84a985065838c58cef2952a95896d451b17df2873bc77d"
+      "schemaHash": "2f571384c7bfc7c32d59a8e3ab24762418d54bfdc3aaf2730e186603fd4380e3"
+    },
+    {
+      "name": "calc.labor",
+      "version": "5",
+      "sideEffect": "read",
+      "resource": "pure",
+      "purposes": [
+        "legal_analysis",
+        "contract_review",
+        "case_file",
+        "legal_research",
+        "drafting"
+      ],
+      "schemaHash": "081fc252c63428e9d814a8a1f0db98fe77664b1fa8e8dd46ed39f71e8b2733aa"
     },
     {
       "name": "evidence.rules_check",
@@ -170,6 +170,20 @@
         "drafting"
       ],
       "schemaHash": "613059f65eb39f28a2eee23a7c49f9899fa0bbe0b5e55a3d826e71eafbf0d621"
+    },
+    {
+      "name": "viz.case_chart",
+      "version": "2",
+      "sideEffect": "write_draft",
+      "resource": "matter_work",
+      "purposes": [
+        "legal_analysis",
+        "contract_review",
+        "case_file",
+        "legal_research",
+        "drafting"
+      ],
+      "schemaHash": "655ecf60163534540ae859adbaf7edad80851e4d70df61a12dff8af9344bbba0"
     },
     {
       "name": "redact.scan",
@@ -234,7 +248,7 @@
     },
     {
       "name": "docx.render_report",
-      "version": "7",
+      "version": "8",
       "sideEffect": "write_draft",
       "resource": "matter_work",
       "purposes": [
@@ -247,7 +261,7 @@
     },
     {
       "name": "docx.revise",
-      "version": "1",
+      "version": "2",
       "sideEffect": "write_draft",
       "resource": "matter_documents",
       "purposes": [
@@ -516,7 +530,7 @@
     },
     {
       "name": "research.start",
-      "version": "1",
+      "version": "2",
       "sideEffect": "network",
       "resource": "matter_work",
       "purposes": [
@@ -526,11 +540,11 @@
         "legal_research",
         "drafting"
       ],
-      "schemaHash": "88dbff9e19ffd1b6dce8c2a1f1cd95e82e0e15daf729d4692b0e9673dfa5efff"
+      "schemaHash": "c96fb352b1acaf69f768f35f7c826dc7d6240fc7ed09aba1ac1dcec3cc224fcb"
     },
     {
       "name": "research.result",
-      "version": "1",
+      "version": "2",
       "sideEffect": "read",
       "resource": "matter_work",
       "purposes": [
@@ -540,7 +554,7 @@
         "legal_research",
         "drafting"
       ],
-      "schemaHash": "08a693a0efa574be5d7a8c9799725cc21d6db0be20e0b280024fe99949dd8582"
+      "schemaHash": "29693e6d3a3a29b89e72a048fda8bfe7f977913dce646bd2df06c817a70cd7de"
     },
     {
       "name": "research.record_table",

@@ -12,6 +12,7 @@
  * - 团队管理员：面板顶部一行“邀请同事”（可跳过，不计入五步；D-331 §6）。
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useNarrow } from "../lib/use-narrow.ts";
 import { account, api } from "../api.ts";
 import { nav, OPEN_GUIDE, requestNewMatter, safeStorage, type Route } from "../App.tsx";
 import { panelClosesOnEscape } from "../lib/escape-keys.ts";
@@ -45,16 +46,20 @@ import { Icon } from "./Icons.tsx";
 
 type Progress = OnboardProgress & { firm: string | null; user: string | null };
 
-const COACH_PAGES: ReadonlySet<Route["page"]> = new Set(["home", "matters", "matter", "deliverables", "methods", "reminders", "run", "review"]);
+const COACH_PAGES: ReadonlySet<Route["page"]> = new Set(["home", "matters", "matter", "deliverables", "methods", "reminders", "review"]);
 /** 工作区页面：浮标只显示收起的圆点（不挡任务过程与复核），点开才是面板。 */
 // 第二轮评审 N10：成果页右侧是预览，展开的浮标会盖住预览右下角（可能盖到段角标）——与任务页、复核页一样只留圆点
 // V55：事项页底部常驻输入框，展开的浮标会盖住发送按钮——只留圆点，停在输入框上方、正文右边的空白里（styles-ask.css）
-const COMPACT_PAGES: ReadonlySet<Route["page"]> = new Set(["run", "review", "deliverables", "matter"]);
-/** 视口矮（Windows 150% 等）：五步做完时不自动展开“上手完成”面板（免得盖住首页方法列表），浮标写“上手完成”，点开再看。 */
-const roomy = () => typeof window === "undefined" || window.innerHeight >= 740;
+// V56 产品评审 P3-4：列表页（事项、方法、期限）右下也有行尾按钮，展开的浮标会压住——除首页外都只留圆点
+const COMPACT_PAGES: ReadonlySet<Route["page"]> = new Set(["review", "deliverables", "matter", "matters", "methods", "reminders"]);
+/** 右边空不出一块面板的宽度、或视口矮（Windows 150% 等）：五步做完时不自动展开“上手完成”面板（免得盖住首页的技能卡片），浮标写“上手完成”，点开再看。 */
+/** 窗口不够宽时上手浮标收成圆点：1100 宽的窗口里，“上手 4/5 · 下一步”压住成果预览和首页卡片（V56 第六轮界面评审） */
+const NARROW = "(max-width: 1279px)";
+const roomy = () => typeof window === "undefined" || (window.innerHeight >= 740 && window.innerWidth >= 1720);
 
 /** 只挂在已登录的主界面里（启动、开通、登录页不挂），所以不再判断“需要登录”。 */
 export function OnboardingHost({ route, onTourChange }: { route: Route; onTourChange?: (open: boolean) => void }) {
+  const narrow = useNarrow(NARROW);
   const [p, setP] = useState<Progress | null>(null);
   const [acct, setAcct] = useState<AccountOnboarding | null>(null);
   const [role, setRole] = useState<OnboardRole>("personal");
@@ -129,9 +134,14 @@ export function OnboardingHost({ route, onTourChange }: { route: Route; onTourCh
   // 第一次进首页：自动打开导览一次（取到账号状态后再判定，免得老律师新电脑先弹一下）
   useEffect(() => {
     if (autoTried.current || !verdict.autoTour || acct === null) return;
-    autoTried.current = true;
-    setTour(true);
-  }, [verdict.autoTour, acct]);
+    // 正开着开始面板、新建事项之类的框时不弹：导览讲的是首页上的位置，压在框上既看不见也打断（V57 安装包验收）；下次回到首页再弹
+    const t = setTimeout(() => {
+      if (document.querySelector('[role="dialog"]')) return;
+      autoTried.current = true;
+      setTour(true);
+    }, 400);
+    return () => clearTimeout(t);
+  }, [verdict.autoTour, acct, route]);
   useEffect(() => onTourChange?.(tour), [tour, onTourChange]);
 
   const finishTour = (how: "done" | "skipped", then?: "compose") => {
@@ -187,7 +197,7 @@ export function OnboardingHost({ route, onTourChange }: { route: Route; onTourCh
           steps={steps}
           note={role === "personal" ? null : guideScopeNote()}
           minimized={local.minimized}
-          compact={COMPACT_PAGES.has(route.page)}
+          compact={narrow || COMPACT_PAGES.has(route.page)}
           deviceLine={deviceLineVisible({ progress: p, account: acct })}
           invite={role === "team_admin" && !local.inviteSkipped}
           onInvite={(go) => {
@@ -217,7 +227,7 @@ export function OnboardingHost({ route, onTourChange }: { route: Route; onTourCh
 }
 
 function focusComposer() {
-  document.querySelector<HTMLTextAreaElement>('[data-tour="composer"] textarea')?.focus();
+  window.dispatchEvent(new Event("kwl:focus-composer"));
 }
 
 /**

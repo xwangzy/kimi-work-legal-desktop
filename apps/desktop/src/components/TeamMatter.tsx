@@ -70,6 +70,7 @@ import {
 } from "../lib/team-matters.ts";
 import { notifyDataChanged } from "../lib/events.ts";
 import { MatterIsolation } from "./MatterIsolation.tsx";
+import { HeadPop } from "./HeadPop.tsx";
 import { Icon } from "./Icons.tsx";
 import { ListSkeleton, LoadError } from "./Loading.tsx";
 import { Modal } from "./Modal.tsx";
@@ -379,25 +380,13 @@ function ColleagueList({ list, picked, onPicked, emptyText }: { list: ReturnType
 
 /** 事项头“团队共享 · n 人”（与“保护状态”同一种可展开胶囊）：最多列 6 人，底部“事项成员 →”。 */
 export function TeamPill({ view, failed = false, onMembers }: { view: MatterMembersView | null; failed?: boolean; onMembers: () => void }) {
-  const ref = useRef<HTMLDetailsElement>(null);
   const rows = view ? sortMembers(view.members) : [];
   // 设计评分第一轮 T10：人数只数还在团队里的人，已离开的另计
   const counts = memberCounts(rows);
   const t = teamPillText(view ? counts.active : null);
-  // 点外面收起（与“⋯”菜单同样的规矩）
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      if (ref.current?.open && !ref.current.contains(e.target as Node)) ref.current.open = false;
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, []);
   return (
-    <details className="protect team-pill" ref={ref}>
-      <summary className="pill pill-link" aria-label={t.aria}>
-        <Icon.users /> {t.label} <Icon.down />
-      </summary>
-      <div className="protect-pop team-pop" role="group" aria-label="事项成员">
+    <HeadPop pill="pill-link" aria={t.aria} popLabel="事项成员" className="team-pop" label={<><Icon.users /> {t.label}</>}>
+      {(close) => <>
         {!view && <p className="team-pop-empty">{failed ? "暂时读不到事项成员，稍后再看" : "正在读取事项成员…"}</p>}
         {rows.slice(0, 6).map((m) => {
           const quiet = !m.is_me && !m.departed && (!m.can_receive || m.seat === false);
@@ -425,15 +414,15 @@ export function TeamPill({ view, failed = false, onMembers }: { view: MatterMemb
             type="button"
             className="btn-link"
             onClick={() => {
-              if (ref.current) ref.current.open = false;
+              close();
               onMembers();
             }}
           >
             事项成员 →
           </button>
         </div>
-      </div>
-    </details>
+      </>}
+    </HeadPop>
   );
 }
 

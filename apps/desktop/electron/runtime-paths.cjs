@@ -8,7 +8,8 @@
  *   kap-host/main.mjs、kap-host/search-worker.mjs                Agent 宿主（kap-server 私有嵌入）与宿主内检索 worker
  *   egress-gate/main.mjs                                        出站闸门（唯一出口）
  *   parse/parse-worker.cjs + parse/node_modules                 隔离解析进程（W6：随包 Node 运行，不借 Electron 自身 fork）
- *   ocr-models/                                                 本机 OCR 模型（PP-OCRv5 mobile）
+ *   ocr-models/                                                 本机 OCR 模型（PP-OCRv6 small）
+ *   office/{web,engine,page}                                    文书编辑器（ONLYOFFICE）：编辑器网页、转换程序、宿主页
  *   runtime-manifest.json                                       由 scripts/build-runtime.mjs 生成：各文件相对路径、sha256、Node 版本
  *
  * 规则：安装包形态下任一项缺失或摘要不符即“运行时损坏”，主进程不拉起内核、显示修复指引；清单列出运行时目录的全部文件，
@@ -22,7 +23,7 @@ const crypto = require("node:crypto");
 
 const MANIFEST = "runtime-manifest.json";
 /** 清单必须列出且摘要一致的文件（W6 起含解析进程、onnxruntime 原生绑定与 OCR 模型）。 */
-const REQUIRED_FILES = ["node", "nodeEgress", "nodeHost", "nodeParse", "kapHost", "kapSearchWorker", "gate", "wSupervisor", "wWorker", "jbEntry", "parseWorker", "ortBinding", "ocrDet", "ocrRec", "ocrDict"];
+const REQUIRED_FILES = ["node", "nodeEgress", "nodeHost", "nodeParse", "kapHost", "kapSearchWorker", "gate", "wSupervisor", "wWorker", "jbEntry", "parseWorker", "ortBinding", "ocrDet", "ocrRec", "ocrDict", "officeConverter", "officeEditor", "officePage"];
 
 function sha256File(file) {
   const h = crypto.createHash("sha256");
@@ -109,6 +110,7 @@ function resolveBundledRuntime(runtimeRoot, { verifyDigests = true, trustedManif
       KWL_PARSE_NODE: files.nodeParse,
       KWL_PARSE_WORKER_ENTRY: files.parseWorker,
       ZR_OCR_MODEL_DIR: path.dirname(files.ocrDet),
+      KWL_OFFICE_DIR: path.dirname(path.dirname(files.officeConverter)),
     },
   };
 }

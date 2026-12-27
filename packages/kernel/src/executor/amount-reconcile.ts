@@ -106,8 +106,15 @@ export function machineFindings(issues: readonly AmountIssue[], startNo: number,
 /** 专门对照律师限制的那一次核对（D-471）：越不越线是 AI 判断的，原句在文件里找得到是程序核过的——两层分开说，不冒充系统复算。 */
 export const BAN_BASIS = "专门对照律师写明的限制核对（越不越线由 AI 判断；引的原句已核实在文件里）";
 /** 律师要求写的话逐条对照（D-472）。 */
-export const ORDER_BASIS = "逐条对照律师在争点页与本案指示里的交代（写没写到由 AI 判断；引的正文原句由程序核对）";
+export const ORDER_BASIS = "逐条对照律师在争点页与本案指示里的交代（写没写到是 AI 看的）";
 /** 由内核重跑判断是否落实的，不交模型回看。 */
 export const ADDED_BASIS = "修改时新写进去的句子单独核一遍（有没有问题由 AI 判断；是不是新写的、还在不在由程序核对）";
 export const EXHIBIT_BASIS = "证据目录逐项对案卷材料（有没有、帮谁由 AI 判断；引的原句由程序核对）";
-export const isMachineFinding = (f: Pick<ReviewFinding, "basis">): boolean => f.basis === MACHINE_BASIS || f.basis === BAN_BASIS || f.basis === ORDER_BASIS || f.basis === ADDED_BASIS || f.basis === EXHIBIT_BASIS;
+/** 对照内部材料的两道核对（漏出去、说反了）：不冒充系统复算（V56 第十一轮界面评审 V4）。 */
+export const INSIDER_BASIS = "对照我方内部材料逐句核对（有没有问题由 AI 判断；两边引的原句由程序核对过）";
+/** 委托原话当验收单逐条对成品（ask-check.ts）。 */
+export const ASK_BASIS = "拿委托原话当验收单逐条对成品（做没做到由 AI 判断；引的原话由程序核对）";
+/** 我方自己认下来的话，逐句问谁定的（concession-check.ts）。 */
+export const CONCESSION_BASIS = "对外文书里我方认下来的话逐句核（该不该认由 AI 判断；原句由程序核对。律师定过要认的，不改，写明理由）";
+const RECHECKED = [MACHINE_BASIS, BAN_BASIS, ORDER_BASIS, ADDED_BASIS, EXHIBIT_BASIS, INSIDER_BASIS];
+export const isMachineFinding = (f: Pick<ReviewFinding, "basis" | "hint_key">): boolean => !f.hint_key && RECHECKED.includes(f.basis);

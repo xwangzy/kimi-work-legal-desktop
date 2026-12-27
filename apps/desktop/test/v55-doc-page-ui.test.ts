@@ -4,7 +4,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "./page-source.ts";
 import * as D from "../src/lib/doc-page.ts";
 import type { DocBlock, DocChange, ImportView } from "../src/api-doc.ts";
 import { inboxGroups } from "../src/lib/home-inbox.ts";
@@ -28,11 +28,20 @@ test("入口只有一处主页面：成果列表、预览、搜索、执行页�
   assert.match(src("App.tsx"), /case "doc":/);
   assert.match(src("pages/Review.tsx"), /isWord\(data\.filename\)\) window\.location\.replace\(`#\/doc\//);
   assert.match(src("lib/search.ts"), /href: docHref\(x\.artifact_version_id, x\.filename\)/);
-  assert.match(src("components/DeliverablePreview.tsx"), /onClick=\{toDoc\}>打开修改</);
+  assert.match(src("components/DeliverablePreview.tsx"), /nav\(editHref\(cur\.artifact_version_id, cur\.filename\)\)\}>打开修改</);
   assert.match(src("pages/RunView.tsx"), /nav\(docHref\(revision\.artifact_version_id, revision\.filename\)\)/);
   assert.match(src("components/ReviewWorkbench.tsx"), /nav\(`\/doc\/\$\{msg\.artifact\}`\)\}>打开修订稿</);
   assert.equal(homeRows({ kind: "returned", artifact_version_id: "a9", filename: "答辩状.docx" }), "/doc/a9");
   assert.equal(homeRows({ kind: "returned", artifact_version_id: "a9", filename: "测算表.xlsx" }), "/review/a9");
+});
+
+test("右栏列出版面里还没解决的批注：写明谁、第几段；已解决的、已经变成意见的不列（V57）", () => {
+  const c = (id: number, o: Record<string, unknown>) => ({ id, author: "本所律师", date: null, text: "先和营业执照核一下", block: "b2", quote: "", resolved: false, origin: "self", ...o });
+  const got = D.openNotes(page({ blocks: [bl("b2", "答辩人", { no: 2 })], requests: [{ text: "违约金改到一倍" }], comments: [c(1, {}), c(2, { resolved: true }), c(3, { text: "违约金改到一倍", origin: "external", author: "对方律师（Word 导入）" }), c(4, { text: "这一条我方不接受", origin: "external", author: "对方律师（Word 导入）", block: null })] }));
+  assert.deepEqual(got, [
+    { id: 1, who: "我", where: "第 2 段", text: "先和营业执照核一下", block: "b2" },
+    { id: 4, who: "对方律师", where: "", text: "这一条我方不接受", block: null },
+  ]);
 });
 
 test("正文切片：别人没处理的修改锁住；关掉“显示修改”只看改后的字；自己改的另有开关；占位单独标出", () => {
@@ -65,14 +74,25 @@ test("批量：同事的可以一次接受或拒绝；AI 和外部的只能一�
   const rows = D.scopeRows(p);
   assert.deepEqual(rows.map((r) => [r.label, r.n, r.accept !== null]), [["AI", 2, false], ["王律师", 2, true], ["外部", 2, false]]);
   assert.equal(D.pendingList(p).length, 6, "自己改的不算没处理");
-  assert.equal(D.nextAfter(["a", "b", "c"], "b", ["a", "c"]), "c");
-  assert.equal(D.nextAfter(["a", "b"], "b", ["a"]), "a");
+});
+
+test("连着处理：每存一次修改的编号都重排，下一条、手头这一条按段和字认，不乱跳", () => {
+  const two = (n: number, keys: string[]) => D.pendingList(page({ blocks: keys.map((k, i) => bl(k, k, { changes: [ch(`r${n + i}`, "ai", { before: k, after: `${k}改` })] })) }));
+  const was = two(1, ["甲", "乙", "丙", "丁"]);
+  // 处理掉“乙”：剩下的编号从 r1 重排，“丙”现在叫 r2（原来是“乙”的编号）
+  const now = two(1, ["甲", "丙", "丁"]);
+  assert.equal(D.nextAfter(was, "c:r2", now), "c:r2", "往下最近的是丙");
+  assert.equal((now[1] as any).block.key, "丙");
+  assert.equal(D.nextAfter(was, "c:r4", two(1, ["甲", "乙", "丙"])), "c:r3", "最后一条做完往上走");
+  assert.equal(D.nextAfter(was, "c:r1", []), null);
+  assert.equal(D.carried(was, "c:r4", now), "c:r3", "手头选着丁，处理别的不会变成选着另一条");
+  assert.equal(D.carried(was, "c:r2", now), null);
 });
 
 test("改后接受：只换这一处的字；回车分段；粘贴多段、太多段", () => {
   const b = bl("b", "应付违约金三万元。", { changes: [ch("c", "ai")], spans: [{ t: "应付违约金" }, { t: "五", k: "del", c: "c" }, { t: "三", k: "ins", c: "c" }, { t: "万元。" }] });
-  assert.equal(D.acceptedText(b, "c", "四"), "应付违约金四万元。");
-  assert.equal(D.acceptedText(b, "没有", "四"), null);
+  assert.deepEqual(D.changeSpan(b, "c"), { from: 5, to: 6 });
+  assert.equal(D.changeSpan(b, "没有"), null);
   assert.deepEqual(D.splitOps("b", "前后", 1), [{ op: "replace", block: "b", text: "前" }, { op: "insert_after", block: "b", lines: ["后"] }]);
   assert.deepEqual(D.splitOps("b", "前后", 2), [{ op: "insert_after", block: "b", lines: [""] }]);
   assert.deepEqual(D.pasteOps("b", "前后", 1, 1, "一\r\n"), { text: "前一后" });

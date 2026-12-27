@@ -377,6 +377,11 @@ export class FirmGovernance {
     return this.effectivePolicy().body.dictation === "on";
   }
 
+  /** 律所是否允许从别处带技能进来（V56 R-34；没有该项 = 允许）。 */
+  skillImportAllowed(): boolean {
+    return this.effectivePolicy().body.skill_import !== "off";
+  }
+
   /** 律所建议的归档分文件夹办法（V55 恢复第 8 项；没有该项 = 没有建议）。 */
   archiveLayout(): ArchiveLayout | null {
     return this.effectivePolicy().body.archive_layout ?? null;
@@ -1447,6 +1452,7 @@ export function localDevPolicyBody(env: NodeJS.ProcessEnv): FirmPolicyBody {
     ...(env.ZR_FIRM_MATERIAL_READ_AHEAD === "on" ? { material_read_ahead: "on" as const } : {}),
     ...((ARCHIVE_LAYOUTS as readonly string[]).includes(env.ZR_FIRM_ARCHIVE_LAYOUT ?? "") ? { archive_layout: env.ZR_FIRM_ARCHIVE_LAYOUT as ArchiveLayout } : {}),
     ...(env.ZR_FIRM_DICTATION === "on" ? { dictation: "on" as const } : {}),
+    ...(env.ZR_FIRM_SKILL_IMPORT === "off" ? { skill_import: "off" as const } : {}),
   };
 }
 

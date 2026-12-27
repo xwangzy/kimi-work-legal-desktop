@@ -12,7 +12,7 @@
 import type { ProbeItem } from "@zr-legal/egress-gate";
 
 /** 设置里连接检测的位置（失败说明里引导 IT 去看）。 */
-export const CONNECTION_CHECK_PATH = "设置 → 备份与安全 → 检测连接";
+export const CONNECTION_CHECK_PATH = "设置 → 帮助与诊断 → 检测连接";
 
 export type CloudFailureKind = "cert" | "build" | "unreachable" | "timeout";
 
@@ -37,10 +37,6 @@ export function cloudFailureKind(codeOrMessage: string | null | undefined): Clou
 export const CLOUD_CERT_TEXT = `连接云端的证书校验未通过，已中断、未发出任何内容：请联系律所 IT 或管理员（${CONNECTION_CHECK_PATH} 可查看详情）`;
 /** 安装包的连接配置不完整（构建配错：地址不是加密连接或缺内置钉住）。 */
 export const CLOUD_BUILD_TEXT = `这个安装包连接云端的加密设置不完整，已中断、未发出任何内容：请联系律所 IT 或管理员更换正式安装包（${CONNECTION_CHECK_PATH} 可查看详情）`;
-/** 连不上云端（网络、代理、防火墙或服务器没开）。 */
-export const CLOUD_UNREACHABLE_TEXT = `连不上云端，这次没有发出：请检查网络后重试；仍不行请联系律所 IT（${CONNECTION_CHECK_PATH} 可查看详情）`;
-/** 云端长时间没有响应。 */
-export const CLOUD_TIMEOUT_TEXT = "云端长时间没有响应，这次没有完成：请稍后重试；一直这样请联系律所 IT";
 
 /** 证书类与安装包配置类的说明；其余返回 null（由各处原有口径处理）。 */
 export function cloudFailureText(codeOrMessage: string | null | undefined): string | null {
@@ -48,7 +44,7 @@ export function cloudFailureText(codeOrMessage: string | null | undefined): stri
   return k === "cert" ? CLOUD_CERT_TEXT : k === "build" ? CLOUD_BUILD_TEXT : null;
 }
 
-// ─── 连接检测（设置 → 备份与安全 → 检测连接） ───
+// ─── 连接检测（设置 → 帮助与诊断 → 检测连接） ───
 
 const UPSTREAM_NAME: Record<string, string> = {
   control_plane: "账号与授权",

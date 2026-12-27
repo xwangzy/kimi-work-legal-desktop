@@ -6,7 +6,7 @@
  * 第 67 批（V41 工作线 A）按律师的判断路径重排——这一步律师只做三件事：这条论点要不要、依据靠不靠得住、哪些事实我认。
  *  1. 卡头：一行标题 + 一句话 + 至多一行汇总（点了展开相关论点）；规则收进“规则”弹出说明。
  *  2. 论点列表是主角：每条 = 序号、论点原文、一句结论信号（绿 依据已核 / 橙 有疑点 / 红 依据有问题，只说最要紧的一件事）、
- *     “采用 / 改写 / 不用”三选一。展开后固定顺序：法律依据（条文、核验、助手理由、原文按需）→ 事实依据（要件 ↔ 事实，缺证据的标出）
+ *     “采用 / 改写 / 不用”三选一。展开后固定顺序：法律依据（条文、核验、助手理由、原文按需）→ 事实依据（要件 ↔ 事实，没对上证据的标出）
  *     → 风险提示（但书与例外、对方可能的反驳）。同一事实在一条论点里只完整写一次，要件行用“事实 n”引用。
  *  3. 底部固定：一并确认事实（缺省不勾，可逐条看）、补充要求、主按钮。
  * 决定的数据结构与内核接口不变（decisionsOf、onConfirm 三个参数）。
@@ -42,8 +42,10 @@ interface Props {
   busy: boolean;
   /** 有对应的确认题时才给“先不起草”。 */
   canStop: boolean;
+  /** 同一批里还有几个没答的问题：确认论点以后还不会开始起草，按钮上照实写 */
+  more?: number;
   /** confirmFacts：同时确认留下的论点引用的待确认事实（第 28 批）。 */
-  onConfirm: (decisions: ReturnType<typeof decisionsOf>, note: string, confirmFacts: boolean) => void;
+  onConfirm: (decisions: ReturnType<typeof decisionsOf>, note: string, confirmFacts: boolean, /** 论点没引用、他逐条勾了的 */ alsoFacts: string[]) => void;
   onStop: () => void;
   /** 对方主张里律师还没定怎么回应的（V55 §4.2：没定的在稿里一律留空）；都定了或不适用时不传。 */
   open?: { line: string; /** 一半以上没定 */ most: boolean; onGo: () => void } | null;
@@ -56,7 +58,7 @@ const CHOICES: { v: Choice; label: string; title: string }[] = [
   { v: "drop", label: "不用", title: "起草时不写这条" },
 ];
 
-export function OutlineConfirm({ outline, plain, busy, canStop, onConfirm, onStop, open: openIssues }: Props) {
+export function OutlineConfirm({ outline, plain, busy, canStop, more = 0, onConfirm, onStop, open: openIssues }: Props) {
   const [d, setD] = useState<OutlineDraft>(emptyDraft);
   const [note, setNote] = useState("");
   const [noteOpen, setNoteOpen] = useState(false);
@@ -67,6 +69,11 @@ export function OutlineConfirm({ outline, plain, busy, canStop, onConfirm, onSto
   // 第 66 批（独立评审 R4-1）：缺省不勾——“我已对照材料核过”是律师本人的声明，界面不能替他预先作出
   const [withFacts, setWithFacts] = useState(false);
   const [factsOpen, setFactsOpen] = useState(false);
+  // 论点没引用的事实：逐条勾，缺省一条不勾（V56 第九轮界面评审 T3）
+  const [also, setAlso] = useState<ReadonlySet<string>>(() => new Set());
+  const [looseOpen, setLooseOpen] = useState(false);
+  const loose = (outline.loose_facts ?? []).filter((f) => !f.internal);
+  const inner = (outline.loose_facts ?? []).filter((f) => f.internal);
   const listRef = useRef<HTMLOListElement>(null);
   // 第三轮评审（“嵌套滚动”）：卡片本身不滚动、随页面增高；只有操作栏在卡片还在视口里时贴底。
   // 贴底时加一道上沿阴影、去掉圆角，读作页面底部的操作栏，而不是卡片到底了、里面还要滚
@@ -266,6 +273,48 @@ export function OutlineConfirm({ outline, plain, busy, canStop, onConfirm, onSto
             )}
           </div>
         )}
+        {loose.length > 0 && (
+          <div className="oc-facts-confirm">
+            <div className="oc-facts-row">
+              <span className="oc-loose-h">材料里还记下 {loose.length} 条事实，论点没有引用，正文可能写到{also.size > 0 ? `；已勾 ${also.size} 条` : ""}</span>
+              <button type="button" className="oc-tool" aria-expanded={looseOpen} onClick={() => setLooseOpen((o) => !o)}>
+                {looseOpen ? "收起" : "逐条确认"}
+              </button>
+            </div>
+            {looseOpen && (
+              <ul className="oc-loose">
+                {loose.map((f) => (
+                  <li key={f.fact_id}>
+                    <label className="oc-check">
+                      <input
+                        type="checkbox"
+                        checked={also.has(f.fact_id)}
+                        disabled={busy}
+                        onChange={(e) => {
+                          const next = new Set(also);
+                          if (e.target.checked) next.add(f.fact_id);
+                          else next.delete(f.fact_id);
+                          setAlso(next);
+                        }}
+                      />
+                      <span>{plain(f.statement)}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+        {inner.length > 0 && (
+          <details className="oc-facts-confirm">
+            <summary className="oc-loose-h">另有 {inner.length} 条只写在内部材料里：供你和助手参考，不会写进要交出去的文书</summary>
+            <ul className="oc-loose">
+              {inner.map((f) => (
+                <li key={f.fact_id}>{plain(f.statement)}</li>
+              ))}
+            </ul>
+          </details>
+        )}
         {(noteOpen || note) && (
           <textarea className="oc-note" rows={2} autoFocus={noteOpen && !note} placeholder="给助手的补充要求，例如：违约金按合同第 8.2 条计算" value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} aria-label="补充要求" />
         )}
@@ -294,8 +343,8 @@ export function OutlineConfirm({ outline, plain, busy, canStop, onConfirm, onSto
               先不起草
             </button>
           )}
-          <button className={openIssues?.most ? "btn-ghost" : "btn-primary"} disabled={busy || kept === 0} title={kept === 0 ? "至少留一条论点" : undefined} onClick={() => onConfirm(decisionsOf(outline, d, plain), note.trim(), withFacts && pendingFacts.length > 0)}>
-            确认并开始起草（{kept} 条论点{openIssues ? "，没定的留空" : ""}）
+          <button className={openIssues?.most ? "btn-ghost" : "btn-primary"} disabled={busy || kept === 0} title={kept === 0 ? "至少留一条论点" : undefined} onClick={() => onConfirm(decisionsOf(outline, d, plain), note.trim(), withFacts && pendingFacts.length > 0, [...also])}>
+            {more > 0 ? `确认论点（${kept} 条），再答下面 ${more} 个问题` : `确认并开始起草（${kept} 条论点${openIssues ? "，没定的留空" : ""}）`}
           </button>
         </div>
       </footer>
@@ -330,7 +379,7 @@ function ArgDetail({
   const facts = argFacts(x, d, live);
   const groups = x.basis.map((b, i) => ({ b, i })).filter(({ b, i }) => !off.has(i) && (b.elements?.length ?? 0) > 0);
   const elCount = groups.reduce((n, g) => n + (g.b.elements?.length ?? 0), 0);
-  const missing = groups.reduce((n, g) => n + (g.b.elements ?? []).filter((e) => elementEvidence(e, facts, live).text.startsWith("缺证据")).length, 0);
+  const missing = groups.reduce((n, g) => n + (g.b.elements ?? []).filter((e) => elementEvidence(e, facts, live).text.startsWith("没对上证据")).length, 0);
   const exceptions = x.basis.map((b, i) => ({ b, i })).filter(({ b, i }) => !off.has(i) && !!b.exceptions?.trim());
   // 事实原文就地写在要件下面（第二轮评审：只写“事实 2”要另找）；没挂在任何要件上的事实单列在末尾
   const linked = new Set(groups.flatMap(({ b }) => (b.elements ?? []).flatMap((e) => elementEvidence(e, facts, live).refs)));
@@ -396,7 +445,7 @@ function ArgDetail({
         <section className="oc-sec" aria-label="事实依据">
           <h4 className="oc-sec-h">
             事实依据
-            {elCount > 0 && <span className="oc-sec-n">{missing > 0 ? `${elCount} 个要件，${missing} 个缺证据` : `${elCount} 个要件都有着落`}</span>}
+            {elCount > 0 && <span className="oc-sec-n">{missing > 0 ? `${elCount} 个要件，${missing} 个没对上证据` : `${elCount} 个要件都有着落`}</span>}
           </h4>
           {groups.map(({ b, i }) => (
             <div key={i} className="oc-el-group">
@@ -506,7 +555,7 @@ function RulesTip() {
             </li>
             <li className="tone-warn">
               <span className="oc-dot" aria-hidden="true" />
-              <b>有疑点</b>要件缺证据、事实待你确认、类推适用或条文未核实
+              <b>有疑点</b>要件没对上证据、事实待你确认、类推适用或条文未核实
             </li>
             <li className="tone-risk">
               <span className="oc-dot" aria-hidden="true" />

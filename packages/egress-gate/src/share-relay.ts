@@ -15,12 +15,14 @@
  *   ⑨ 接手控制 `POST /v1/relay/matters/<事项>/control/claim`（第 74 批 D-315：控制成员已离开团队时由在册负责人接手；只有重置代数与实例编号）。
  *   ⑩ 交成员链 `POST /v1/relay/matters/<事项>/chain`（V55；成员事件行：成员编号、角色、设备编号、公钥与摘要——逐行核形状，字符串只许编号一类的字符，
  *     不含事项名、姓名与内容）。
+ *   ⑪ 一起编辑同一份文书（V57，D-689）`/v1/relay/matters/<事项>/live/<房间>`：看房间、开新一轮、写条目、等条目。房间编号是摘要，条目是内核用事项密钥
+ *     加密好的字节（编号随机、内容 base64），闸门核对形状与大小、按固定字段重新拼出；看不到也不记录内容。
  * 凭据是控制面签发的**只限中继**的短期凭据（受众 relay），由内核随请求交来，闸门核对形态与载荷里的受众后附上；
  * 不跟随跳转；响应有上限；闸门不解析、不记录块内容。
  */
 import { createHash } from "node:crypto";
 import { canonicalJson } from "@zr-legal/keys";
-import { transportFailureReason, type TransportCheck } from "./tls-policy.ts";
+import { connectFailed, transportFailureReason, type TransportCheck } from "./tls-policy.ts";
 
 export type ShareRelayRequest =
   | { step: "have"; credential: string; matter_id: string; cids: string[] }
@@ -52,7 +54,12 @@ export type ShareRelayRequest =
   /** V55：交成员链（团队事项写入、删除按链上的在册成员核对）。 */
   | { step: "chain"; credential: string; matter_id: string; rows: RelayChainRow[] }
   /** V55：我在读的事项里，哪些该换新密钥了（读者里有已停用的电脑、或写过内容的人已离开团队）。 */
-  | { step: "rekey_needed"; credential: string };
+  | { step: "rekey_needed"; credential: string }
+  /** V57：一起编辑同一份文书的房间。 */
+  | { step: "live_peek"; credential: string; matter_id: string; room: string }
+  | { step: "live_new"; credential: string; matter_id: string; room: string; expect: number; next: number }
+  | { step: "live_put"; credential: string; matter_id: string; room: string; gen: number; kind: "log" | "presence" | "flash"; items: { i: string; b: string }[] }
+  | { step: "live_poll"; credential: string; matter_id: string; room: string; gen: number; after: number; flash: number; wait: boolean };
 export interface RelayChainRow {
   event_id: string;
   payload: string;
@@ -68,6 +75,13 @@ const CREDENTIAL_RE = /^zst1\.[A-Za-z0-9_-]{20,2000}\.[A-Za-z0-9_-]{40,200}$/;
 const MATTER_ID_RE = /^mat_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SEGMENT_ID_RE = /^seg_[A-Za-z0-9_-]{1,200}_[0-9a-z]{1,13}_[0-9a-f]{8}$/;
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{1,200}$/;
+const ROOM_RE = /^[0-9a-f]{32}$/;
+const LIVE_ID_RE = /^[0-9a-f]{24}$/;
+/** 单条与一次写入的上限（base64 字符），与中继一致。 */
+export const RELAY_LIVE_ITEM_MAX = 2_800_000;
+const RELAY_LIVE_PUT_MAX = 8 * 1024 * 1024;
+/** 中继一次最多回 4 MiB 条目（单条 2.8 MiB 时略超），外加外壳。 */
+const RELAY_LIVE_RESPONSE = 9 * 1024 * 1024;
 const CID_RE = /^[0-9a-f]{64}$/;
 const B64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
@@ -242,6 +256,25 @@ export function shareRelayAllowed(r: unknown): string | null {
       return typeof x.instance === "string" && /^([0-9a-f]{24})?$/.test(x.instance) ? null : "relay_request_invalid";
     case "rekey_needed":
       return keysAre(x, "credential,step") ? null : "relay_request_invalid";
+    case "live_peek":
+    case "live_new":
+    case "live_put":
+    case "live_poll": {
+      const keys = { live_peek: "", live_new: ",expect,next", live_put: ",gen,items,kind", live_poll: ",after,flash,gen,wait" }[x.step];
+      if (!keysAre(x, `credential,matter_id,room,step${keys}`.split(",").sort().join(","))) return "relay_request_invalid";
+      if (!midOk) return "relay_matter_invalid";
+      if (typeof x.room !== "string" || !ROOM_RE.test(x.room)) return "relay_live_invalid";
+      if (x.step === "live_new") return cursorOk(x.expect) && cursorOk(x.next) ? null : "relay_live_invalid";
+      if (x.step === "live_poll") return cursorOk(x.gen) && cursorOk(x.after) && cursorOk(x.flash) && typeof x.wait === "boolean" ? null : "relay_live_invalid";
+      if (x.step === "live_peek") return null;
+      if (!cursorOk(x.gen) || !["log", "presence", "flash"].includes(x.kind as string) || !Array.isArray(x.items) || x.items.length < 1 || x.items.length > 200) return "relay_live_invalid";
+      let n = 0;
+      for (const y of x.items as unknown[]) {
+        if (!isObj(y) || !keysAre(y, "b,i") || typeof y.i !== "string" || !LIVE_ID_RE.test(y.i) || typeof y.b !== "string" || y.b.length === 0 || y.b.length > RELAY_LIVE_ITEM_MAX || !B64_RE.test(y.b)) return "relay_live_invalid";
+        n += y.b.length;
+      }
+      return n <= RELAY_LIVE_PUT_MAX ? null : "relay_live_too_large";
+    }
     case "changes":
       if (!keysAre(x, "credential,since,step,wait")) return "relay_request_invalid";
       return cursorOk(x.since) && typeof x.wait === "boolean" ? null : "relay_cursor_invalid";
@@ -256,16 +289,6 @@ export function shareRelayAllowed(r: unknown): string | null {
     default:
       return "relay_request_invalid";
   }
-}
-
-function connectFailed(e: unknown): boolean {
-  const seen = new Set<unknown>();
-  for (let c: unknown = e; c && typeof c === "object" && !seen.has(c); c = (c as { cause?: unknown }).cause) {
-    seen.add(c);
-    const code = (c as { code?: unknown }).code;
-    if (code === "ECONNREFUSED" || code === "ENOTFOUND" || code === "EAI_AGAIN" || code === "EHOSTUNREACH" || code === "ENETUNREACH") return true;
-  }
-  return false;
 }
 
 const sha256Hex = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
@@ -338,6 +361,23 @@ export async function relayShare(
       path = "/v1/relay/rekey-needed";
       init = { method: "GET", headers: auth };
       break;
+    case "live_peek":
+      path = `/v1/relay/matters/${req.matter_id}/live/${req.room}`;
+      init = { method: "GET", headers: auth };
+      break;
+    case "live_new":
+      path = `/v1/relay/matters/${req.matter_id}/live/${req.room}/new`;
+      init = { method: "POST", headers: json, body: JSON.stringify({ expect: req.expect, next: req.next }) };
+      break;
+    case "live_put":
+      path = `/v1/relay/matters/${req.matter_id}/live/${req.room}`;
+      init = { method: "POST", headers: json, body: JSON.stringify({ gen: req.gen, kind: req.kind, items: req.items.map((y) => ({ i: y.i, b: y.b })) }) };
+      break;
+    case "live_poll":
+      path = `/v1/relay/matters/${req.matter_id}/live/${req.room}/${req.gen}/${req.after}/${req.flash}${req.wait ? "/wait" : ""}`;
+      init = { method: "GET", headers: auth };
+      limit = RELAY_LIVE_RESPONSE;
+      break;
     case "changes":
       path = `/v1/relay/changes/${req.since}${req.wait ? "/wait" : ""}`;
       init = { method: "GET", headers: auth };
@@ -358,7 +398,7 @@ export async function relayShare(
   }
   const ac = new AbortController();
   // 长轮询最多 25 秒；块上下行按 4 MiB 留足时间
-  const timer = setTimeout(() => ac.abort(), o.timeoutMs ?? (req.step === "changes" && req.wait ? 45_000 : 120_000));
+  const timer = setTimeout(() => ac.abort(), o.timeoutMs ?? ((req.step === "changes" || req.step === "live_poll") && req.wait ? 45_000 : 120_000));
   try {
     const r = await (o.fetchImpl ?? globalThis.fetch)(`${base}${path}`, { ...init, redirect: "error", signal: ac.signal });
     const reader = r.body?.getReader();

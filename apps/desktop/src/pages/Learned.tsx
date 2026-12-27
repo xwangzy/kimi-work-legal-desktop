@@ -5,9 +5,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { nav } from "../App.tsx";
 import { api, onKernelEvent, type Matter } from "../api.ts";
-import { learnedApi, type LearnedItem, type Origin, type PointItem, type StyleItem, type UsedIn } from "../api-learned.ts";
-import { affectedText, BASIS_TEXT, countText, crossCheck, DELETED_NOTE, pausedText, pointsOf, scopeText, sourceText, styleGroups, styleMeta } from "../lib/learned-page.ts";
+import { learnedApi, type LearnedItem, type Origin, type PointItem, type Stopped, type StyleItem, type UsedIn } from "../api-learned.ts";
+import { affectedText, BASIS_TEXT, compareText, countText, crossCheck, DELETED_NOTE, effectText, pausedText, pointsOf, scopeText, sourceText, styleGroups, styleMeta } from "../lib/learned-page.ts";
 import { ago, docHref } from "../lib/doc-page.ts";
+import { ConfirmButton } from "../components/ConfirmButton.tsx";
 import { Icon } from "../components/Icons.tsx";
 import { KnowledgeTabs } from "../components/KnowledgeTabs.tsx";
 import { PointEditor, StyleScopeEditor, SubmitDialog } from "../components/LearnedEditors.tsx";
@@ -37,8 +38,35 @@ export function UsedList({ used }: { used: UsedIn[] }) {
   );
 }
 
-/** 展开一条：来源、每次修改的改前改后、用过的任务、能不能用到别的事项。 */
-export function ItemDetail({ item }: { item: LearnedItem }) {
+/** 以前的写法，可以回到其中一版（V57）。 */
+function Versions({ item, onChanged }: { item: LearnedItem; onChanged: () => void }) {
+  const [list, setList] = useState<Awaited<ReturnType<typeof learnedApi.versions>>["versions"] | null>(null);
+  const [err, setErr] = useState("");
+  const load = useCallback(() => void learnedApi.versions(item.item_id).then((r) => (setList(r.versions), setErr("")), (e) => setErr((e as Error).message)), [item.item_id]);
+  useEffect(load, [load, item.updated_at]);
+  if (err) return <LoadError what="以前的写法" message={err} onRetry={load} />;
+  if (!list) return <ListSkeleton rows={1} label="正在读取以前的写法" />;
+  if (list.length === 0) return null;
+  return (
+    <>
+      <h4>以前的写法</h4>
+      <ul className="lk-versions">
+        {list.map((v) => (
+          <li key={v.version}>
+            <p>
+              {v.body.text ?? v.body.title}
+              <span className="lk-hint">{[scopeText(v.scope), `${ago(v.replaced_at)}换掉`].filter(Boolean).join(" · ")}</span>
+              <ConfirmButton label="回到这一版" className="btn-link" danger={false} confirmLabel="回到这一版" question="现在这一版也会留着" onConfirm={() => learnedApi.restore(item.item_id, v.version).then(onChanged, (e) => setErr((e as Error).message))} />
+            </p>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+/** 展开一条：管不管用、来源、每次修改的改前改后、用过的任务、能不能用到别的事项、以前的写法。 */
+export function ItemDetail({ item, onChanged }: { item: LearnedItem; onChanged: () => void }) {
   const [origins, setOrigins] = useState<Origin[] | null>(null);
   const [used, setUsed] = useState<UsedIn[] | null>(null);
   const [err, setErr] = useState("");
@@ -55,8 +83,15 @@ export function ItemDetail({ item }: { item: LearnedItem }) {
   if (err) return <LoadError what="来源和用过的任务" message={err} onRetry={load} />;
   if (!origins || !used) return <ListSkeleton rows={2} label="正在读取来源" />;
   const check = item.kind === "style" && item.tier === "format" ? null : crossCheck(item);
+  const compare = item.effect && compareText(item.effect);
   return (
     <div className="lk-detail">
+      {compare && (
+        <>
+          <h4>带上前后</h4>
+          <p>{compare}<span className="lk-hint">同一时间别的写法也在用，案子也不同，只作参考。</span></p>
+        </>
+      )}
       <h4>从哪里来</h4>
       {item.kind === "style" ? (
         origins.length === 0 ? (
@@ -88,13 +123,14 @@ export function ItemDetail({ item }: { item: LearnedItem }) {
           <p className={check.tone === "ok" ? "lk-hint" : "lk-warn"}>{check.text}。</p>
         </>
       )}
+      {(item.versions ?? 0) > 0 && <Versions item={item} onChanged={onChanged} />}
       <h4>用过它的任务</h4>
       <UsedList used={used} />
     </div>
   );
 }
 
-function Row({ item, meta, open, focus, onToggle, children, badge }: { item: LearnedItem; meta: string; open: boolean; focus: boolean; onToggle: () => void; children: React.ReactNode; badge?: React.ReactNode }) {
+function Row({ item, meta, open, focus, onToggle, onChanged, children, badge }: { item: LearnedItem; onChanged: () => void; meta: string; open: boolean; focus: boolean; onToggle: () => void; children: React.ReactNode; badge?: React.ReactNode }) {
   const ref = useRef<HTMLLIElement>(null);
   useEffect(() => {
     if (focus) void ref.current?.scrollIntoView({ block: "center" });
@@ -115,13 +151,14 @@ function Row({ item, meta, open, focus, onToggle, children, badge }: { item: Lea
           <button type="button" className="btn-link" aria-expanded={open} onClick={onToggle}>{open ? "收起" : "来源"}</button>
         </div>
       </div>
-      {open && <ItemDetail item={item} />}
+      {open && <ItemDetail item={item} onChanged={onChanged} />}
     </li>
   );
 }
 
 export function LearnedPage({ sub }: { sub?: string }) {
   const [items, setItems] = useState<LearnedItem[] | null>(null);
+  const [stopped, setStopped] = useState<Stopped[]>([]);
   const [matters, setMatters] = useState<Matter[]>([]);
   const [hasLib, setHasLib] = useState(false);
   const [err, setErr] = useState("");
@@ -136,6 +173,7 @@ export function LearnedPage({ sub }: { sub?: string }) {
       .list()
       .then((r) => {
         setItems(r.items);
+        setStopped(r.stopped ?? []);
         setHasLib(r.libraries.some((l) => l.my_role !== "viewer"));
         setErr("");
       })
@@ -182,7 +220,7 @@ export function LearnedPage({ sub }: { sub?: string }) {
   const pts = pointsOf(items ?? []);
   const on = all.some((i) => i.status === "active");
   const allPaused = all.some((i) => i.status === "paused" && i.pause_reason === "全部暂停");
-  const rowProps = (i: LearnedItem) => ({ item: i, open: open === i.item_id, focus: sub === i.item_id, onToggle: () => setOpen((c) => (c === i.item_id ? null : i.item_id)) });
+  const rowProps = (i: LearnedItem) => ({ item: i, open: open === i.item_id, focus: sub === i.item_id, onChanged: () => (setMsg("回到以前那一版了，现在这一版也留着。"), load()), onToggle: () => setOpen((c) => (c === i.item_id ? null : i.item_id)) });
   const styleRow = (i: StyleItem) => (
     <Row key={i.item_id} {...rowProps(i)} meta={i.status === "paused" ? `${pausedText(i.pause_reason)} · ${styleMeta(i)}` : styleMeta(i)}>
       <button type="button" className="btn-link" disabled={!!busy} onClick={() => set(i, i.status === "active" ? "paused" : "active")}>{i.status === "active" ? "暂停" : "恢复"}</button>
@@ -199,7 +237,12 @@ export function LearnedPage({ sub }: { sub?: string }) {
   return (
     <main className="main">
       <div className="main-wide lk-page">
-        <h1 className="page-title">方法</h1>
+        {/* 两页同一标题行，切换分页时页签不跳（V56 UI 评审） */}
+        <header className="mc-head">
+          <div className="mc-head-text">
+            <h1 className="page-title">知识库</h1>
+          </div>
+        </header>
         <KnowledgeTabs at="learned" />
         <p className="lk-lead">你在稿子里亲手改的写法会记在这里，下次写的时候带上。接受 AI 的修改、从 Word 导回和贴进来的文字不算。清单存在这台电脑上，只有你自己看得到；用到时随任务发给 AI（姓名等先换成代号），团队事项的签发人看得到这一稿带了哪几条。</p>
         {undo && (
@@ -221,6 +264,30 @@ export function LearnedPage({ sub }: { sub?: string }) {
           <ListSkeleton rows={5} label="正在读取写法与要点" />
         ) : (
           <>
+            {stopped.length > 0 && (
+              <section className="lk-sec" aria-label="自动停掉的">
+                <div className="lk-sec-head">
+                  <h2 className="section-title">这几条不管用，已经停了</h2>
+                  <button type="button" className="btn-ghost btn-sm" disabled={!!busy} onClick={() => void act("told", async () => void (await learnedApi.told()))}>知道了</button>
+                </div>
+                <ul className="lk-list">
+                  {stopped.map((s) => (
+                    <li key={s.item_id} className="lk-item">
+                      <div className="lk-line">
+                        <div className="lk-body">
+                          <p className="lk-text">{s.text}</p>
+                          <p className="lk-warn">{s.why}</p>
+                        </div>
+                        <div className="lk-act">
+                          <button type="button" className="btn-link" disabled={!!busy} onClick={() => void act(s.item_id, async () => (await learnedApi.setStatus(s.item_id, "active"), "又用上了，次数从头算。"))}>再用</button>
+                          <button type="button" className="btn-link" disabled={!!busy} onClick={() => void act(s.item_id, async () => (await learnedApi.setStatus(s.item_id, "retired"), "删掉了，不会自动再学。"))}>删</button>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
             {g.asks.length > 0 && (
               <section className="lk-sec" aria-label="要你定的措辞">
                 <div className="lk-sec-head">
@@ -255,7 +322,7 @@ export function LearnedPage({ sub }: { sub?: string }) {
               )}
               {g.wording.length > 0 && (
                 <>
-                  <h3 className="lk-tier">措辞 <span>你点过“以后都这样”的；被你改回两次会自动停</span></h3>
+                  <h3 className="lk-tier">措辞 <span>你点过“以后都这样”的</span></h3>
                   <ul className="lk-list">{g.wording.map(styleRow)}</ul>
                 </>
               )}
@@ -273,7 +340,7 @@ export function LearnedPage({ sub }: { sub?: string }) {
               ) : (
                 <ul className="lk-list">
                   {pts.map((i) => (
-                    <Row key={i.item_id} {...rowProps(i)} meta={[`什么时候用：${scopeText(i.scope) || "都带上"}`, BASIS_TEXT[i.body.basis_type], i.uses > 0 ? `用过 ${i.uses} 次` : "还没用过", i.status === "paused" ? "已暂停" : ""].filter(Boolean).join(" · ")} badge={i.library_matter_id ? <span className="pill pill-gray">已交知识库</span> : undefined}>
+                    <Row key={i.item_id} {...rowProps(i)} meta={[`什么时候用：${scopeText(i.scope) || "都带上"}`, BASIS_TEXT[i.body.basis_type], i.effect ? effectText(i.effect, "point") : i.uses > 0 ? `用过 ${i.uses} 次` : "还没用过", i.status === "paused" ? "已暂停" : ""].filter(Boolean).join(" · ")} badge={i.library_matter_id ? <span className="pill pill-gray">已交知识库</span> : undefined}>
                       <button type="button" className="btn-link" onClick={() => setDialog({ what: "point", item: i })}>改</button>
                       <button type="button" className="btn-link" disabled={!!busy} onClick={() => set(i, i.status === "active" ? "paused" : "active")}>{i.status === "active" ? "暂停" : "恢复"}</button>
                       {hasLib && i.status === "active" && <button type="button" className="btn-link" onClick={() => setDialog({ what: "submit", item: i })}>交给知识库</button>}

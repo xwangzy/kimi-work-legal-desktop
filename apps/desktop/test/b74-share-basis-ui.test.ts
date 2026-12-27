@@ -2,6 +2,7 @@
  * 第 74 批（V48）D7 界面一侧：D-324 共享依据（无缺省、“其他”须说明、边界四句、补记提示）、D-323 授权卡两段与停止同步的边界、
  * 旧团队清单视为已覆盖、同事电脑上的去向记录只读。纯函数 + 接线（源码断言）。
  */
+import { groupByRun } from "../src/lib/flow-groups.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -114,7 +115,7 @@ test("接线：新建两处与转换确认框都要依据（选团队共享时�
   const nm = code("components/NewMatter.tsx");
   assert.match(nm, /const basisNeed = base\.collab_scope === "team" \? shareBasisMissing\(basis\) : null;/, "回落到只有我时不要依据");
   assert.match(nm, /submit: sb \? \{ \.\.\.base, share_basis: sb \} : base/);
-  assert.match(nm, /<button className="btn-primary" disabled=\{busy \|\| !!sc\.basisNeed\}/);
+  assert.match(nm, /<button className="btn-primary" disabled=\{busy \|\| !f\.title\.trim\(\) \|\| !f\.stance \|\| !!sc\.basisNeed \|\| !!dateWrong\(tplStart\)/);
   assert.match(nm, /basis=\{sc\.basis\} onBasis=\{sc\.setBasis\}/);
   const mp = code("components/MatterPlace.tsx");
   assert.match(mp, /disabled=\{busy \|\| !title\.trim\(\) \|\| !stance \|\| !!sc\.basisNeed\}/);
@@ -130,12 +131,14 @@ test("接线：新建两处与转换确认框都要依据（选团队共享时�
   assert.match(mt, /<ShareBasisDialog/);
 });
 
-test("同事电脑上的去向记录只读：事项与任务的数据去向里不给核对按钮、写明是谁的任务；概览“不确定是否已经发出”不数它", () => {
+test("同事电脑上的去向记录只读：事项与任务的数据去向里不给核对按钮、写明是谁的任务；首页“不确定有没有发出”不数它", () => {
   const df = code("components/DataFlow.tsx");
   assert.match(df, /\{!r\.foreign && r\.outcome === "unknown" && note\.reconcile !== "done" && \(/);
   assert.match(df, /同事电脑上发出，这里只读；结果以他电脑上的记录为准，不用你核对/);
-  assert.match(code("pages/Boards.tsx"), /x\.outcome === "unknown" && !x\.foreign/);
-  const mt = code("pages/Matter.tsx");
-  assert.match(mt, /r\.foreign && \(r\.outcome === "unknown" \|\| r\.completed === 0\) \? "以同事电脑为准"/);
-  assert.match(mt, /（同事电脑上发出，只读）/);
+  // V56：看板撤掉，“不确定是否已经发出”进首页“待我决定”，同样只数这台电脑写的（内核 unsureSendsFor）
+  assert.match(code("lib/home-inbox.ts"), /条发送不确定有没有发出，请核实/);
+  // V56 产品评审 S8：事项里按任务归组，点开是同一张“数据去向”，只读的规则在那张卡里
+  assert.match(df, /r\.foreign && \(r\.outcome === "unknown" \|\| r\.completed === 0\) \? "以同事电脑为准"/);
+  assert.match(code("pages/Matter.tsx"), /<DataFlowCard runId=\{g\.runId\} \/>/);
+  assert.equal(groupByRun([{ run_id: "r1", chars: 10, created_at: "2026-12-01T00:00:00Z", outcome: "unknown", foreign: true, by_name: "赵青" } as never], [])[0]!.line, "赵青发起 · 发出 1 次");
 });

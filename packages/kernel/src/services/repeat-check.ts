@@ -27,12 +27,14 @@ export interface RepeatIssue {
 export const REPEAT_MIN = 20;
 /** 编号不同的两项：公共连续文字占较短一句的这个比例以上，才算重复。 */
 export const REPEAT_PARALLEL_SHARE = 0.8;
-export const REPEAT_FIX = "同一段（或相邻两段）里有一句话与前一句重复（改写后原句没删干净）：保留一句，删去重复的那句或合并成一句";
+export const REPEAT_FIX = "同一段（或相邻两段）里有一句话与前一句重复（改写后原句没删干净）：保留一句，删去重复的那句或合并成一句；两句说的是不同的人或单位的，两句都留";
 
 /** 去掉书名号内的名称、条款项编号与标点空白，留下比较用的文字。 */
 export function repeatNorm(s: string): string {
   return s
     .replace(/《[^《》]{1,60}》/g, "")
+    // 姓名、机构的代号（〔自然人·K7Q2MX〕）：同一批人在两句里都列到不是重复（V56 真实任务：利益冲突声明为过检查删掉了三个人的名字）
+    .replace(/〔[^〔〕]{1,24}〕/g, "")
     // 法院、仲裁机构的全称与案号也是名称（第 76 批第四轮重跑 m08：首句“不服江苏省苏州市虎丘区人民法院（2026）苏0505民初4417号民事判决”
     // 与上诉请求“一、变更江苏省苏州市虎丘区人民法院（2026）苏0505民初4417号民事判决第一项为……”被报重复，模型为过检查改写请求）
     .replace(/[\u4e00-\u9fa5]{0,12}(?:人民法院|仲裁委员会|人民检察院|劳动人事争议仲裁委员会)/g, "")
@@ -71,6 +73,10 @@ const TARGET_IN = /第[\d.．一二三四五六七八九十]+[条款项]/;
 /** 句首的备选写法标签：“首选修改：”“首选修改第9.1条：”“可退让：”“建议底线（待客户决定）：”“备选：”“替代项：”。 */
 const ALT_MARK = /^(首选|可退让|退让方案|(?:建议)?底线|备选|替代)[^，。；：:“”]{0,12}?[：:]/;
 const altKind = (w: string): string => (w.endsWith("底线") ? "底线" : w === "退让方案" ? "可退让" : w);
+
+/** 句里写到的人和单位（代号）。 */
+const whoOf = (s: string): string =>
+  (s.match(/〔[^〔〕]{1,24}〕/g) ?? []).join("") || (/^(?:[甲乙丙丁戊己]方|买方|卖方|原告|被告|第三人|保证人|股东)[一二三四五六]?(?:代表|代理人)?/.exec(s.replace(/^\s*(?:[（(]?[一二三四五六七八九十\d]+[）)]?[、.．]?)?\s*/, ""))?.[0] ?? "");
 
 interface Sent {
   raw: string;
@@ -114,11 +120,19 @@ function sentsOf(text: string): Sent[] {
   return out.filter((s) => s.norm.length >= REPEAT_MIN);
 }
 
+const numbersOf = (s: string): Set<string> => new Set((s.replace(/第[^，。；]{1,8}[条款项]/g, "").match(/\d[\d,，.]*/g) ?? []).map((n) => n.replace(/[,，]|[.]$/g, "")));
 function repeated(a: Sent, b: Sent): boolean {
   // 首选修改与可退让、底线是同一条款的几种写法，共用大段原文是格式本身
   if (a.alt !== undefined && b.alt !== undefined && a.alt !== b.alt) return false;
   const common = longestCommon(a.norm, b.norm);
   if (common < REPEAT_MIN) return false;
+  // 两位保证人各写一句相同的责任（V56，D-578）：只差是谁的，是两件事，删掉一句就少了一个人的责任
+  // “首选修改：甲方（客户）：……”的主体在标签后面（V57：首部甲方、乙方两行被当成一句话写了两遍）
+  const [p, q] = [whoOf(a.raw.replace(ALT_MARK, "").trim()), whoOf(b.raw.replace(ALT_MARK, "").trim())];
+  if (p !== "" && q !== "" && p !== q) return false;
+  // 两句各算各的数（6 月、7 月两笔违约金并列写）：句式相同是算式本身，不是没删干净。各自都有对方没有的数才算
+  const [x, y] = [numbersOf(a.raw), numbersOf(b.raw)];
+  if ([...x].filter((n) => !y.has(n)).length >= 2 && [...y].filter((n) => !x.has(n)).length >= 2) return false;
   if (a.item !== undefined && b.item !== undefined && a.item !== b.item) {
     // 两项各自的后续句相同（如第6.2款与第6.4款都缀“仅向甲方提供资料……不构成对本条陈述与保证的豁免。”）是并列条款共用的但书；
     // 照抄上一项看首句

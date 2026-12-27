@@ -1,14 +1,19 @@
 import type { LearnedChoice } from "./learned-page.ts";
+import type { KnowledgeChoice } from "../api-kb.ts";
 import type { LengthTarget, ViewingRef } from "../api-matter-ask.ts";
 
 /** 事项里发起时另带的几样（V55 恢复第 3、9 项）。 */
 export interface StartExtras {
+  /** 接着另一件事改稿时，把哪一次的问答带过去（D-618） */
+  replyOf?: string;
   viewing?: ViewingRef | null;
   followOf?: string;
   length?: LengthTarget | null;
+  /** 律师勾的以前的知识（V57 D-746） */
+  knowledge?: KnowledgeChoice;
   stay?: (runId: string) => void;
 }
-export const startExtras = (o: StartExtras): StartExtras => ({ ...(o.viewing ? { viewing: o.viewing } : {}), ...(o.followOf ? { followOf: o.followOf } : {}), ...(o.length ? { length: o.length } : {}), ...(o.stay ? { stay: o.stay } : {}) });
+export const startExtras = (o: StartExtras): StartExtras => ({ ...(o.viewing ? { viewing: o.viewing } : {}), ...(o.followOf ? { followOf: o.followOf } : {}), ...(o.replyOf ? { replyOf: o.replyOf } : {}), ...(o.length ? { length: o.length } : {}), ...(o.knowledge ? { knowledge: o.knowledge } : {}), ...(o.stay ? { stay: o.stay } : {}) });
 
 /**
  * 重新估价时沿用原发起的全部选项（第 61 批，真实验收 v35-L2-caselaw 抓包：经“发送什么、发给谁”确认页重新估价的两处漏了主交付物，

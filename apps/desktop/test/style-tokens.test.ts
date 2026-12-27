@@ -87,7 +87,7 @@ export function opacityProblem(d: Pick<Decl, "selector" | "prop" | "value">): bo
   if (/^(from|to|[\d.]+%)(\s*,\s*(from|to|[\d.]+%))*$/.test(d.selector.trim())) return false;
   return d.prop === "opacity" && Number(d.value) < 1 && !/:disabled/.test(d.selector);
 }
-const PAPER_BG = /var\(--(bg-paper|bg-preview|hl-[a-z]+|paper-mark-(person|partial|org|id|place|negative))\)/;
+const PAPER_BG = /var\(--(bg-paper|hl-[a-z]+|paper-mark-(person|partial|org|id|place|negative))\)/;
 // 第 48 批：数据去向的示例请求改为普通浅底（.dfx-sample，不是纸面），.vis-sent 已删
 const PAPER_CONTAINERS = [".wb-doc", ".ev-text", ".ev-quote"];
 /** 纸面底色的规则必须同规则写纸面文字色（S8B-01：评测页类别按钮曾因整类豁免而浅底浅字）；标注标签的 ::after 用标签令牌。 */
@@ -189,11 +189,10 @@ export function tsxColorProblems(text: string): string[] {
   return out;
 }
 
-test("界面源码不写颜色字面量与内联颜色/字号样式（隔离预览框架的两个样式常量除外）（附反向样本）", () => {
+test("界面源码不写颜色字面量与内联颜色/字号样式（附反向样本）", () => {
   const bad: string[] = [];
   for (const f of walk(join(root, "src"), /\.tsx?$/)) {
-    let text = stripTs(readFileSync(f, "utf8"));
-    if (rel(f) === "src/lib/safe-preview.ts") text = text.replace(/const (PAPER_STYLE|PAPER_DARK_STYLE|SHEET_STYLE|SHEET_DARK_STYLE|BASE_STYLE) = "[^"\n]*";/g, "");
+    const text = stripTs(readFileSync(f, "utf8"));
     for (const p of tsxColorProblems(text)) bad.push(`${rel(f)}: ${p}`);
   }
   assert.deepEqual(bad, []);
@@ -212,44 +211,7 @@ function tokenValue(name: string, block: "light" | "dark" = "light"): string {
   return ref ? tokenValue(ref[1]!, block === "dark" && new RegExp(`${ref[1]}:`).test(css) ? "dark" : "light") : v!.toLowerCase();
 }
 
-test("手抄的令牌值必须等于 tokens.css（S8B-11）：隔离预览框架的纸面与基础样式、主进程窗口首帧底色", () => {
-  const sp = readFileSync(join(root, "src/lib/safe-preview.ts"), "utf8");
-  const paper = /const PAPER_STYLE = "([^"\n]*)";/.exec(sp)![1]!;
-  const base = /const BASE_STYLE = "([^"\n]*)";/.exec(sp)?.[1];
-  assert.ok(base, "基础样式须为具名常量 BASE_STYLE");
-  // V41 第 67 批 §2.8：Word 纸面不再用米黄纸色；V42 预览画布：画布取 --preview-canvas + 点阵 --preview-canvas-dot（只画在 html 上），
-  // 纸取 --p-white、去描边改三层投影 --preview-sheet-shadow，正文字色仍是纸面墨色；打印媒体下画布与投影一律去掉
-  const flat = (v: string) => v.replace(/,\s+/g, ",").replace(/[().]/g, "\\$&");
-  assert.match(paper, new RegExp(`^html\\{background-color:${tokenValue("--preview-canvas")};background-image:radial-gradient\\(circle,${flat(tokenValue("--preview-canvas-dot"))} 1px,transparent 1\\.3px\\);`, "i"));
-  assert.match(paper, /body\{margin:0;padding:[^;]*;background:transparent;/, "body 透明：底纹只在 html，不在正文祖先链上叠两层");
-  assert.match(paper, new RegExp(`color:${tokenValue("--p-paper-ink")};\\}`, "i"));
-  assert.match(paper, new RegExp(`\\.kwl-paper\\{[^}]*background:${tokenValue("--p-white")};box-shadow:${flat(tokenValue("--preview-sheet-shadow"))};`, "i"));
-  assert.match(paper, /@media print\{html\{background:none;\}[^@]*\.kwl-paper\{box-shadow:none;\}\}$/);
-  assert.doesNotMatch(paper, new RegExp(tokenValue("--p-paper"), "i"), "不再用米黄纸色");
-  const paperDark = /const PAPER_DARK_STYLE = "([^"\n]*)";/.exec(sp)?.[1];
-  assert.ok(paperDark, "深色画布须为具名常量 PAPER_DARK_STYLE");
-  assert.match(paperDark!, new RegExp(`^html\\{color-scheme:dark;background-color:${tokenValue("--preview-canvas", "dark")};background-image:radial-gradient\\(circle,${flat(tokenValue("--preview-canvas-dot", "dark"))} 1px,transparent 1\\.3px\\);\\}`, "i"));
-  assert.match(paperDark!, new RegExp(`\\.kwl-paper\\{color-scheme:light;box-shadow:${flat(tokenValue("--preview-sheet-shadow", "dark"))};\\}`, "i"), "深色只换画布与投影，纸仍是白纸");
-  assert.doesNotMatch(paperDark!, /kwl-paper\{[^}]*background/, "深色不改纸色");
-  const sheet = /const SHEET_STYLE = "([^"\n]*)";/.exec(sp)?.[1];
-  assert.ok(sheet, "表格样式须为具名常量 SHEET_STYLE");
-  assert.match(sheet!, new RegExp(`^html\\{background:${tokenValue("--preview-canvas")};\\}body\\{margin:0;background:transparent;`, "i"));
-  assert.match(sheet!, new RegExp(`color:${tokenValue("--p-ink")};\\}`, "i"));
-  assert.match(sheet!, new RegExp(`table:not\\(\\.kwl-grid\\)\\{[^}]*background:${tokenValue("--p-white")};color:${tokenValue("--p-ink")};\\}`, "i"), "旧版平铺表格补白底，不透出画布");
-  const sheetDark = /const SHEET_DARK_STYLE = "([^"\n]*)";/.exec(sp)?.[1];
-  assert.ok(sheetDark, "深色表格画布须为具名常量 SHEET_DARK_STYLE");
-  assert.match(sheetDark!, new RegExp(`^html\\{color-scheme:dark;background:${tokenValue("--preview-canvas", "dark")};\\}body\\{color:${tokenValue("--text-secondary", "dark")};\\}`, "i"));
-  for (const [name, css] of [["PAPER_STYLE", paper], ["PAPER_DARK_STYLE", paperDark!], ["SHEET_STYLE", sheet!], ["SHEET_DARK_STYLE", sheetDark!]] as const) {
-    assert.doesNotMatch(css, /url\(/i, `${name}：底纹用 CSS 渐变画，不引用任何图片（含 data:），CSP 不用放宽`);
-  }
-  assert.match(sheet!, new RegExp(`border:1px solid ${tokenValue("--border-default")};`, "i"));
-  assert.match(sheet!, new RegExp(`th\\{background:${tokenValue("--bg-muted")};`, "i"));
-  assert.match(base!, new RegExp(`color:${tokenValue("--p-ink")};background:${tokenValue("--p-white")}`, "i"));
-  assert.match(base!, new RegExp(`\\.kwl-link\\{color:${tokenValue("--p-blue-600")}`, "i"));
-  // 引用角标（v9.4 第 20 批 C-03）：框架内取不到令牌，手抄值须与 tokens.css 一致
-  for (const [cls, tok] of [["red", "--p-red-700"], ["orange", "--p-orange-700"], ["gray", "--p-gray-500"], ["confirmed", "--p-purple-700"]] as const) {
-    assert.match(base!, new RegExp(`\\.kwl-cite-${cls}\\{color:${tokenValue(tok)};`, "i"), cls);
-  }
+test("手抄的令牌值必须等于 tokens.css（S8B-11）：主进程窗口首帧底色", () => {
   const main = readFileSync(join(root, "electron/main.cjs"), "utf8");
   const bg = /shouldUseDarkColors \? "(#[0-9a-f]{6})" : "(#[0-9a-f]{6})"/i.exec(main);
   assert.ok(bg, "窗口首帧底色写法变了，请同步本用例");
@@ -322,4 +284,66 @@ test("字重只用三档令牌、不写字面字重（@font-face 除外）；不
   // 界面源码（TSX）里也不写字面字重
   const tsx = walk(join(root, "src"), /\.tsx$/).map((f) => [rel(f), readFileSync(f, "utf8")] as const);
   assert.deepEqual(tsx.filter(([, s]) => /fontWeight[=:]\s*["{]?\d/.test(s)).map(([f]) => f), [], "TSX 字面字重");
+});
+test("把后面的推到右边的空档有规则（V56 换输入框时误删，十几处底栏的按钮全挤到了左边）", () => {
+  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+  assert.match(css, /^\.spacer \{ flex: 1 1 auto; \}/m);
+});
+
+test("两份样式不得各自给同一个类名定排版（后加载的会悄悄压住前面的）：已有的是同一处分两份写，新的要换名", () => {
+  // V56：输入框菜单与设置页都用了 src-row，设置页的内边距和圆点被压偏；材料选择器与事项资料都用了 mp
+  const SAME_THING = new Set(["auth-devices", "dl-ficon", "matter-head", "stage-step", "step-dot", "step-detail", "progress-panel", "live-draft", "card-confirm", "seg", "seg-btn", "ss-sec"].map((c) => `.${c}`));
+  const seen = new Map<string, Map<string, Set<string>>>();
+  for (const f of readdirSync(join(root, "src")).filter((x) => x.endsWith(".css"))) {
+    const text = readFileSync(join(root, "src", f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const r of text.matchAll(/(?:^|\n)\s*(\.[\w-]+(?:, \.[\w-]+)*) \{([^}]*)\}/g))
+      for (const cls of r[1]!.split(", ")) {
+        const by = seen.get(cls) ?? new Map<string, Set<string>>();
+        by.set(f, new Set([...(by.get(f) ?? []), ...r[2]!.split(";").map((x) => x.split(":")[0]!.trim()).filter(Boolean)]));
+        seen.set(cls, by);
+      }
+  }
+  const bad: string[] = [];
+  for (const [cls, by] of seen) {
+    if (by.size < 2 || SAME_THING.has(cls)) continue;
+    const count = new Map<string, number>();
+    for (const props of by.values()) for (const p of props) count.set(p, (count.get(p) ?? 0) + 1);
+    const both = [...count].filter(([, n]) => n > 1).map(([p]) => p);
+    if (both.length >= 3) bad.push(`${cls}（${[...by.keys()].join("、")}）：${both.join("、")}`);
+  }
+  assert.deepEqual(bad, []);
+});
+
+/** 单独一个类名当选择器，在哪几个样式文件里各写过一遍。 */
+export function definedTwice(files: readonly { file: string; css: string }[]): string[] {
+  const at = new Map<string, Set<string>>();
+  for (const f of files) for (const r of rules(f.css)) for (const s of r.selector.split(",")) if (/^\.[a-zA-Z][\w-]*$/.test(s.trim())) (at.get(s.trim()) ?? at.set(s.trim(), new Set()).get(s.trim())!).add(f.file);
+  return [...at].filter(([, fs]) => fs.size > 1).map(([c]) => c).sort();
+}
+// 旧账，只减不增：同一个类在两个文件里各定义一遍，后来的页面会不知不觉改掉别的页面
+const TWICE = ".auth-devices .btn-primary .check-mark .composer-shell .dl-ficon .facts-bulk .form-grid .home-center .home-wordmark .home-wordmark-svg .main .matter-head .outline-card .review-actions .review-checks .review-preview .review-signer .rm-head .safe-preview .setting-hint .ss .ss-sec .stage-facts .stage-line .stage-step .stage-strip .top-notice".split(" ");
+test("V57：同名类不在两个样式文件里各自定义（材料页的开关曾被新弹窗的同名类拉成整屏高）", () => {
+  const now = definedTwice(CSS_FILES.map((f) => ({ file: rel(f), css: strip(readFileSync(f, "utf8")) })));
+  assert.deepEqual(now.filter((c) => !TWICE.includes(c)), [], "换个名字，或挪到同一个文件");
+  assert.deepEqual(TWICE.filter((c) => !now.includes(c)), [], "已经收掉的从旧账里划掉");
+  assert.deepEqual(definedTwice([{ file: "a", css: ".x { top: 0 }" }, { file: "b", css: ".y .x { top: 0 } .x, .z { height: 1px }" }]), [".x"]);
+});
+
+test("V57：同一个文件里，同一个选择器写两遍时不许重复定同一属性（后写的会悄悄改掉前一处：文书页的意见框曾因此只剩三分之一宽）", () => {
+  const twice = (css: string): string[] => {
+    const seen = new Map<string, Set<string>>();
+    const bad: string[] = [];
+    // 只看最外层的规则：@media 里另定一遍是正常写法
+    for (const r of rules(css.replace(/@[^{]+\{(?:[^{}]|\{[^{}]*\})*\}/g, ""))) {
+      const key = r.selector.replace(/\s+/g, " ").trim();
+      const props = r.body.split(";").map((x) => x.split(":")[0]!.trim()).filter(Boolean);
+      const had = seen.get(key) ?? new Set<string>();
+      const both = props.filter((x) => had.has(x));
+      if (both.length > 0) bad.push(`${key}：${both.join("、")}`);
+      seen.set(key, new Set([...had, ...props]));
+    }
+    return bad;
+  };
+  for (const f of CSS_FILES) assert.deepEqual(twice(strip(readFileSync(f, "utf8"))), [], `${rel(f)}：合成一处，或换个名字`);
+  assert.deepEqual(twice(".a { top: 0 } .a { top: 1px }"), [".a：top"]);
 });

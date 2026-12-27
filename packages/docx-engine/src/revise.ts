@@ -403,16 +403,6 @@ function commentEnd(id: number): string {
   return `<w:commentRangeEnd w:id="${id}"/><w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="${id}"/></w:r>`;
 }
 
-/** 纯插入（没有删除的字）时新字的位置：第一个起点不早于插入点的保留片段之前。 */
-function insertionIndex(atoms: readonly { seg: TextSegment; text: string }[], r0: number, base: number): number {
-  let pos = base;
-  for (let i = 0; i < atoms.length; i++) {
-    if (pos >= r0) return i;
-    pos += atoms[i]!.text.length;
-  }
-  return atoms.length;
-}
-
 /** 复制的格式里的格式修订记录（w:rPrChange）换新编号：同一记录写进几个 run 时编号不重复。 */
 function freshChangeIds(rPr: string, nextId: () => number): string {
   return rPr.replace(/(<w:rPrChange\b[^>]*?\bw:id=")\d+(")/g, (_m, a: string, b: string) => `${a}${nextId()}${b}`);
@@ -424,7 +414,7 @@ function cleanRpr(rPr: string | null): string {
 }
 
 /** 新文字写成 run 内容：换行写成 w:br、制表符写成 w:tab（第 34 批 D19：原先写成 w:t 里的字面换行，Word 里不分行）。 */
-function runContent(text: string): string {
+export function runContent(text: string): string {
   return text
     .split(/(\r?\n|\t)/)
     .map((piece) => (piece === "\t" ? "<w:tab/>" : /^\r?\n$/.test(piece) ? "<w:br/>" : piece ? `<w:t xml:space="preserve">${escapeXml(piece)}</w:t>` : ""))
@@ -501,6 +491,7 @@ export function pickByHint(cands: readonly { label: string | null; text: string;
   const norm = (s: string) => s.replace(/\s+/g, "").replace(/[.、．:：）)]+$/, "");
   const h = norm(hint);
   if (!h) return null;
+  const flat = hint.replace(/\s+/g, "");
   // “行名｜列名”（“第 2 期｜应还本金”）：每一段都要出现在该格所在行或该列表头里（去空白比较）
   const parts = hint.split(/[｜|/／,，、;；]+/).map((x) => x.replace(/\s+/g, "")).filter(Boolean);
   const tiers: ((c: { label: string | null; text: string; row?: string; col?: string; lead?: string }) => boolean)[] = [
@@ -509,9 +500,9 @@ export function pickByHint(cands: readonly { label: string | null; text: string;
       const t = `${c.label ?? ""}${c.text}`.replace(/\s+/g, "");
       return t.startsWith(h) && !/^[.．]?\d/.test(t.slice(h.length));
     },
-    (c) => `${c.label ?? ""} ${c.text}`.includes(hint),
+    (c) => `${c.label ?? ""}${c.text}`.replace(/\s+/g, "").includes(flat),
     // 表格格子：提示写的是同一行别的格子（行首的项目名、期次）
-    (c) => !!c.row && c.row.includes(hint),
+    (c) => !!c.row && c.row.replace(/\s+/g, "").includes(flat),
     (c) => parts.length >= 2 && !!c.row && parts.every((x) => `${c.row}${c.col ?? ""}`.replace(/\s+/g, "").includes(x)),
     // 几张表的行名列名相同（价款构成表与付款表都有“合计｜金额（元）”）：再加表前那段的条款号或文字（第 35 批 R5）
     (c) => parts.length >= 2 && !!c.row && !!c.lead && parts.every((x) => `${c.lead}${c.row}${c.col ?? ""}`.replace(/\s+/g, "").includes(x)),
@@ -641,7 +632,8 @@ export function markParagraphDeleted(paraXml: string, id: number, author: string
 /**
  * 锚点与新文本之间的逐处改动（V16 第 41 批）：按“数字串整体、其余逐字”切分后求最长公共子序列，相邻改动之间不变的字少于 4 个的并成一处。
  * 返回各处在锚点里的起止（UTF-16 下标）与该处的新字；整体相同返回一处空改动。改动太碎（超过 6 处）或不变的字不到较长一方的六成时，
- * 说明是整句重写——退回“去掉相同的开头与结尾、中间一处”的做法（读起来是一句换一句，不是满篇碎片）。纯函数。
+ * 说明是整句重写——只留下整句整段没动过的地方（见 wholeRuns），没有这种地方的退回“去掉相同的开头与结尾、中间一处”的做法
+ * （读起来是一句换一句，不是满篇碎片）。纯函数。
  */
 export function changeHunks(original: string, replacement: string): { a0: number; a1: number; added: string }[] {
   const one = (): { a0: number; a1: number; added: string }[] => {
@@ -697,12 +689,79 @@ export function changeHunks(original: string, replacement: string): { a0: number
       prev.a1 = h.a1;
     } else merged.push({ ...h });
   }
-  if (merged.length <= 1 || merged.length > 6 || same < Math.max(original.length, replacement.length) * 0.6) return one();
+  if (merged.some((h) => inCode(Array.from(original), h.a0) || inCode(Array.from(original), h.a1))) return one();
+  if (merged.length <= 1 || merged.length > 6 || same < Math.max(original.length, replacement.length) * 0.6) return wholeRuns(original, A, B) ?? one();
   return merged;
+}
+
+/** 分句的边界：句读、括号、换行。 */
+const CLAUSE_EDGE = /[，。；：、（）()\n]/;
+
+/**
+ * 整句重写里没动过的部分（V57 律师评审：付款条款改了三期里的两期，修订稿却把整款删掉重写，对方看不出 45% 那一期没动）：
+ * 从最长的相同片段切起，只留连着十个字以上的、或者前后都是标点的整个分句；短的相同字不留，免得切成碎片。切不出两处以上或太碎的返回 null。
+ */
+function wholeRuns(original: string, A: readonly string[], B: readonly string[]): { a0: number; a1: number; added: string }[] | null {
+  const kept: { a: number; b: number; n: number }[] = [];
+  const edge = (xs: readonly string[], i: number): boolean => i < 0 || i >= xs.length || CLAUSE_EDGE.test(xs[i]!);
+  const good = (a: number, b: number, n: number): boolean => {
+    // 相同的开头、相同的结尾总是留着
+    if ((a === 0 && b === 0) || (a + n === A.length && b + n === B.length)) return true;
+    const len = A.slice(a, a + n).join("").replace(/\s/g, "").length;
+    if (len >= 10) return true;
+    const from = (xs: readonly string[], i: number): boolean => edge(xs, i - 1) || edge(xs, i);
+    const to = (xs: readonly string[], i: number): boolean => edge(xs, i) || edge(xs, i - 1);
+    return len >= 5 && from(A, a) && from(B, b) && to(A, a + n) && to(B, b + n);
+  };
+  const split = (a0: number, a1: number, b0: number, b1: number, depth: number): void => {
+    if (a1 <= a0 || b1 <= b0 || depth > 8) return;
+    let best = { a: 0, b: 0, n: 0 };
+    let prev = new Uint32Array(b1 - b0 + 1);
+    for (let i = a0; i < a1; i++) {
+      const row = new Uint32Array(b1 - b0 + 1);
+      for (let j = b0; j < b1; j++) {
+        if (A[i] !== B[j]) continue;
+        const n = prev[j - b0]! + 1;
+        row[j - b0 + 1] = n;
+        if (n > best.n && good(i - n + 1, j - n + 1, n)) best = { a: i - n + 1, b: j - n + 1, n };
+      }
+      prev = row;
+    }
+    if (best.n === 0) return;
+    split(a0, best.a, b0, best.b, depth + 1);
+    kept.push(best);
+    split(best.a + best.n, a1, best.b + best.n, b1, depth + 1);
+  };
+  split(0, A.length, 0, B.length, 0);
+  // 只有开头、结尾相同的，等于原来“中间一处”的做法
+  if (!kept.some((k) => (k.a > 0 || k.b > 0) && (k.a + k.n < A.length || k.b + k.n < B.length))) return null;
+  const at = [0];
+  for (const t of A) at.push(at.at(-1)! + t.length);
+  const out: { a0: number; a1: number; added: string }[] = [];
+  let a = 0;
+  let b = 0;
+  for (const k of [...kept, { a: A.length, b: B.length, n: 0 }]) {
+    if (k.a > a || k.b > b) out.push({ a0: at[a]!, a1: at[k.a]!, added: B.slice(b, k.b).join("") });
+    a = k.a + k.n;
+    b = k.b + k.n;
+  }
+  const chars = Array.from(original);
+  if (out.length < 2 || out.length > 6 || out.some((h) => inCode(chars, h.a0) || inCode(chars, h.a1))) return null;
+  return out;
 }
 
 /** 数字、金额与中文大写数字的用字（最小改动不在它们中间切开）。 */
 const NUMERIC = /[0-9０-９.,，．%％零〇壹贰叁肆伍陆柒捌玖拾佰仟萬]/;
+
+/** 第 i 个字之前这道缝，是不是落在一个代号（〔自然人·KX92PA〕）中间。 */
+function inCode(xs: readonly string[], i: number): boolean {
+  let l = i - 1;
+  while (l >= 0 && i - l <= 24 && xs[l] !== "〔" && xs[l] !== "〕") l--;
+  if (xs[l] !== "〔") return false;
+  let r = i;
+  while (r < xs.length && r - i <= 24 && xs[r] !== "〕" && xs[r] !== "〔") r++;
+  return xs[r] === "〕";
+}
 
 export function minimalChange(original: string, replacement: string): { keepHead: string; removed: string; added: string; keepTail: string } {
   const a = Array.from(original);
@@ -717,6 +776,9 @@ export function minimalChange(original: string, replacement: string): { keepHead
   const numAt = (xs: string[], i: number) => i >= 0 && i < xs.length && NUMERIC.test(xs[i]!);
   while (head > 0 && numAt(a, head - 1) && (numAt(a, head) || numAt(b, head))) head--;
   while (tail > 0 && numAt(a, a.length - tail) && (numAt(a, a.length - tail - 1) || numAt(b, b.length - tail - 1))) tail--;
+  // 代号不在中间切开（V56，D-582；真实任务：两个代号开头相同，改动从“〔自然人·”后面切开，导出时这个代号还原不成姓名）
+  while (head > 0 && (inCode(a, head) || inCode(b, head))) head--;
+  while (tail > 0 && (inCode(a, a.length - tail) || inCode(b, b.length - tail))) tail--;
   return {
     keepHead: a.slice(0, head).join(""),
     removed: a.slice(head, a.length - tail).join(""),

@@ -12,6 +12,7 @@ import { OFFICE_ATTACH_EXTENSIONS } from "../src/api.ts";
 import { modelLabel } from "../src/lib/firm-usage.ts";
 
 const require = createRequire(import.meta.url);
+import { OFFICE_GETS } from "../src/lib/office-modes.ts";
 const src = (f: string) => readFileSync(join(import.meta.dirname, "../src", f), "utf8");
 const fd = require("../electron/file-dialogs.cjs") as {
   createHandleStore(): { issue(kind: string, p: string): string };
@@ -30,7 +31,7 @@ test("路由：#/office/new/<类型> 与 #/office/<本机任务>；认不出的�
 test("侧栏：办公页属于 Chat 侧；五个入口只在本机启用了通用办公时出现；办公任务列表随 office.changed 刷新", () => {
   const sb = src("components/Sidebar.tsx");
   assert.match(sb, /route\.page === "chat" \|\| route\.page === "office" \? "chat" : "work"/);
-  for (const [mode, label] of [["ppt", "PPT"], ["doc", "文档"], ["sheet", "表格"], ["research", "深度研究"], ["design", "设计"]]) assert.match(sb, new RegExp(`mode: "${mode}", label: "${label}"`));
+  for (const [mode, label] of [["ppt", "PPT"], ["doc", "文档"], ["sheet", "表格"], ["research", "深度研究"], ["design", "设计"]]) assert.equal(OFFICE_GETS[mode as "ppt"].label, label);
   assert.match(sb, /officeJobs !== null &&\s*OFFICE_NAV\.map/);
   assert.match(sb, /m\?\.type === "office\.changed"/);
 });
@@ -47,12 +48,6 @@ test("主进程：选附件只给一次性句柄，换成 path 交内核；保�
   assert.doesNotMatch(src("api.ts"), /"office\.file", \{[^}]*\b(?:path|file):/);
   assert.equal(fd.openableSaved("office.file", { save_path: "/Users/x/桌面/汇报.pptx" }, { ok: true, result: { saved: true } }), "/Users/x/桌面/汇报.pptx");
   assert.equal(fd.openableSaved("office.file", { save_path: "/Users/x/桌面/a.sh" }, { ok: true, result: { saved: true } }), null);
-});
-
-test("主进程只转发合规的 office.changed（任务编号格式、状态白名单），不转发其他字段", () => {
-  const main = readFileSync(join(import.meta.dirname, "../electron/main.cjs"), "utf8");
-  assert.match(main, /msg\.type === "office\.changed" && typeof msg\.job_id === "string" && \/\^ofc_\[0-9a-f\]\{32\}\$\/\.test\(msg\.job_id\) && \["queued", "running", "ready", "failed", "closed"\]\.includes\(msg\.status\)/);
-  assert.match(main, /win\.webContents\.send\("kwl:event", \{ type: "office\.changed", job_id: msg\.job_id, status: msg\.status \}\)/);
 });
 
 test("页面：发出前有确认卡（发出的内容、发给谁、留在哪里、用时与额度）；附件里核对不了的地方（嵌着的图片、没认出文字的页）提醒先看过；命中事项给“到事项中处理”", () => {

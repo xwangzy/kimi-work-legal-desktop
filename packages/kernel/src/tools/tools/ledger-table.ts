@@ -9,7 +9,8 @@
  * - “参数与假设”里各口径相同的计算口径只写一次（“全部口径”）。
  */
 import { DomainError } from "@zr-legal/domain";
-import { excelSerial, type SheetSpec } from "@zr-legal/docx-engine";
+import { colName, excelSerial, type SheetSpec } from "@zr-legal/docx-engine";
+import { runModeOf } from "../../identity.ts";
 import type { InvokeCtx } from "../registry.ts";
 import { calcLedgerScenarios, rateLabel, type LedgerParams, type LedgerResult } from "./ledger.ts";
 import { finishTable } from "./review.ts";
@@ -21,16 +22,6 @@ const SUMMARY = "汇总";
 
 type Cell = string | number | null;
 
-const col = (i: number): string => {
-  let s = "";
-  let n = i + 1;
-  while (n > 0) {
-    const r = (n - 1) % 26;
-    s = String.fromCharCode(65 + r) + s;
-    n = Math.floor((n - 1) / 26);
-  }
-  return s;
-};
 const quote = (n: string) => `'${n.replace(/'/g, "''")}'`;
 const money = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const toCents = (n: number) => Math.round(n * 100);
@@ -47,7 +38,7 @@ function segmentSheet(name: string, r: LedgerResult, yearDays: number, asOfRef: 
   const dates: string[] = [];
   r.segments.forEach((s, i) => {
     const row = i + 2;
-    const annual = !/^日万分之/.test(s.rate_text);
+    const annual = !/^日[万千]分之/.test(s.rate_text);
     const rateValue = annual ? Number((s.daily_rate * yearDays).toFixed(10)) : s.daily_rate;
     rows.push([i + 1, s.item, KIND_LABEL[s.kind], excelSerial(s.from), excelSerial(s.to), s.days, s.base_yuan, rateValue, s.rate_text, s.amount_yuan, ...(pendingAny ? [s.pending ? "依赖待核日期" : null] : [])]);
     dates.push(`D${row}`, `E${row}`);
@@ -93,7 +84,7 @@ function paymentSheet(name: string, r: LedgerResult, p0Ref: string | null): { sp
     ...(r.payments.some((x) => x.note) ? [{ key: "note", title: "备注", pick: (x: Row) => x.note || null }] : []),
   ];
   const colOf: Record<string, string> = {};
-  cols.forEach((c, i) => (colOf[c.key] = col(i + 1)));
+  cols.forEach((c, i) => (colOf[c.key] = colName(i + 1)));
   const rows: Cell[][] = [["序号", ...cols.map((c) => c.title)]];
   const formulas: Record<string, string> = {};
   const dates: string[] = [];
@@ -115,26 +106,37 @@ interface Layout {
   keys: { key: string; label: string }[];
 }
 
-/** 汇总表的行：只出本次各口径用到的项目。 */
+/**
+ * 汇总表的行：只出本次各口径用到的项目。没有录入付款的，不出“已冲”“未付”两行；没有损失数额的，不出调减参照
+ * （V57 律师评审，三轮都点到：上诉案的计算表里“已冲本金 0”“损失的 130% 未测算”和本案无关，后一格每列还是一大段话）。
+ */
 function summaryLayout(results: LedgerResult[]): Layout {
   const any = (f: (r: LedgerResult) => boolean) => results.some(f);
   const keys: { key: string; label: string }[] = [{ key: "as_of", label: "暂计截止日（含当日）" }];
   // 口径前提（第 58 批：金额测算卡复核判“需要留意”一行三列都写“无”，掩盖了每个口径靠什么成立——这一行是工具生成的，模型改不了）
   if (any((r) => !!r.premise)) keys.push({ key: "premise", label: "口径前提" });
-  if (any((r) => r.totals.principal_original_yuan > 0)) keys.push({ key: "p0", label: "本金原额（元）" }, { key: "pp", label: "已冲本金（元）" }, { key: "po", label: "本金余额（元）" });
-  if (any(hasInterest)) keys.push({ key: "ia", label: "利息累计（元）" }, { key: "ip", label: "已冲利息（元）" }, { key: "io", label: "利息未付（元）" });
-  if (any(hasPenalty)) keys.push({ key: "na", label: "违约金累计（元）" }, { key: "np", label: "已冲违约金（元）" }, { key: "no", label: "违约金未付（元）" });
-  if (any((r) => r.totals.cost_original_yuan > 0)) keys.push({ key: "c0", label: "费用原额（元）" }, { key: "cp", label: "已冲费用（元）" }, { key: "co", label: "费用未付（元）" });
-  if (any((r) => r.totals.doubled_accrued_yuan > 0 || r.assumptions.some((a) => a.startsWith("加倍部分债务利息")))) keys.push({ key: "da", label: "加倍部分债务利息累计（元）" }, { key: "dp", label: "已冲加倍部分债务利息（元）" }, { key: "do", label: "加倍部分债务利息未付（元）" });
+  const paid = any((r) => r.payments.length > 0);
+  /** 一类钱：有付款的列原额、已冲、余额三行，没有的只列一行 */
+  const money3 = (all: [string, string], used: [string, string], left: [string, string], alone: string): void => {
+    if (paid) keys.push({ key: all[0], label: all[1] }, { key: used[0], label: used[1] }, { key: left[0], label: left[1] });
+    else keys.push({ key: all[0], label: alone });
+  };
+  if (any((r) => r.totals.principal_original_yuan > 0)) money3(["p0", "本金原额（元）"], ["pp", "已冲本金（元）"], ["po", "本金余额（元）"], "本金（元）");
+  if (any(hasInterest)) money3(["ia", "利息累计（元）"], ["ip", "已冲利息（元）"], ["io", "利息未付（元）"], "利息（元）");
+  if (any(hasPenalty)) money3(["na", "违约金累计（元）"], ["np", "已冲违约金（元）"], ["no", "违约金未付（元）"], "违约金（元）");
+  if (any((r) => r.totals.cost_original_yuan > 0)) money3(["c0", "费用原额（元）"], ["cp", "已冲费用（元）"], ["co", "费用未付（元）"], "费用（元）");
+  if (any((r) => r.totals.doubled_accrued_yuan > 0 || r.assumptions.some((a) => a.startsWith("加倍部分债务利息")))) money3(["da", "加倍部分债务利息累计（元）"], ["dp", "已冲加倍部分债务利息（元）"], ["do", "加倍部分债务利息未付（元）"], "加倍部分债务利息（元）");
   // 没有录入付款的写“未录入”（V31 答辩状一单：材料里有付款、参数没录，表里写“没有付款”有误导）
   // “已付款合计”被读成案件里的全部已付款（第 58 批：表里只录了冲抵本笔款项的两笔，材料累计已付更多）
   keys.push({ key: "pay", label: "本表录入的付款合计（元）" });
   if (any((r) => r.totals.unallocated_yuan > 0)) keys.push({ key: "free", label: "未冲（多付）（元）" });
-  keys.push({ key: "total", label: "未清偿合计（元）" });
+  keys.push({ key: "total", label: paid || any((r) => r.totals.principal_not_due_yuan > 0) ? "未清偿合计（元）" : "合计（元）" });
+  // 几种口径摆在一起，看的就是差多少
+  if (results.length > 1) keys.push({ key: "diff", label: `与“${results[0]!.name}”相差（元）` });
   // 第 65 批（D-280）：有履行期未届满的本金时拆成两段小计，起诉类文书引用“已届满部分合计”
   if (any((r) => r.totals.principal_not_due_yuan > 0)) keys.push({ key: "nd", label: "其中：履行期未届满的本金（元）" }, { key: "due", label: "已届满部分合计（元）" });
   if (any((r) => !!r.cap)) keys.push({ key: "cap", label: "约定上限" });
-  if (any((r) => !!r.penalty_check)) keys.push({ key: "loss", label: "损失数额（元）" }, { key: "ref", label: "损失的 130%（元）" }, { key: "check", label: "违约金调减参照" });
+  if (any((r) => !!r.penalty_check && r.penalty_check.loss_yuan !== null)) keys.push({ key: "loss", label: "损失数额（元）" }, { key: "ref", label: "损失的 130%（元）" }, { key: "check", label: "违约金调减参照" });
   if (any((r) => r.payments.length > 0)) keys.push({ key: "order", label: "抵充顺序" });
   if (any((r) => !!r.pending_dates)) keys.push({ key: "pending", label: "待核日期" });
   if (any((r) => r.warnings.length > 0)) keys.push({ key: "warn", label: "需要留意" });
@@ -150,7 +152,7 @@ function summarySheet(results: LedgerResult[], layout: Layout, refs: { seg: stri
   const formulas: Record<string, string> = {};
   const dates: string[] = [];
   results.forEach((r, i) => {
-    const c = col(i + 1);
+    const c = colName(i + 1);
     const ref = refs[i]!;
     const T = r.totals;
     const put = (key: string, v: Cell, f?: string) => {
@@ -193,7 +195,9 @@ function summarySheet(results: LedgerResult[], layout: Layout, refs: { seg: stri
     put("do", T.doubled_outstanding_yuan, at.da ? `${cell("da")}-${cell("dp")}` : undefined);
     put("pay", r.payments.length > 0 ? T.payments_total_yuan : "未录入", payCell("amount"));
     put("free", T.unallocated_yuan, payCell("free"));
-    put("total", T.total_outstanding_yuan, ["po", "io", "no", "co", "do"].filter((k) => at[k] !== undefined).map(cell).join("+"));
+    put("total", T.total_outstanding_yuan, [["po", "p0"], ["io", "ia"], ["no", "na"], ["co", "c0"], ["do", "da"]].map(([left, all]) => (at[left!] !== undefined ? left! : all!)).filter((k) => at[k] !== undefined).map(cell).join("+"));
+    if (i === 0) put("diff", "—");
+    else put("diff", (toCents(T.total_outstanding_yuan) - toCents(results[0]!.totals.total_outstanding_yuan)) / 100, `${cell("total")}-${colName(1)}${at.total}`);
     put("nd", T.principal_not_due_yuan);
     put("due", T.total_due_outstanding_yuan, at.nd !== undefined ? `${cell("total")}-${cell("nd")}` : undefined);
     put("cap", r.cap ? `${r.cap.applies_to} ${money(r.cap.cap_yuan)} 元；${r.cap.applied ? `各段累计已超过，按上限计（${r.cap.reached_on ?? ""} 达到）` : r.cap.reached_on ? `尚未达到，按现有日累计额推算约 ${r.cap.reached_on} 达到（推算）` : "尚未达到"}` : "无");
@@ -266,6 +270,9 @@ function paramSheet(scenarios: LedgerParams[], results: LedgerResult[], notes: u
   return { name: "参数与假设", rows };
 }
 
+/** 直接答：只算不写表。说清楚没有文件，免得答复里写“计算明细表已生成”（D-620）。 */
+export const NO_FILE_NOTE = "这次是直接答，不出文件：没有生成任何表格，答复里不写“计算表已生成”“见明细表”“表内另有”；关键算式直接写在答复里，律师要表的话会再说。";
+
 export interface CalcLedgerToolParams {
   title?: string;
   scenarios: LedgerParams[];
@@ -273,15 +280,53 @@ export interface CalcLedgerToolParams {
   extra_sheets?: { name: string; columns: string[]; rows: unknown[][] }[];
 }
 
+/** 只是几笔款项相加：不计息、没有违约金、没有付款、没有费用。 */
+const plainSum = (r: LedgerResult): boolean => r.segments.length === 0 && r.payments.length === 0 && !r.cap && !r.penalty_check && !r.pending_dates && r.per_debt.length > 0 && r.per_debt.every((d) => d.kind === "principal" && !d.accrued_as) && toCents(r.totals.total_outstanding_yuan) === r.per_debt.reduce((n, d) => n + toCents(d.original_yuan), 0);
+
+/**
+ * 几笔款项相加的表：一项一行、写怎么算的与依据，末行合计带公式（V57 仲裁申请书真实任务）。
+ * 原来套计息欠款的汇总，第一页是“本金原额、已冲本金、本金余额、未清偿合计、付款未录入”，七项仲裁请求找不到一项一个数的地方，不能给当事人看，也不能交仲裁庭。
+ */
+function plainSheets(scenarios: LedgerParams[], results: LedgerResult[], notes: unknown): SheetSpec[] {
+  const list = (Array.isArray(notes) ? notes : []).slice(0, MAX_NOTE_ROWS).filter((n): n is Record<string, unknown> => !!n && typeof n === "object");
+  const bare = (t: unknown): string => String(t ?? "").replace(/[（(][^（）()]*[）)]/g, "").replace(/[\s，。、；：]/g, "");
+  const used = new Set<Record<string, unknown>>();
+  const s = (v: unknown): string => (v === undefined || v === null ? "" : String(v).slice(0, 1_000));
+  const sheets = results.map((r, i): SheetSpec => {
+    const rows: Cell[][] = [["序号", "项目", "金额（元）", "怎么算的", "依据", "说明"]];
+    r.per_debt.forEach((d, k) => {
+      const name = bare(d.label);
+      // 说明里写的是同一项的算式与依据：名称互相包含，或前四个字以上相同
+      const same = (n: Record<string, unknown>): boolean => {
+        const item = bare(n.item);
+        return item.length >= 2 && (!n.scenario || n.scenario === "全部口径" || n.scenario === r.name) && (name.includes(item) || item.includes(name) || (item.length >= 4 && name.length >= 4 && item.slice(0, 4) === name.slice(0, 4)));
+      };
+      const hit = list.filter(same);
+      const n = hit.find((x) => String(x.value ?? "").replace(/,/g, "").includes(String(d.original_yuan))) ?? (hit.length === 1 ? hit[0] : undefined);
+      if (n) used.add(n);
+      rows.push([k + 1, d.label.trim(), d.original_yuan, n ? s(n.value) : null, n ? s(n.source) : null, n ? s(n.status) : null]);
+    });
+    const last = rows.length;
+    rows.push(["合计", null, r.totals.total_outstanding_yuan, null, null, null]);
+    if (r.premise) rows.push(["口径", r.premise, null, null, null, null]);
+    for (const w of r.warnings) rows.push(["留意", w, null, null, null, null]);
+    return { name: results.length === 1 ? "计算明细" : `计算明细${i + 1}-${r.name}`.replace(/[\\/?*[\]:]/g, "").slice(0, 31), rows, formulas: { [`C${last + 1}`]: `SUM(C2:C${last})` } };
+  });
+  const rest = list.filter((n) => !used.has(n));
+  if (rest.length > 0) sheets.push({ name: "参数与假设", rows: [["口径", "项目", "取值", "来源或说明", "状态"], ...rest.map((o): Cell[] => [s(o.scenario) || "全部口径", s(o.item), typeof o.value === "number" ? o.value : s(o.value), s(o.source), s(o.status)])] });
+  return sheets;
+}
+
 /** 把一组口径的计算结果排成工作簿（纯函数，供工具入口与用例共用）。scenarios 与 results 一一对应（待核日期已展开）。 */
 export function ledgerWorkbook(scenarios: LedgerParams[], results: LedgerResult[], notes?: unknown): SheetSpec[] {
+  if (results.every(plainSum)) return plainSheets(scenarios, results, notes);
   const single = results.length === 1;
   const layout = summaryLayout(results);
   const detail: SheetSpec[] = [];
   const refs: { seg: string | null; pay: PayRef | null }[] = [];
   results.forEach((r, i) => {
     const tag = single ? "" : String(i + 1);
-    const c = col(i + 1);
+    const c = colName(i + 1);
     const asOfRef = `${quote(SUMMARY)}!$${c}$${layout.at.as_of}`;
     const p0Ref = layout.at.p0 !== undefined ? `${quote(SUMMARY)}!$${c}$${layout.at.p0}` : null;
     const seg = r.segments.length > 0 ? segmentSheet(`分段计算${tag}`, r, scenarios[i]!.year_days ?? 365, asOfRef) : null;
@@ -291,6 +336,14 @@ export function ledgerWorkbook(scenarios: LedgerParams[], results: LedgerResult[
     refs.push({ seg: seg?.name ?? null, pay: pay?.ref ?? null });
   });
   return [summarySheet(results, layout, refs), ...detail, paramSheet(scenarios, results, notes)];
+}
+
+/** 要不要把测算写成 Excel：律师选了“直接答，不出文件”的只算不写（V56 第五轮界面评审 P11：算得对，却又更新了一份《计算明细》）。 */
+export function sheetTitle(ctx: InvokeCtx, title: unknown): string {
+  const t = typeof title === "string" ? title.trim() : "";
+  if (!t || !ctx.claims?.rid) return t;
+  const snap = ctx.db.get<{ s: string | null }>(`SELECT input_snapshot AS s FROM runs WHERE run_id = ?`, [ctx.claims.rid]);
+  return snap && runModeOf(snap.s) === "chat" ? "" : t;
 }
 
 export function calcLedgerTool(ctx: InvokeCtx, p: CalcLedgerToolParams) {
@@ -304,7 +357,8 @@ export function calcLedgerTool(ctx: InvokeCtx, p: CalcLedgerToolParams) {
       (results.some((r) => r.pending_dates) ? "有日期待核的口径已按最早、最晚各算了一个并列（pending_dates）：两端的结果都写进答复并说明哪个日期待核实，不要只取其中一段。" : "") +
       (results.some((r) => r.penalty_check) ? "penalty_check 是合同编通则解释第六十五条的调减参照：exceeds 为 true 时写明被调减的风险与参照值，是“一般可以认定”的参照、不是结论；needs 非空表示没有损失数据，照它向律师说明还需要哪些证据，不要自己编损失数额（律师给了数额或计算标准后，填 penalty_check 重新调用）。" : ""),
   };
-  const title = typeof p.title === "string" ? p.title.trim() : "";
+  const title = sheetTitle(ctx, p.title);
+  if (!title && p.title) out.no_file = NO_FILE_NOTE;
   if (title) {
     const sheets = ledgerWorkbook(scenarios, results, p.notes);
     const extra = Array.isArray(p.extra_sheets) ? p.extra_sheets : [];

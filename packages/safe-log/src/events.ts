@@ -88,6 +88,7 @@ export const EVENTS = {
   // 发起被云端或闸门拒绝（没有发出）：本机不留任务，只记原因代码
   KERNEL_OFFICE_START_REFUSED: { level: "info", fields: { code: "errcode" } },
   // 第 78 批：本所订阅的专业数据库连接（只记动作、数据源与原因代码；不记令牌、账号、检索词）
+  KERNEL_EXTERNAL_CASES_FAILED: { level: "warn", fields: { "job?": "ident", ...ERR } },
   KERNEL_PRODB: { level: "info", fields: { action: ["connected", "connect_aborted", "token_failed", "disconnected", "query_failed"], source: ["pkulaw", "wkinfo"], "reason?": "ident", "revoked?": "bool", ...ERR } },
   // 第 54 批：激活后删不掉待激活占位工作区（Windows 上有文件仍被占用）——不再让内核启动失败，下次启动再删
   // 第 72 批（Windows 实机）：启动路径上只改名挪开（step rename），删除改在后台（step trash）；entry 记挡住删除的是哪类文件（不记路径）
@@ -128,6 +129,9 @@ export const EVENTS = {
   KERNEL_DEVICE_CERT: { level: "info", fields: { action: ["renewed", "renew_failed", "recovery_dropped", "seat_refetch"] } },
   // 第 75 批（V49）：本档案的使用统计钥读不出也写不了（这次运行不记使用统计）
   KERNEL_ACTIVITY_UNAVAILABLE: { level: "warn", fields: { ...ERR } },
+  // V57：签发之后记“改了多少”没记成（不影响签发）；共性问题反馈的编号钥读不出（这次运行不收集）
+  KERNEL_LEARNED_EFFECT: { level: "warn", fields: { ok: "bool", ...ERR } },
+  KERNEL_IMPROVE_UNAVAILABLE: { level: "warn", fields: { ...ERR } },
   // 第 72 批：这个内核进程第一次持有有效席位令牌（AI 从此可用）；since_boot_ms = 内核进程启动以来
   KERNEL_AI_READY: { level: "info", fields: { since_boot_ms: "ms" } },
   // 第 74 批（QB-5）：只取席位的重试（还没分到名额时按退避、名单显示有名额或问答时立即）
@@ -138,8 +142,14 @@ export const EVENTS = {
   KERNEL_EDIT_RUN_FAILED: { level: "warn", fields: { ...ERR } },
   KERNEL_REVIEW_REQUESTS_FAILED: { level: "warn", fields: { ...ERR } },
   KERNEL_DRAFT_COMMIT_FAILED: { level: "warn", fields: { ...ERR } },
+  KERNEL_REREAD_FAILED: { level: "warn", fields: { ...ERR } },
+  // V57（D-689）：和同事一起编辑的房间没进成、没收尾好（只有错误码，不含内容）
+  KERNEL_LIVE_DOC_FAILED: { level: "warn", fields: { ...ERR } },
+  /** V56：定时任务巡检出错（只有错误码）。 */
+  KERNEL_RECURRING_TICK_FAILED: { level: "warn", fields: { ...ERR } },
   KERNEL_SYNC_TIMER_FAILED: { level: "warn", fields: { ...ERR } },
   KERNEL_REMINDER_TICK_FAILED: { level: "warn", fields: { ...ERR } },
+  KERNEL_SOURCE_CHECK_FAILED: { level: "warn", fields: { ...ERR } },
   // 第 74 批 FX9（M6）：同步后检查“等你复核 / 被退回”通知失败（只记错误码，不记成果与人名）
   KERNEL_REVIEW_NOTICE_FAILED: { level: "warn", fields: { ...ERR } },
   // V55：交成员链时中继逐行丢弃的条数（核不过的事件；只记条数，不记事项与成员）
@@ -239,8 +249,6 @@ export const EVENTS = {
   MAIN_SAVE_FAILED: { level: "warn", fields: { ...ERR } },
   // v9.4 第 21 批：用系统默认程序打开刚保存的成果失败
   MAIN_OPEN_SAVED_FAILED: { level: "warn", fields: { ...ERR } },
-  /** 导出 PDF 失败（第 29 批，主进程打印 Word 成果）：只记错误类别。 */
-  MAIN_EXPORT_PDF_FAILED: { level: "warn", fields: { ...ERR } },
   MAIN_UPDATE_WARN: { level: "warn", fields: {} },
   MAIN_UPDATE_FAILED: { level: "error", fields: {} },
 } as const satisfies Record<string, EventSpec>;
